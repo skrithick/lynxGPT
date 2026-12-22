@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from conftest import MaskedUrl, NetworkBlocked, same_database
+from conftest import MaskedUrl, NetworkBlocked, is_real_database, same_database
 from lynxlib.core.errors import ConfigError
 from lynxlib.db import Database, DbSettings, normalize_url
 from lynxlib.db import engine as engine_module
@@ -93,6 +93,15 @@ def test_guard_sees_through_spelling(real: str, test: str) -> None:
 def test_guard_treats_a_unix_socket_as_localhost() -> None:
     socketed = "postgresql://u:p@/app?host=/var/run/postgresql"
     assert same_database(socketed, "postgresql://u:p@localhost/app")
+
+
+def test_guard_applies_only_to_a_configured_test_database() -> None:
+    real = ["postgresql://u:p@localhost:5432/postgres"]
+    # What the run's own server looks like on Linux: the same spelling as the real one above.
+    private = "postgresql://postgres:@/postgres?host=/tmp/pg"
+    assert same_database(private, real[0])
+    assert not is_real_database(None, real)  # no TEST_DATABASE_URL: the run makes its own server
+    assert is_real_database(private, real)
 
 
 @pytest.mark.parametrize(

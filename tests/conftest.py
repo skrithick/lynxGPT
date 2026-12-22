@@ -62,6 +62,11 @@ def same_database(a: str, b: str) -> bool:
     return bool(_identities(a) & _identities(b))
 
 
+def is_real_database(test_url: str | None, real_urls: list[str]) -> bool:
+    """Whether TEST_DATABASE_URL points at a real database. Unset, the run makes its own server."""
+    return bool(test_url) and any(same_database(str(test_url), real) for real in real_urls)
+
+
 class MaskedUrl(str):
     """A database URL that pytest can print: its `repr` hides the password."""
 
@@ -143,7 +148,8 @@ def pytest_configure(config: pytest.Config) -> None:
 
 @pytest.fixture(scope="session")
 def db_url(tmp_path_factory: pytest.TempPathFactory) -> MaskedUrl:
-    url = os.environ.get("TEST_DATABASE_URL")
+    configured = os.environ.get("TEST_DATABASE_URL")
+    url = configured
     if not url:
         import pixeltable_pgserver
 
@@ -154,7 +160,7 @@ def db_url(tmp_path_factory: pytest.TempPathFactory) -> MaskedUrl:
     # No traceback from here: pytest prints arguments, and a URL carries its password.
     try:
         normalized = normalize_url(url)
-        real = any(same_database(url, other) for other in _REAL_DATABASE_URLS)
+        real = is_real_database(configured, _REAL_DATABASE_URLS)
     except Exception:
         pytest.exit("Unreadable database URL; check TEST_DATABASE_URL and DATABASE_URL", 2)
     if real:
