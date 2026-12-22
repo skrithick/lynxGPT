@@ -1,7 +1,7 @@
 """Saved LLM usage and the migrations that make its table.
 
-These tests commit, so they never use the configured test database. They start a server of their
-own, give each test a new database in it, and let the server's directory go with the run.
+These tests commit, so they never use the configured test database. Each gets a new database on a
+private server (see `fresh_url` in conftest.py).
 """
 
 from __future__ import annotations
@@ -13,22 +13,18 @@ import subprocess
 import sys
 import time
 import traceback
-import uuid
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from alembic import command
-from alembic.autogenerate import compare_metadata
 from alembic.config import Config
-from alembic.runtime.migration import MigrationContext
-from sqlalchemy import Connection, make_url, text
-from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+from sqlalchemy import make_url, text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from conftest import MaskedUrl
+from conftest import has_row_level_security, schema_differences
 from lynxlib import cli
-from lynxlib.db import Base, Database, DbSettings, migrate, normalize_url
+from lynxlib.db import Base, Database, DbSettings, migrate
 from lynxlib.deps import Settings, build_deps
 from lynxlib.llm import Purpose, UsageRecord
 from lynxlib.llm.usage import DbUsageSink
@@ -49,38 +45,6 @@ INSERT = (
 )
 
 
-@pytest.fixture(scope="module")
-def own_server(tmp_path_factory: pytest.TempPathFactory) -> MaskedUrl:
-    import pixeltable_pgserver
-
-    server = pixeltable_pgserver.get_server(
-        tmp_path_factory.mktemp("migrations"), cleanup_mode="delete"
-    )
-    return MaskedUrl(normalize_url(server.get_uri()))
-
-
-@pytest.fixture
-async def fresh_url(own_server: str) -> MaskedUrl:
-    """A new, empty database on this module's server."""
-    name = f"lynx_{uuid.uuid4().hex}"
-    admin = create_async_engine(own_server, isolation_level="AUTOCOMMIT")
-    async with admin.connect() as conn:
-        await conn.execute(text(f'CREATE DATABASE "{name}"'))
-    await admin.dispose()
-    url = make_url(own_server).set(database=name)
-    return MaskedUrl(url.render_as_string(hide_password=False))
-
-
-@pytest.fixture
-async def fresh(fresh_url: str) -> AsyncIterator[AsyncConnection]:
-    engine = create_async_engine(fresh_url, isolation_level="AUTOCOMMIT")
-    async with engine.connect() as conn:
-        # The extension the models' tables need, as in the `engine` fixture.
-        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-        yield conn
-    await engine.dispose()
-
-
 def _unreachable_url(password: str = "x") -> str:
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
@@ -88,22 +52,12 @@ def _unreachable_url(password: str = "x") -> str:
     return f"postgresql+asyncpg://nobody:{password}@127.0.0.1:{port}/none"
 
 
-async def _has_row_level_security(conn: AsyncConnection, table: str = "llm_usage") -> bool:
-    query = "SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(:table)"
-    return bool(await conn.scalar(text(query), {"table": table}))
-
-
-def _differences(conn: Connection) -> list[object]:
-    context = MigrationContext.configure(conn, opts={"compare_type": True})
-    return list(compare_metadata(context, Base.metadata))
-
-
 async def test_migrations_build_the_schema_twice(fresh_url: str, fresh: AsyncConnection) -> None:
     await asyncio.to_thread(migrate.upgrade, fresh_url)
     await asyncio.to_thread(migrate.upgrade, fresh_url)
-    assert await _has_row_level_security(fresh)
-    assert await _has_row_level_security(fresh, "alembic_version")
-    assert await fresh.run_sync(_differences) == []
+    assert await has_row_level_security(fresh)
+    assert await has_row_level_security(fresh, "alembic_version")
+    assert await fresh.run_sync(schema_differences) == []
 
 
 async def test_an_existing_usage_table_is_kept_and_other_tables_are_ignored(
@@ -117,7 +71,7 @@ async def test_an_existing_usage_table_is_kept_and_other_tables_are_ignored(
     config = Config(migrate.ALEMBIC_INI, cmd_opts=argparse.Namespace(x=[f"url={url}"]))
     await asyncio.to_thread(command.upgrade, config, "head")
     assert await fresh.scalar(text("SELECT model FROM llm_usage")) == "old"
-    assert await _has_row_level_security(fresh)
+    assert await has_row_level_security(fresh)
     await asyncio.to_thread(command.check, config)  # raises if it would change anything
 
 
@@ -134,7 +88,7 @@ async def test_db_upgrade_runs_from_any_directory(
     out, err = capsys.readouterr()
     assert out == "Database is up to date\n"
     assert fresh_url not in out + err
-    assert await _has_row_level_security(fresh)
+    assert await has_row_level_security(fresh)
 
 
 async def test_usage_rows_are_saved_in_the_background(fresh_url: str) -> None:

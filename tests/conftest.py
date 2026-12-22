@@ -6,17 +6,22 @@ import contextlib
 import logging
 import os
 import socket
+import uuid
 from asyncio.proactor_events import BaseProactorEventLoop
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.runtime.migration import MigrationContext
 from dotenv import dotenv_values
-from sqlalchemy import make_url, text
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy import Connection, make_url, text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
-import lynxlib.llm.models  # noqa: F401 - `engine` creates every table mapped on Base
+# `engine` creates every table mapped on Base.
+import lynxlib.llm.models
+import lynxlib.retrieval.models  # noqa: F401
 from lynxlib.core.log import JsonFormatter
 from lynxlib.db import Base, Database, normalize_url
 from lynxlib.db.settings import SUPABASE_HOSTS
@@ -38,9 +43,9 @@ def _real_database_urls() -> list[str]:
 
 _REAL_DATABASE_URLS = _real_database_urls()
 os.environ["LYNX_ENV_FILE"] = os.devnull
-# Every LLM_*, FIRECRAWL_* and STORAGE_* setting goes too: a developer's model, budget or bucket
-# must not change a result, nor their key reach a test.
-_PREFIXES = ("LLM_", "FIRECRAWL_", "STORAGE_")
+# Every LLM_*, FIRECRAWL_*, STORAGE_* and retrieval setting goes too: a developer's model, budget or
+# bucket must not change a result, nor their key reach a test.
+_PREFIXES = ("LLM_", "FIRECRAWL_", "STORAGE_", "CHUNK_", "RAG_", "ANSWER_CACHE_")
 for _name in [n for n in os.environ if n.upper() in _SECRETS or n.upper().startswith(_PREFIXES)]:
     del os.environ[_name]
 
@@ -215,3 +220,48 @@ async def db(engine: AsyncEngine) -> AsyncIterator[Database]:
             yield Database.for_connection(conn)
         finally:
             await trans.rollback()
+
+
+# --- migrations: they commit, so each test gets a new database on a private server ---------
+
+
+@pytest.fixture(scope="module")
+def own_server(tmp_path_factory: pytest.TempPathFactory) -> MaskedUrl:
+    import pixeltable_pgserver
+
+    server = pixeltable_pgserver.get_server(
+        tmp_path_factory.mktemp("migrations"), cleanup_mode="delete"
+    )
+    return MaskedUrl(normalize_url(server.get_uri()))
+
+
+@pytest.fixture
+async def fresh_url(own_server: str) -> MaskedUrl:
+    """A new, empty database on this module's server."""
+    name = f"lynx_{uuid.uuid4().hex}"
+    admin = create_async_engine(own_server, isolation_level="AUTOCOMMIT")
+    async with admin.connect() as conn:
+        await conn.execute(text(f'CREATE DATABASE "{name}"'))
+    await admin.dispose()
+    url = make_url(own_server).set(database=name)
+    return MaskedUrl(url.render_as_string(hide_password=False))
+
+
+@pytest.fixture
+async def fresh(fresh_url: str) -> AsyncIterator[AsyncConnection]:
+    engine = create_async_engine(fresh_url, isolation_level="AUTOCOMMIT")
+    async with engine.connect() as conn:
+        # The extension the models' tables need, as in the `engine` fixture.
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        yield conn
+    await engine.dispose()
+
+
+async def has_row_level_security(conn: AsyncConnection, table: str = "llm_usage") -> bool:
+    query = "SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(:table)"
+    return bool(await conn.scalar(text(query), {"table": table}))
+
+
+def schema_differences(conn: Connection) -> list[object]:
+    context = MigrationContext.configure(conn, opts={"compare_type": True})
+    return list(compare_metadata(context, Base.metadata))

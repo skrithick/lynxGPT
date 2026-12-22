@@ -13,7 +13,8 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
 # Every module that defines tables, so that `Base.metadata` is complete. Add new ones here.
-import lynxlib.llm.models  # noqa: F401
+import lynxlib.llm.models
+import lynxlib.retrieval.models  # noqa: F401
 from lynxlib.db import Base, DbSettings
 
 target_metadata = Base.metadata
