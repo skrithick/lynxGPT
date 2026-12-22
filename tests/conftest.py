@@ -1,0 +1,172 @@
+"""Shared fixtures: a safe environment, a socket guard and a throwaway Postgres."""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import socket
+from asyncio.proactor_events import BaseProactorEventLoop
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from dotenv import dotenv_values
+from sqlalchemy import make_url, text
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+from lynxlib.db import Base, Database, normalize_url
+from lynxlib.db.settings import SUPABASE_HOSTS
+
+# --- environment: nothing from the developer's shell or env files reaches a test ----------
+
+_SECRETS = ("DATABASE_URL", "REDIS_URL", "LLM_API_KEYS", "ADMIN_TOKEN")
+
+
+def _real_database_urls() -> list[str]:
+    """Every DATABASE_URL the app could be using. Only the guard below may see these."""
+    files = [Path(__file__).resolve().parents[1] / ".env"]
+    if "LYNX_ENV_FILE" in os.environ:
+        files.append(Path(os.environ["LYNX_ENV_FILE"]))
+    sources: list[dict[str, str | None]] = [dict(os.environ)]
+    sources += [dotenv_values(f, encoding="utf-8-sig") for f in files if f.is_file()]
+    return [v for s in sources for k, v in s.items() if k.upper() == "DATABASE_URL" and v]
+
+
+_REAL_DATABASE_URLS = _real_database_urls()
+os.environ["LYNX_ENV_FILE"] = os.devnull
+for _name in [n for n in os.environ if n.upper() in _SECRETS]:
+    del os.environ[_name]
+
+
+def _identities(url: str) -> set[tuple[object, ...]]:
+    """What a URL points at, however it is spelled."""
+    parsed = make_url(normalize_url(url))
+    host = str(parsed.query.get("host") or parsed.host or "").lower().rstrip(".")
+    if host in ("", "localhost", "::1", "0.0.0.0") or host.startswith("127."):
+        host = "localhost"
+    port = int(str(parsed.query.get("port") or parsed.port or 5432))
+    name = parsed.database or parsed.username or ""
+    found: set[tuple[object, ...]] = {(host, port, name)}
+    if host.endswith(SUPABASE_HOSTS):
+        # A project is reachable directly (db.<ref>) and through a pooler (user postgres.<ref>).
+        direct = host.startswith("db.")
+        ref = host.split(".")[1] if direct else (parsed.username or "").partition(".")[2]
+        if ref:
+            found.add(("supabase", ref, name))
+    return found
+
+
+def same_database(a: str, b: str) -> bool:
+    return bool(_identities(a) & _identities(b))
+
+
+# --- network guard: loopback, unix sockets and the test database only ---------------------
+
+_real_connect = socket.socket.connect
+_real_connect_ex = socket.socket.connect_ex
+_real_getaddrinfo = socket.getaddrinfo
+_real_proactor_connect = BaseProactorEventLoop.sock_connect
+
+_allowed_names = {"localhost", "127.0.0.1", "::1"}
+_allowed_ips = {"127.0.0.1", "::1"}
+
+
+class NetworkBlocked(RuntimeError):
+    pass
+
+
+def _check(sock: socket.socket, address: Any) -> None:
+    if sock.family == getattr(socket, "AF_UNIX", None):
+        return
+    host = address[0] if isinstance(address, tuple) else str(address)
+    if host in _allowed_ips or host.startswith("127."):
+        return
+    raise NetworkBlocked(f"test tried to open a network connection to {address!r}")
+
+
+def _guarded_connect(self: socket.socket, address: Any) -> None:
+    _check(self, address)
+    _real_connect(self, address)
+
+
+def _guarded_connect_ex(self: socket.socket, address: Any) -> int:
+    _check(self, address)
+    return _real_connect_ex(self, address)
+
+
+async def _guarded_proactor_connect(
+    self: BaseProactorEventLoop, sock: socket.socket, address: Any
+) -> Any:
+    """asyncio on Windows connects without calling `socket.connect`."""
+    _check(sock, address)
+    return await _real_proactor_connect(self, sock, address)
+
+
+def _guarded_getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+    name = host.decode() if isinstance(host, bytes) else host
+    if name is not None and name not in _allowed_names and not str(name).startswith("127."):
+        raise NetworkBlocked(f"test tried to resolve {name!r}")
+    return _real_getaddrinfo(host, *args, **kwargs)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    os.environ["LLM_ENABLED"] = "false"
+    test_url = os.environ.get("TEST_DATABASE_URL")
+    host = None
+    if test_url:
+        with contextlib.suppress(ValueError):  # `db_url` reports an unreadable URL
+            host = make_url(normalize_url(test_url)).host
+    if host:
+        _allowed_names.add(host)
+        with contextlib.suppress(OSError):  # the first database test reports it
+            _allowed_ips.update(str(info[4][0]) for info in _real_getaddrinfo(host, None))
+    socket.socket.connect = _guarded_connect  # type: ignore[assignment,method-assign]
+    socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[assignment,method-assign]
+    socket.getaddrinfo = _guarded_getaddrinfo
+    BaseProactorEventLoop.sock_connect = _guarded_proactor_connect  # type: ignore[method-assign]
+
+
+# --- database: TEST_DATABASE_URL, or a private server for this run ------------------------
+
+
+@pytest.fixture(scope="session")
+def db_url(tmp_path_factory: pytest.TempPathFactory) -> str:
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        import pixeltable_pgserver
+
+        server = pixeltable_pgserver.get_server(
+            tmp_path_factory.mktemp("pg"), cleanup_mode="delete"
+        )
+        url = server.get_uri()
+    # No traceback from here: pytest prints arguments, and a URL carries its password.
+    try:
+        normalized = normalize_url(url)
+        real = any(same_database(url, other) for other in _REAL_DATABASE_URLS)
+    except Exception:
+        pytest.exit("Unreadable database URL; check TEST_DATABASE_URL and DATABASE_URL", 2)
+    if real:
+        pytest.exit("Refusing to run tests against DATABASE_URL; change TEST_DATABASE_URL", 2)
+    return normalized
+
+
+@pytest.fixture(scope="session")
+async def engine(db_url: str) -> AsyncIterator[AsyncEngine]:
+    eng = create_async_engine(db_url)
+    async with eng.begin() as conn:
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        await conn.run_sync(Base.metadata.create_all)
+    yield eng
+    await eng.dispose()
+
+
+@pytest.fixture
+async def db(engine: AsyncEngine) -> AsyncIterator[Database]:
+    """Everything in the test runs inside one transaction that is rolled back."""
+    async with engine.connect() as conn:
+        trans = await conn.begin()
+        try:
+            yield Database.for_connection(conn)
+        finally:
+            await trans.rollback()
