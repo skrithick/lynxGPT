@@ -1,0 +1,383 @@
+"""The production client, for any OpenAI-compatible endpoint.
+
+This is the only module that talks to a model provider. API keys are secrets: nothing here logs
+them or puts them in an error.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import traceback
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from typing import Any, NoReturn, TypeVar
+
+import httpx
+import openai
+
+from lynxlib.cache import Cache
+from lynxlib.core.clock import Clock
+from lynxlib.core.errors import (
+    LLMAuthError,
+    LLMCallError,
+    LLMDisabledError,
+    LLMQuotaError,
+    LLMRateLimitError,
+    LLMTimeoutError,
+)
+from lynxlib.core.log import get_logger
+from lynxlib.llm.base import GatedLLM
+from lynxlib.llm.budget import estimate_text
+from lynxlib.llm.keys import KeyRing
+from lynxlib.llm.pacing import RateLimiter
+from lynxlib.llm.settings import LLMSettings
+from lynxlib.llm.types import (
+    EmbedTask,
+    LLMResponse,
+    Message,
+    Purpose,
+    StreamChunk,
+    ToolSpec,
+    Usage,
+    UsageSink,
+)
+from lynxlib.llm.wire import (
+    join_tool_call_pieces,
+    parse_tool_calls,
+    to_wire,
+    tools_wire,
+)
+
+log = get_logger("llm")
+T = TypeVar("T")
+
+_RETRY_HINT = re.compile(
+    r"retry in (\d+(?:\.\d+)?)\s*s|[\"']retryDelay[\"']:\s*[\"'](\d+(?:\.\d+)?)s", re.I
+)
+_ERRORS: dict[str, type[LLMCallError]] = {
+    "quota": LLMQuotaError,
+    "rate_limit": LLMRateLimitError,
+    "auth": LLMAuthError,
+    "timeout": LLMTimeoutError,
+}
+
+
+def _status(exc: BaseException) -> int | None:
+    if isinstance(exc, openai.APIStatusError):
+        return exc.status_code
+    if isinstance(exc, openai.APIError):  # an error sent inside a stream has only a body
+        code: object = exc.code
+        return code if isinstance(code, int) else None
+    return None
+
+
+def classify_error(exc: BaseException) -> str:
+    """Return one of: quota, rate_limit, auth, server, timeout, other."""
+    text = str(exc)
+    status = _status(exc)
+    if "PerDay" in text or "per day" in text.lower():
+        return "quota"
+    if status == 429:
+        return "rate_limit"
+    bad_key = "API key not valid" in text or "API_KEY_INVALID" in text
+    if status in (401, 403) or (status == 400 and bad_key):
+        return "auth"
+    if isinstance(exc, (openai.APITimeoutError, httpx.TimeoutException, TimeoutError)):
+        return "timeout"
+    if isinstance(exc, (openai.APIConnectionError, httpx.TransportError)):
+        return "server"
+    if status is not None and status >= 500:
+        return "server"
+    return "other"
+
+
+def retry_hint_s(exc: BaseException) -> float | None:
+    """How long the provider asked us to wait, if it said."""
+    m = _RETRY_HINT.search(str(exc))
+    if m:
+        return float(m.group(1) or m.group(2))
+    if isinstance(exc, openai.APIStatusError):
+        header = exc.response.headers.get("retry-after", "")
+        if header.isdecimal():
+            return float(header)
+    return None
+
+
+class OpenAIClient(GatedLLM):
+    def __init__(
+        self,
+        settings: LLMSettings,
+        sink: UsageSink | None = None,
+        pacer: RateLimiter | None = None,
+        clock: Clock | None = None,
+        cache: Cache | None = None,
+        client_factory: Callable[[str, str], Any] | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        super().__init__(settings, sink, pacer, clock, cache)
+        s = settings
+        self.model_name = s.llm_model
+        self._chat_keys = KeyRing(s.llm_api_keys, s.llm_key_cooldown_s)
+        self._embed_keys = KeyRing(s.llm_embed_api_keys or s.llm_api_keys, s.llm_key_cooldown_s)
+        self._embed_url = s.llm_embed_base_url or s.llm_base_url
+        self._client_factory = client_factory or self._new_client
+        self._clients: dict[tuple[str, str], Any] = {}  # (key, base URL) -> SDK client
+        self._sleep = sleep
+
+    def ensure_ready(self) -> None:
+        s = self.settings
+        if not s.llm_enabled:
+            raise LLMDisabledError("LLM calls are disabled (set LLM_ENABLED=true)")
+        if not s.llm_model or not s.llm_embed_model:
+            raise LLMDisabledError(
+                "LLM_MODEL / LLM_EMBED_MODEL is not set", code="llm_unconfigured"
+            )
+        if not s.llm_api_keys:
+            raise LLMDisabledError("LLM_API_KEYS is not set", code="llm_unconfigured")
+
+    def prepare(self) -> None:
+        """Build the SDK clients now; each loads the TLS certificates."""
+        s = self.settings
+        if not (s.llm_enabled and s.llm_api_keys):
+            return
+        for key in s.llm_api_keys:
+            self._client_for(key, s.llm_base_url)
+        for key in s.llm_embed_api_keys or s.llm_api_keys:
+            self._client_for(key, self._embed_url)
+
+    async def aclose(self) -> None:
+        """Close the connections of every SDK client built so far."""
+        clients, self._clients = list(self._clients.values()), {}
+        for client in clients:
+            await client.close()
+
+    def _new_client(self, api_key: str, base_url: str) -> openai.AsyncOpenAI:
+        return openai.AsyncOpenAI(
+            api_key=api_key,
+            base_url=base_url,
+            max_retries=0,  # retries are ours, so that they can change key
+            timeout=self.settings.llm_timeout_s,
+        )
+
+    def _client_for(self, key: str, base_url: str) -> Any:
+        client = self._clients.get((key, base_url))
+        if client is None:
+            client = self._clients[key, base_url] = self._client_factory(key, base_url)
+        return client
+
+    def _fail(self, what: str, kind: str, exc: Exception) -> NoReturn:
+        """Raise the `LLMCallError` for `exc`, keeping API keys out of it."""
+        s = self.settings
+        text = str(exc)
+        chain = "".join(traceback.format_exception(exc))
+        cause: Exception | None = exc
+        for key in sorted({*s.llm_api_keys, *s.llm_embed_api_keys}, key=len, reverse=True):
+            text = text.replace(key, "***")
+            if key in chain:  # a provider echoed a key: its error must not travel with ours
+                cause = None
+        log.error("llm.failed", "LLM call failed", call=what, kind=kind, error=text)
+        raise _ERRORS.get(kind, LLMCallError)(f"{what} failed ({kind}): {text}") from cause
+
+    async def _with_retries(
+        self,
+        what: str,
+        keys: KeyRing,
+        base_url: str,
+        fn: Callable[[Any], Awaitable[T]],
+        *,
+        interactive: bool,
+    ) -> T:
+        """Retry transient errors with backoff, on whichever key is rested.
+
+        A key that is out of daily quota or rejected is not tried again in this call; once every
+        key is, the call fails. When someone is waiting (`interactive`), retry once without
+        sleeping.
+        """
+        s = self.settings
+        excluded: set[str] = set()
+        attempt = 0
+        while True:
+            await self.pacer.acquire()
+            key = keys.pick(excluded)
+            assert key is not None  # `ensure_ready` saw a key, and we stop before excluding all
+            try:
+                return await fn(self._client_for(key, base_url))
+            except Exception as exc:
+                kind = classify_error(exc)
+                if kind in ("quota", "rate_limit", "auth"):
+                    keys.cool(key)
+                if kind in ("quota", "auth"):
+                    excluded.add(key)
+                    if len(excluded) >= len(keys):
+                        self._fail(what, kind, exc)
+                    log.warning(
+                        "llm.key_dropped",
+                        "A key was refused; moving to the next key",
+                        call=what,
+                        kind=kind,
+                        keys_dropped=len(excluded),
+                    )
+                    continue
+                if kind == "other" or attempt >= (1 if interactive else s.llm_max_retries):
+                    self._fail(what, kind, exc)
+                hint = retry_hint_s(exc)
+                backoff = min(s.llm_backoff_base_s * 2**attempt, s.llm_backoff_max_s)
+                delay = min(hint, s.llm_backoff_max_s) if hint is not None else backoff
+                if interactive:
+                    delay = 0.0
+                log.warning(
+                    "llm.retry",
+                    "Retrying LLM call after a transient error",
+                    call=what,
+                    kind=kind,
+                    attempt=attempt + 1,
+                    delay_s=delay,
+                )
+                attempt += 1
+                if delay:
+                    await self._sleep(delay)
+
+    def _request(
+        self,
+        messages: Sequence[Message],
+        purpose: Purpose,
+        tools: Sequence[ToolSpec],
+        max_output_tokens: int,
+    ) -> dict[str, Any]:
+        s = self.settings
+        kw: dict[str, Any] = {
+            "model": s.llm_model,
+            "messages": to_wire(messages),
+            "max_tokens": max_output_tokens,
+        }
+        chat = purpose is Purpose.CHAT
+        effort = s.llm_chat_reasoning_effort if chat else s.llm_reasoning_effort
+        if effort:
+            kw["reasoning_effort"] = effort
+        if s.llm_temperature is not None:
+            kw["temperature"] = s.llm_temperature
+        if chat:
+            kw["timeout"] = s.llm_interactive_timeout_s
+        if tools:
+            kw["tools"] = tools_wire(tools)
+        return kw
+
+    async def _create(self, purpose: Purpose, request: dict[str, Any]) -> Any:
+        return await self._with_retries(
+            purpose.value,
+            self._chat_keys,
+            self.settings.llm_base_url,
+            lambda client: client.chat.completions.create(**request),
+            interactive=purpose is Purpose.CHAT,
+        )
+
+    async def _generate(
+        self,
+        messages: Sequence[Message],
+        *,
+        purpose: Purpose,
+        tools: Sequence[ToolSpec],
+        json_schema: dict[str, Any] | None,
+        max_output_tokens: int,
+        estimate: int,
+    ) -> LLMResponse:
+        request = self._request(messages, purpose, tools, max_output_tokens)
+        if json_schema is not None:
+            request["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {"name": "output", "schema": json_schema},
+            }
+        resp = await self._create(purpose, request)
+        message = resp.choices[0].message if resp.choices else None
+        calls = [
+            tc.model_dump(exclude_unset=True, warnings=False)
+            for tc in (message and message.tool_calls) or []
+        ]
+        return LLMResponse(
+            text=(message and message.content) or "",
+            tool_calls=parse_tool_calls(calls),
+            usage=_usage(resp.usage, estimate),
+            model=resp.model or "",
+        )
+
+    async def _stream(
+        self,
+        messages: Sequence[Message],
+        *,
+        purpose: Purpose,
+        tools: Sequence[ToolSpec],
+        max_output_tokens: int,
+        estimate: int,
+    ) -> AsyncGenerator[StreamChunk]:
+        request = self._request(messages, purpose, tools, max_output_tokens)
+        request["stream"] = True
+        request["stream_options"] = {"include_usage": True}
+        stream = await self._create(purpose, request)
+        text: list[str] = []
+        pieces: list[dict[str, Any]] = []
+        usage = None
+        model = ""
+        async with stream:
+            chunks = aiter(stream)
+            while True:
+                # Only the read is guarded: part of the reply is out, so there is no retry.
+                try:
+                    chunk = await anext(chunks)
+                except StopAsyncIteration:
+                    break
+                except Exception as exc:
+                    self._fail(purpose.value, classify_error(exc), exc)
+                model = chunk.model or model
+                usage = chunk.usage or usage
+                delta = chunk.choices[0].delta if chunk.choices else None
+                if delta is None:
+                    continue
+                pieces += [
+                    tc.model_dump(exclude_unset=True, warnings=False)
+                    for tc in delta.tool_calls or []
+                ]
+                if delta.content:
+                    text.append(delta.content)
+                    yield StreamChunk(delta=delta.content)
+        yield StreamChunk(
+            response=LLMResponse(
+                "".join(text), join_tool_call_pieces(pieces), _usage(usage, estimate), model
+            )
+        )
+
+    async def _embed_batch(
+        self, texts: list[str], task: EmbedTask
+    ) -> tuple[list[list[float]], Usage]:
+        s = self.settings
+        query = task == "query"
+        # No task type: the endpoint refuses fields it does not know.
+        request: dict[str, Any] = {
+            "model": s.llm_embed_model,
+            "input": texts,
+            "dimensions": s.llm_embed_dim,
+            "encoding_format": "float",  # the SDK would otherwise ask for base64
+        }
+        if query:
+            request["timeout"] = s.llm_query_embed_timeout_s
+        resp = await self._with_retries(
+            "embedding",
+            self._embed_keys,
+            self._embed_url,
+            lambda client: client.embeddings.create(**request),
+            interactive=query,
+        )
+        data = resp.data or []
+        if len(data) != len(texts):
+            raise LLMCallError(f"embedding returned {len(data)} vectors for {len(texts)} texts")
+        # An index of 0 may be left out, as protobuf-backed endpoints do with default values.
+        ordered = sorted(data, key=lambda d: d.index or 0)
+        estimate = sum(estimate_text(t, s.llm_chars_per_token) for t in texts)
+        return [list(d.embedding) for d in ordered], _usage(resp.usage, estimate)
+
+
+def _usage(reported: Any, estimate: int) -> Usage:
+    """The provider's token counts; the input estimate stands in when it sends none."""
+    return Usage(
+        getattr(reported, "prompt_tokens", None) or estimate,
+        getattr(reported, "completion_tokens", None) or 0,
+    )
