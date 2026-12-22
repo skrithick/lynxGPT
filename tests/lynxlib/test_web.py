@@ -1,0 +1,309 @@
+"""The server: routes, the admin token, error shape, rate limits, health and the lifespan."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+import pytest
+from fakeredis import FakeServer, aioredis
+from fastapi import APIRouter, Depends, FastAPI, Request
+from redis.exceptions import ConnectionError as RedisConnectionError
+
+from lynxlib.cache import Cache
+from lynxlib.core.clock import SystemClock
+from lynxlib.db import Database
+from lynxlib.deps import Deps, Settings, build_deps
+from lynxlib.llm import GatedLLM
+from lynxlib.llm.fake import FakeLLM
+from lynxlib.llm.usage import DbUsageSink
+from lynxlib.web.app import create_app
+from lynxlib.web.guards import DepsDep, client_ip, enforce, require_admin_token
+
+# Nothing listens on port 1, so every connection is refused.
+UNREACHABLE = "postgresql://user:hunter2@127.0.0.1:1/nothing"
+
+probe = APIRouter()
+
+
+@probe.get("/open")
+async def open_route(request: Request, deps: DepsDep) -> dict[str, str]:
+    return {"ip": client_ip(request, deps)}
+
+
+@probe.get("/admin", dependencies=[Depends(require_admin_token)])
+async def admin_route() -> dict[str, bool]:
+    return {"ok": True}
+
+
+@probe.get("/limited")
+async def limited_route(deps: DepsDep) -> dict[str, bool]:
+    await enforce(deps, "probe", "someone", 1, 3600)
+    return {"ok": True}
+
+
+@probe.get("/boom")
+async def boom_route() -> None:
+    raise RuntimeError("the secret detail")
+
+
+@probe.get("/typed")
+async def typed_route(n: int) -> dict[str, int]:
+    return {"n": n}
+
+
+@probe.get("/big")
+async def big_route() -> dict[str, str]:
+    return {"text": "x" * 5000}
+
+
+class Broken:
+    """A Redis client whose every call fails, like a stopped server."""
+
+    def __getattr__(self, name: str) -> Any:
+        async def fail(*a: Any, **k: Any) -> Any:
+            raise RedisConnectionError("refused")
+
+        return fail
+
+
+def make_deps(db: Database, cache: Cache | None = None, **over: Any) -> Deps:
+    settings = Settings(_env_file=None, **over)
+    return Deps(settings, db, cache or Cache.disabled(), FakeLLM(), SystemClock())
+
+
+def client_for(app: FastAPI) -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+
+async def get(deps: Deps, path: str, **kwargs: Any) -> httpx.Response:
+    async with client_for(create_app(deps, mounts=[("probe", probe)])) as client:
+        return await client.get(path, **kwargs)
+
+
+@pytest.fixture
+async def unreachable() -> AsyncIterator[Database]:
+    db = Database.from_settings(Settings(_env_file=None, database_url=UNREACHABLE))
+    yield db
+    await db.dispose()
+
+
+# --- health ---------------------------------------------------------------------------------
+
+
+async def test_health(db: Database) -> None:
+    response = await get(make_deps(db), "/api/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "db": "ok", "redis": "off"}
+
+
+async def test_health_reports_redis(db: Database) -> None:
+    up = Cache(aioredis.FakeRedis(server=FakeServer(), decode_responses=True))
+    assert (await get(make_deps(db, up), "/api/health")).json()["redis"] == "ok"
+    down = await get(make_deps(db, Cache(Broken())), "/api/health")
+    assert down.status_code == 200  # Redis is optional
+    assert down.json() == {"status": "ok", "db": "ok", "redis": "down"}
+
+
+async def test_health_with_the_database_down(
+    unreachable: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    response = await get(make_deps(unreachable, Cache(Broken())), "/api/health")
+    assert response.status_code == 503
+    assert response.json() == {"status": "error", "db": "down", "redis": "down"}
+    (record,) = [r for r in caplog.records if r.__dict__["lynx"][1] == "api.health_db_failed"]
+    logged = record.__dict__["lynx"][2]["error"]
+    assert "refused" in logged.lower() or "connect" in logged.lower()
+    assert "://" not in logged
+    assert "hunter2" not in logged
+
+
+# --- routes and errors ----------------------------------------------------------------------
+
+
+async def test_routers_mount_under_api(db: Database) -> None:
+    deps = make_deps(db)
+    app = create_app(deps, mounts=[("probe", probe), ("second", probe)])
+    async with client_for(app) as client:
+        assert (await client.get("/api/probe/open")).status_code == 200
+        assert (await client.get("/api/second/open")).status_code == 200
+        assert (await client.get("/api/docs")).status_code == 200
+        assert (await client.get("/api/openapi.json")).json()["info"]["title"] == "Lynx"
+
+
+@pytest.mark.parametrize("prefixes", [[""], ["a/b"], ["/probe"], ["probe", "probe"]])
+def test_bad_mount_prefixes_are_refused(prefixes: list[str]) -> None:
+    deps = make_deps(Database.from_settings(Settings(_env_file=None, database_url=UNREACHABLE)))
+    with pytest.raises(ValueError, match="mount prefix"):
+        create_app(deps, mounts=[(p, probe) for p in prefixes])
+
+
+async def test_errors_share_one_shape(db: Database) -> None:
+    deps = make_deps(db)
+    missing = await get(deps, "/api/nowhere")
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "not_found"
+    crashed = await get(deps, "/api/probe/boom")
+    assert crashed.status_code == 500
+    assert crashed.json() == {"error": {"code": "internal", "message": "internal server error"}}
+    invalid = await get(deps, "/api/probe/typed?n=x")
+    assert invalid.status_code == 422
+    assert invalid.json()["error"]["details"][0]["loc"] == ["query", "n"]
+
+
+async def test_gzip_and_cors(db: Database) -> None:
+    deps = make_deps(db)
+    origin = {"Origin": "http://localhost:5173", "Accept-Encoding": "gzip"}
+    response = await get(deps, "/api/probe/big", headers=origin)
+    assert response.headers["content-encoding"] == "gzip"
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert "access-control-allow-credentials" not in response.headers
+    other = await get(deps, "/api/probe/big", headers={"Origin": "http://elsewhere.test"})
+    assert "access-control-allow-origin" not in other.headers
+
+
+# --- admin token ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("token", ["", "   "])
+async def test_admin_route_off_without_token(db: Database, token: str) -> None:
+    deps = make_deps(db, admin_token=token)
+    response = await get(deps, "/api/probe/admin", headers={"X-Admin-Token": token})
+    assert response.status_code == 403
+    assert response.json()["error"] == {
+        "code": "forbidden",
+        "message": "ADMIN_TOKEN is not set; this route is off",
+    }
+
+
+async def test_admin_token_checked(db: Database, caplog: pytest.LogCaptureFixture) -> None:
+    deps = make_deps(db, admin_token="s3cret")
+    for sent in (None, b"wrong", "é".encode()):
+        headers = {} if sent is None else {"X-Admin-Token": sent}
+        response = await get(deps, "/api/probe/admin", headers=headers)
+        assert response.status_code == 401
+        assert response.json()["error"] == {
+            "code": "unauthorized",
+            "message": "admin token required",
+        }
+        assert "www-authenticate" not in response.headers
+    ok = await get(deps, "/api/probe/admin", headers={"X-Admin-Token": "s3cret"})
+    assert ok.status_code == 200
+    assert "s3cret" not in repr(deps) + caplog.text
+
+
+async def test_admin_token_may_hold_any_characters(db: Database) -> None:
+    deps = make_deps(db, admin_token="clé")
+    headers = {"X-Admin-Token": "clé".encode()}
+    assert (await get(deps, "/api/probe/admin", headers=headers)).status_code == 200
+
+
+# --- rate limits and client address ---------------------------------------------------------
+
+
+async def test_rate_limit_sets_retry_after(db: Database) -> None:
+    deps = make_deps(db)
+    assert (await get(deps, "/api/probe/limited")).status_code == 200
+    refused = await get(deps, "/api/probe/limited")
+    assert refused.status_code == 429
+    assert refused.json()["error"]["code"] == "rate_limited"
+    assert 1 <= int(refused.headers["retry-after"]) <= 3600
+
+
+async def test_forwarded_ip_only_when_trusted(db: Database) -> None:
+    async def ip(trust: bool, *forwarded: str) -> str:
+        deps = make_deps(db, trust_proxy_headers=trust)
+        headers = [("X-Forwarded-For", value) for value in forwarded]
+        return str((await get(deps, "/api/probe/open", headers=headers)).json()["ip"])
+
+    assert await ip(False, "203.0.113.9") == "127.0.0.1"
+    assert await ip(True, "203.0.113.9") == "203.0.113.9"
+    # The client can write anything first; only the proxy's own entry, the last, counts.
+    assert await ip(True, "1.1.1.1, 203.0.113.9") == "203.0.113.9"
+    assert await ip(True, "1.1.1.1", "203.0.113.9") == "203.0.113.9"
+    assert await ip(True) == "127.0.0.1"
+    assert await ip(True, "1.1.1.1, ") == "127.0.0.1"
+
+
+# --- settings and wiring --------------------------------------------------------------------
+
+
+def test_web_settings_read_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CORS_ORIGINS", "http://a.test, http://b.test")
+    assert Settings(_env_file=None).cors_origins == ["http://a.test", "http://b.test"]
+
+
+def test_build_deps_makes_no_connections() -> None:
+    # The socket guard allows loopback, so a connection here would be refused, not blocked.
+    deps = build_deps(Settings(_env_file=None, database_url=UNREACHABLE))
+    assert isinstance(deps.llm, GatedLLM)
+    assert deps.llm.cache is deps.cache
+    assert isinstance(deps.llm.sink, DbUsageSink)
+    assert deps.db.engine is not None
+    assert deps.db.engine.pool.checkedin() == 0
+
+
+# --- lifespan -------------------------------------------------------------------------------
+
+
+class Recorder:
+    """Stands in for the database, the cache and the LLM, and notes what the server does."""
+
+    def __init__(self, fail: str = "") -> None:
+        self.events: list[str] = []
+        self.fail = fail
+        self.warmed_twice = asyncio.Event()
+
+    def _note(self, event: str) -> None:
+        self.events.append(event)
+        if event == self.fail:
+            raise RuntimeError(event)
+
+    async def warm(self, n: int) -> None:
+        self._note("warm")
+        if self.events.count("warm") > 1:
+            self.warmed_twice.set()
+
+    def prepare(self) -> None:
+        self._note("prepare")
+
+    async def aclose(self) -> None:
+        self._note("close llm")
+
+    async def dispose(self) -> None:
+        self._note("close db")
+
+    async def close(self) -> None:
+        self._note("close cache")
+
+
+def recorded_app(rec: Recorder) -> FastAPI:
+    settings = Settings(_env_file=None, db_keep_warm_s=0.01)
+    stand_in: Any = rec
+    return create_app(Deps(settings, stand_in, stand_in, stand_in, SystemClock()))
+
+
+@pytest.mark.parametrize("fail", ["", "prepare", "close llm", "close db", "close cache"])
+async def test_lifespan_warms_prepares_and_closes(fail: str) -> None:
+    rec = Recorder(fail)
+    app = recorded_app(rec)
+    async with app.router.lifespan_context(app):
+        async with asyncio.timeout(5):
+            await rec.warmed_twice.wait()
+    assert "prepare" in rec.events
+    assert rec.events[-3:] == ["close llm", "close db", "close cache"]
+    assert not any("_keep_warm" in repr(t) for t in asyncio.all_tasks())
+
+
+async def test_server_starts_without_a_database(
+    unreachable: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, "lynx")
+    app = create_app(make_deps(unreachable))
+    async with app.router.lifespan_context(app), client_for(app) as client:
+        assert (await client.get("/api/health")).status_code == 503
+    assert "db.warm_failed" in [r.__dict__["lynx"][1] for r in caplog.records]
