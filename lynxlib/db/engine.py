@@ -58,6 +58,7 @@ class Database:
     def from_settings(cls, s: DbSettings, url: str | None = None) -> Database:
         engine = create_async_engine(
             s.require_url(url),
+            connect_args={"timeout": s.db_connect_timeout_s},
             pool_size=s.db_pool_size,
             max_overflow=s.db_max_overflow,
             pool_recycle=1800,

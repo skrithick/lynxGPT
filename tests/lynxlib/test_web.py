@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -247,6 +249,21 @@ def test_build_deps_makes_no_connections() -> None:
     assert deps.db.engine.pool.checkedin() == 0
 
 
+def test_secrets_stay_out_of_repr() -> None:
+    settings = Settings(
+        _env_file=None,
+        database_url=UNREACHABLE,
+        redis_url="redis://:redis-pass@127.0.0.1:1/0",
+        llm_api_keys="chat-key-one,chat-key-two",
+        llm_embed_api_keys="embed-key",
+        admin_token="admin-s3cret",
+    )
+    deps = build_deps(settings)
+    shown = " ".join([repr(settings), str(settings), repr(deps), str(deps)])
+    for secret in ("hunter2", "redis-pass", "chat-key", "embed-key", "admin-s3cret"):
+        assert secret not in shown
+
+
 # --- lifespan -------------------------------------------------------------------------------
 
 
@@ -306,4 +323,22 @@ async def test_server_starts_without_a_database(
     app = create_app(make_deps(unreachable))
     async with app.router.lifespan_context(app), client_for(app) as client:
         assert (await client.get("/api/health")).status_code == 503
+    assert "db.warm_failed" in [r.__dict__["lynx"][1] for r in caplog.records]
+
+
+async def test_a_silent_database_is_given_up_on(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING, "lynx")
+    # The system completes the TCP handshake for a listening socket; nothing ever answers.
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        url = f"postgresql://user:hunter2@127.0.0.1:{silent.getsockname()[1]}/nothing"
+        settings = Settings(_env_file=None, database_url=url, db_connect_timeout_s=0.2)
+        db = Database.from_settings(settings)
+        app = create_app(make_deps(db))
+        started = time.monotonic()
+        async with asyncio.timeout(10):  # without the bound, the driver waits a minute
+            async with app.router.lifespan_context(app), client_for(app) as client:
+                response = await client.get("/api/health")
+        assert time.monotonic() - started < 2
+    assert response.status_code == 503
+    assert response.json() == {"status": "error", "db": "down", "redis": "off"}
     assert "db.warm_failed" in [r.__dict__["lynx"][1] for r in caplog.records]

@@ -37,6 +37,8 @@ def client_ip(request: Request, deps: Deps) -> str:
 
     The LAST entry is used, the one the trusted proxy appended. Earlier entries are whatever the
     client sent, so it could pick a new address for every request and escape the rate limits.
+    Start uvicorn with `proxy_headers=False`, or it rewrites the caller's address from this header
+    itself for local peers, whatever the setting says.
     """
     if deps.settings.trust_proxy_headers:
         forwarded = ",".join(request.headers.getlist("x-forwarded-for"))

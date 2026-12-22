@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from sqlalchemy import URL, make_url
 
 from lynxlib.core.config import BaseConfig
@@ -49,9 +49,10 @@ def normalize_url(url: str) -> str:
 
 
 class DbSettings(BaseConfig):
-    database_url: str = ""
+    database_url: str = Field("", repr=False)  # holds the password
     db_pool_size: int = 5
     db_max_overflow: int = 5
+    db_connect_timeout_s: float = 10.0  # asyncpg alone waits a minute for a silent server
     db_warm_connections: int = 4
     db_keep_warm_s: float = 25.0
 
