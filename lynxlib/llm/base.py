@@ -64,6 +64,9 @@ class GatedLLM:
     def prepare(self) -> None:
         """Do any slow setup now, so the first real call doesn't pay for it."""
 
+    async def aclose(self) -> None:
+        """Release what the client holds open; safe to call when it holds nothing."""
+
     def _gate(self, purpose: Purpose, estimate: int, budget: int) -> None:
         self.ensure_ready()
         if estimate > budget:

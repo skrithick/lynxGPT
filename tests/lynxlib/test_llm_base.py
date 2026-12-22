@@ -57,6 +57,7 @@ async def test_fake_replays_records_and_fails_when_empty() -> None:
     assert len(fake.calls_for(Purpose.CHAT)) == 2
     with pytest.raises(FakeExhausted):
         await fake.generate(MSG, purpose=Purpose.CHAT)
+    await fake.aclose()  # nothing to close, but every client has it
 
 
 async def test_fake_stream_callable_and_exception() -> None:

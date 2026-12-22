@@ -79,16 +79,26 @@ def _merge(into: dict[str, Any], new: dict[str, Any]) -> None:
             into[key] = value
 
 
+def _continues(call: dict[str, Any], piece: dict[str, Any]) -> bool:
+    index, call_id = piece.get("index"), piece.get("id")
+    return (index is None or index == call["index"]) and (not call_id or call_id == call["id"])
+
+
 def join_tool_call_pieces(pieces: Sequence[dict[str, Any]]) -> tuple[ToolCall, ...]:
-    """The tool calls of a streamed reply, whose pieces are matched by their `index`."""
-    slots: dict[int, dict[str, Any]] = {}
+    """The tool calls of a streamed reply, in the order they first appear.
+
+    Providers differ in how they mark a call's pieces: OpenAI by `index`, Gemini by sending each
+    call whole, with an id and no index. An `index` or id that differs starts a new call.
+    """
+    calls: list[dict[str, Any]] = []
     for piece in pieces:
-        slot = slots.setdefault(
-            piece.get("index") or 0, {"id": "", "function": {"name": "", "arguments": ""}}
-        )
-        slot["id"] = piece.get("id") or slot["id"]
+        call = next((c for c in reversed(calls) if _continues(c, piece)), None)
+        if call is None:
+            function = {"name": "", "arguments": ""}
+            call = {"index": piece.get("index"), "id": piece.get("id"), "function": function}
+            calls.append(call)
         function = piece.get("function") or {}
         for part in ("name", "arguments"):
-            slot["function"][part] += function.get(part) or ""
-        _merge(slot, {k: v for k, v in piece.items() if k not in _CALL_FIELDS})
-    return parse_tool_calls([slot for _, slot in sorted(slots.items())])
+            call["function"][part] += function.get(part) or ""
+        _merge(call, {k: v for k, v in piece.items() if k not in _CALL_FIELDS})
+    return parse_tool_calls(calls)

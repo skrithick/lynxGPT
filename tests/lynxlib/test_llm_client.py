@@ -34,6 +34,7 @@ from lynxlib.core.errors import (
 )
 from lynxlib.core.log import JsonFormatter
 from lynxlib.llm import (
+    LLMClient,
     LLMSettings,
     MemoryUsageSink,
     Message,
@@ -44,7 +45,7 @@ from lynxlib.llm import (
     build_llm,
 )
 from lynxlib.llm.client import OpenAIClient, classify_error, retry_hint_s
-from lynxlib.llm.wire import parse_tool_calls, to_wire
+from lynxlib.llm.wire import join_tool_call_pieces, parse_tool_calls, to_wire
 
 MSG = [Message("user", "hello")]
 KEYS = ["key-one-secret", "key-two-secret"]
@@ -144,6 +145,16 @@ def test_build_llm_paces_at_the_configured_rate() -> None:
     client = build_llm(LLMSettings(_env_file=None, llm_rpm=30), sink=MemoryUsageSink())
     assert isinstance(client, OpenAIClient)
     assert client.pacer._interval == 2.0
+
+
+async def test_aclose_closes_every_sdk_client(harness: Harness) -> None:
+    client: LLMClient = harness.client()
+    assert isinstance(client, OpenAIClient)
+    client.prepare()
+    built = list(client._clients.values())
+    await client.aclose()
+    assert built and all(c.is_closed() for c in built)
+    assert client._clients == {}
 
 
 def test_importing_the_package_does_not_load_the_sdk() -> None:
@@ -327,6 +338,56 @@ async def test_a_streamed_signature_is_kept_and_sent_back(harness: Harness) -> N
         {"extra_content": signature("s2")},
     ]
     await client.generate([*MSG, Message("assistant", "", final.tool_calls)], purpose=Purpose.AGENT)
+
+
+async def test_parallel_streamed_calls_without_an_index_stay_apart(harness: Harness) -> None:
+    client = harness.client()
+    first = call("call_A", "get_fee", '{"year":1}')
+    second = call("call_B", "get_fee", '{"year":2}')
+    del second["extra_content"]  # only the first of a parallel set is signed
+    harness.server.push(stream(chunk(None, first), chunk(None, second)), completion("done"))
+    out = [c async for c in client.stream(MSG, purpose=Purpose.AGENT)]
+    final = out[-1].response
+    assert final is not None
+    assert final.tool_calls == (
+        ToolCall("call_A", "get_fee", {"year": 1}, {"extra_content": signature("sig")}),
+        ToolCall("call_B", "get_fee", {"year": 2}),
+    )
+    history = [*MSG, Message("assistant", "", final.tool_calls)]
+    assert (await client.generate(history, purpose=Purpose.AGENT)).text == "done"
+
+
+def _piece(arguments: str, name: str = "", **fields: Any) -> dict[str, Any]:
+    return {**fields, "function": {"name": name, "arguments": arguments}}
+
+
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        # a repeated index with different ids
+        [_piece('{"n":1}', "f", index=0, id="a"), _piece('{"n":2}', "g", index=0, id="b")],
+        # the OpenAI shape: later pieces carry only the index, and calls may interleave
+        [
+            _piece('{"n"', "f", index=0, id="a"),
+            _piece('{"n"', "g", index=1, id="b"),
+            _piece(":1}", index=0),
+            _piece(":2}", index=1),
+        ],
+        # no index: a piece joins the call with its id, or else the latest one
+        [
+            _piece('{"n"', "f", id="a"),
+            _piece(":1", id="a"),
+            _piece("}"),
+            _piece('{"n":', "g", id="b"),
+            _piece("2}"),
+        ],
+    ],
+)
+def test_streamed_pieces_join_the_call_they_belong_to(pieces: list[dict[str, Any]]) -> None:
+    assert join_tool_call_pieces(pieces) == (
+        ToolCall("a", "f", {"n": 1}),
+        ToolCall("b", "g", {"n": 2}),
+    )
 
 
 async def test_an_empty_stream_without_usage_records_the_estimate(harness: Harness) -> None:

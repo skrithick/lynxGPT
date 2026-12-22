@@ -93,10 +93,11 @@ def embeddings(*vectors: list[float]) -> Reply:
 
 
 def _unsigned_call(body: dict[str, Any]) -> bool:
+    """Whether a turn's first tool call lacks its signature; parallel calls after it have none."""
     return any(
-        not call.get("extra_content", {}).get("google", {}).get("thought_signature")
+        not message["tool_calls"][0].get("extra_content", {}).get("google", {})
         for message in body.get("messages", [])
-        for call in message.get("tool_calls", [])
+        if message.get("tool_calls")
     )
 
 
