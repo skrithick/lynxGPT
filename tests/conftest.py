@@ -20,7 +20,7 @@ from lynxlib.db.settings import SUPABASE_HOSTS
 
 # --- environment: nothing from the developer's shell or env files reaches a test ----------
 
-_SECRETS = ("DATABASE_URL", "REDIS_URL", "LLM_API_KEYS", "ADMIN_TOKEN")
+_SECRETS = ("DATABASE_URL", "REDIS_URL", "LLM_API_KEYS", "LLM_EMBED_API_KEYS", "ADMIN_TOKEN")
 
 
 def _real_database_urls() -> list[str]:
