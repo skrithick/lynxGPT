@@ -23,8 +23,16 @@ URL = "https://example.org/fees"
 FEES = "Fees must be paid by Friday through the bank collect portal. " * 4
 
 
-def make_pdf(*pages: str, user_password: str | None = None, owner_password: str = "") -> bytes:
-    """A PDF with one line of Helvetica text per page, encrypted if a password is given."""
+def make_pdf(
+    *pages: str,
+    user_password: str | None = None,
+    owner_password: str = "",
+    to_unicode: dict[str, str] | None = None,
+) -> bytes:
+    """A PDF with one line of Helvetica text per page, encrypted if a password is given.
+
+    `to_unicode` gives the font a map saying which text each drawn character stands for.
+    """
     writer = PdfWriter()
     font = DictionaryObject(
         {
@@ -33,6 +41,17 @@ def make_pdf(*pages: str, user_password: str | None = None, owner_password: str 
             NameObject("/BaseFont"): NameObject("/Helvetica"),
         }
     )
+    if to_unicode:
+        entries = "".join(
+            f"<{ord(c):02X}> <{t.encode('utf-16-be', 'surrogatepass').hex()}>\n"
+            for c, t in to_unicode.items()
+        )
+        cmap = DecodedStreamObject()
+        cmap.set_data(
+            "begincmap 1 begincodespacerange <00> <FF> endcodespacerange "
+            f"{len(to_unicode)} beginbfchar\n{entries}endbfchar endcmap".encode()
+        )
+        font[NameObject("/ToUnicode")] = writer._add_object(cmap)
     for line in pages:
         page = writer.add_blank_page(width=2000, height=200)
         page[NameObject("/Resources")] = DictionaryObject(
@@ -83,6 +102,19 @@ def test_pdf_without_an_opening_password_is_read() -> None:
     data = make_pdf("x" * 150, owner_password="owner-only")
     assert b"/Encrypt" in data
     assert read_pdf(data, URL).text == "x" * 150
+
+
+def test_characters_that_cannot_be_stored_are_dropped_from_pdf_text() -> None:
+    data = make_pdf("A" + "x" * 150 + "BC", to_unicode={"A": "\ud800", "B": "\0", "C": "\udfff"})
+    doc = read_pdf(data, URL)
+    assert doc.text == doc.fingerprint == "\ufffd" + "x" * 150 + "\ufffd"
+    assert content_hash(doc.fingerprint) == hashlib.sha256(doc.text.encode()).hexdigest()
+
+
+def test_other_pdf_text_comes_through_unchanged() -> None:
+    kept = {"A": "é", "B": "தமிழ்", "C": "\U0001f600"}
+    doc = read_pdf(make_pdf("ABC " + "x" * 150, to_unicode=kept), URL)
+    assert doc.text == "éதமிழ்\U0001f600 " + "x" * 150
 
 
 def test_html_main_content_becomes_local_markdown() -> None:
@@ -147,6 +179,8 @@ def test_malformed_link_does_not_lose_the_page() -> None:
         ("https://example.org/n/Fee%20Policy.PDF", "Fee Policy"),
         ("https://example.org/n/Fee.Pdf?download=/x.pdf&v=2", "Fee"),
         ("http://[bad/Fee.pdf", "Fee"),
+        ("https://example.org/x.pdf#page=2", "x"),
+        ("https://example.org/Room%231.pdf", "Room#1"),
     ],
 )
 def test_title_is_the_cleaned_filename(url: str, title: str) -> None:

@@ -8,6 +8,11 @@ from datetime import datetime
 from urllib.parse import unquote
 
 
+def storable(text: str) -> str:
+    """Without what cannot be hashed or stored: lone surrogates are replaced, NULs removed."""
+    return re.sub(r"[\ud800-\udfff]", "\ufffd", text).replace("\0", "")
+
+
 def canonicalize(text: str) -> str:
     """Collapse whitespace and lowercase, so formatting-only differences don't count as changes."""
     return re.sub(r"\s+", " ", text).strip().lower()
@@ -21,7 +26,8 @@ def content_hash(*parts: str) -> str:
 def title_from_url(url: str) -> str:
     """The file name as a title. Well-named files say more than their first line, which is
     often a letterhead, or their metadata, which is often empty."""
-    name = unquote(url.partition("?")[0].rsplit("/", 1)[-1])
+    path = url.partition("#")[0].partition("?")[0]
+    name = unquote(path.rsplit("/", 1)[-1])
     name = re.sub(r"\.pdf$", "", name, flags=re.IGNORECASE).replace("_", " ")
     return " ".join(name.split())
 

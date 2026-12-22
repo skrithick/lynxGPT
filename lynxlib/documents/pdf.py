@@ -8,7 +8,7 @@ from io import BytesIO
 from pypdf import PdfReader
 
 from lynxlib.documents.document import Document, DocumentError
-from lynxlib.documents.text import title_from_url
+from lynxlib.documents.text import storable, title_from_url
 
 
 def read_pdf(data: bytes, url: str, *, min_chars_per_page: int = 100) -> Document:
@@ -19,7 +19,7 @@ def read_pdf(data: bytes, url: str, *, min_chars_per_page: int = 100) -> Documen
         pages = [page.extract_text() or "" for page in reader.pages]
     except Exception as exc:  # a damaged file makes pypdf raise far more than its own errors
         raise DocumentError(f"Cannot read the PDF at {url}: {exc}") from exc
-    text = "\n".join(pages)
+    text = storable("\n".join(pages))
     scan = len(text.strip()) < min_chars_per_page * max(len(pages), 1)
     return Document(
         url=url,
