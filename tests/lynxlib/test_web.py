@@ -17,6 +17,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from lynxlib.cache import Cache
 from lynxlib.core.clock import SystemClock
+from lynxlib.core.errors import LLMCallError, LLMQuotaError
 from lynxlib.db import Database
 from lynxlib.deps import Deps, Settings, build_deps
 from lynxlib.llm import GatedLLM
@@ -50,6 +51,14 @@ async def limited_route(deps: DepsDep) -> dict[str, bool]:
 @probe.get("/boom")
 async def boom_route() -> None:
     raise RuntimeError("the secret detail")
+
+
+PROVIDER_BODY = "chat failed (quota): Quota exceeded for project_number:123456789"
+
+
+@probe.get("/provider/{kind}")
+async def provider_route(kind: str) -> None:
+    raise (LLMQuotaError if kind == "quota" else LLMCallError)(PROVIDER_BODY)
 
 
 @probe.get("/typed")
@@ -155,6 +164,18 @@ async def test_errors_share_one_shape(db: Database) -> None:
     invalid = await get(deps, "/api/probe/typed?n=x")
     assert invalid.status_code == 422
     assert invalid.json()["error"]["details"][0]["loc"] == ["query", "n"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "status", "code"), [("quota", 429, "llm_quota"), ("other", 502, "llm_error")]
+)
+async def test_provider_errors_stay_out_of_replies(
+    db: Database, kind: str, status: int, code: str
+) -> None:
+    response = await get(make_deps(db), f"/api/probe/provider/{kind}")
+    assert response.status_code == status
+    message = "The language model is unavailable; try again later"
+    assert response.json() == {"error": {"code": code, "message": message}}
 
 
 async def test_gzip_and_cors(db: Database) -> None:

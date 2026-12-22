@@ -37,6 +37,7 @@ class ConfigError(UsageError):
     """A setting is missing or unusable."""
 
     code = "config"
+    http_status = 503  # the server's fault, not the caller's
 
 
 class ValidationFailed(LynxError):

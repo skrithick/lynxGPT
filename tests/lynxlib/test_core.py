@@ -82,4 +82,4 @@ def test_llm_errors_carry_http_status() -> None:
 
 def test_config_error_is_a_usage_error() -> None:
     error = ConfigError("DATABASE_URL is not set")
-    assert (error.code, error.exit_code) == ("config", ExitCode.USAGE)
+    assert (error.code, error.exit_code, error.http_status) == ("config", ExitCode.USAGE, 503)
