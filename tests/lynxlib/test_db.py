@@ -9,7 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from conftest import NetworkBlocked, same_database
+from conftest import MaskedUrl, NetworkBlocked, same_database
 from lynxlib.core.errors import ConfigError
 from lynxlib.db import Database, DbSettings, normalize_url
 from lynxlib.db import engine as engine_module
@@ -88,6 +88,24 @@ def test_missing_url_names_the_setting() -> None:
 )
 def test_guard_sees_through_spelling(real: str, test: str) -> None:
     assert same_database(test, real)
+
+
+def test_guard_treats_a_unix_socket_as_localhost() -> None:
+    socketed = "postgresql://u:p@/app?host=/var/run/postgresql"
+    assert same_database(socketed, "postgresql://u:p@localhost/app")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "postgresql+asyncpg://u:s3cret@localhost:5432/app",
+        "postgresql+asyncpg://u@/app?host=/run/pg&password=s3cret",
+    ],
+)
+def test_test_database_url_does_not_show_its_password(url: str) -> None:
+    masked = MaskedUrl(url)
+    assert masked == url and str(masked) == url and f"{masked}" == url
+    assert "s3cret" not in repr(masked) and "app" in repr(masked)
 
 
 @pytest.mark.parametrize(

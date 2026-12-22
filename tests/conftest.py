@@ -43,7 +43,8 @@ def _identities(url: str) -> set[tuple[object, ...]]:
     """What a URL points at, however it is spelled."""
     parsed = make_url(normalize_url(url))
     host = str(parsed.query.get("host") or parsed.host or "").lower().rstrip(".")
-    if host in ("", "localhost", "::1", "0.0.0.0") or host.startswith("127."):
+    # A host starting with "/" is a unix socket directory, so a server on this machine.
+    if host in ("", "localhost", "::1", "0.0.0.0") or host.startswith(("127.", "/")):
         host = "localhost"
     port = int(str(parsed.query.get("port") or parsed.port or 5432))
     name = parsed.database or parsed.username or ""
@@ -59,6 +60,16 @@ def _identities(url: str) -> set[tuple[object, ...]]:
 
 def same_database(a: str, b: str) -> bool:
     return bool(_identities(a) & _identities(b))
+
+
+class MaskedUrl(str):
+    """A database URL that pytest can print: its `repr` hides the password."""
+
+    def __repr__(self) -> str:
+        url = make_url(self)
+        if "password" in url.query:
+            url = url.update_query_dict({"password": "***"})
+        return repr(url.render_as_string(hide_password=True))
 
 
 # --- network guard: loopback, unix sockets and the test database only ---------------------
@@ -131,7 +142,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(scope="session")
-def db_url(tmp_path_factory: pytest.TempPathFactory) -> str:
+def db_url(tmp_path_factory: pytest.TempPathFactory) -> MaskedUrl:
     url = os.environ.get("TEST_DATABASE_URL")
     if not url:
         import pixeltable_pgserver
@@ -148,7 +159,7 @@ def db_url(tmp_path_factory: pytest.TempPathFactory) -> str:
         pytest.exit("Unreadable database URL; check TEST_DATABASE_URL and DATABASE_URL", 2)
     if real:
         pytest.exit("Refusing to run tests against DATABASE_URL; change TEST_DATABASE_URL", 2)
-    return normalized
+    return MaskedUrl(normalized)
 
 
 @pytest.fixture(scope="session")
