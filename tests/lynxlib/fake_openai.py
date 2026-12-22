@@ -7,6 +7,7 @@ sent back (400 otherwise), returns no usage for embeddings and puts error bodies
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from collections import deque
 from collections.abc import Mapping
@@ -113,14 +114,22 @@ def _unsigned_call(body: dict[str, Any]) -> bool:
     )
 
 
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        # A client that hangs up early, as one closing a stream does, is part of the script.
+        if not isinstance(sys.exception(), ConnectionError):
+            super().handle_error(request, client_address)
+
+
 class FakeOpenAI:
     def __init__(self) -> None:
         self.requests: list[Request] = []
         self.replies: deque[Reply] = deque()
         self.lock = threading.Lock()
         self.stopping = threading.Event()
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _handler(self))
-        self.httpd.daemon_threads = True
+        self.httpd = _Server(("127.0.0.1", 0), _handler(self))
         self.base_url = f"http://127.0.0.1:{self.httpd.server_address[1]}/v1/"
         self._thread = threading.Thread(target=self.httpd.serve_forever, args=(0.01,), daemon=True)
 

@@ -761,3 +761,25 @@ async def test_a_refused_connection_is_a_server_error_and_is_retried(harness: Ha
     with pytest.raises(LLMCallError, match=r"\(server\)"):
         await client.generate(MSG, purpose=Purpose.AGENT)
     assert harness.slept == [1.0]
+
+
+@pytest.mark.parametrize(
+    ("error_type", "reported"),
+    [
+        (ConnectionAbortedError, False),
+        (ConnectionResetError, False),
+        (BrokenPipeError, False),
+        (ValueError, True),
+    ],
+)
+def test_fake_server_reports_only_unexpected_errors(
+    server: FakeOpenAI,
+    capsys: pytest.CaptureFixture[str],
+    error_type: type[Exception],
+    reported: bool,
+) -> None:
+    try:
+        raise error_type("while answering")
+    except Exception:
+        server.httpd.handle_error(None, ("127.0.0.1", 1))
+    assert ("Exception occurred" in capsys.readouterr().err) is reported
