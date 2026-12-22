@@ -17,13 +17,20 @@ from lynxlib.documents.settings import DocumentSettings
 from lynxlib.fetch.settings import FetchSettings
 from lynxlib.llm import LLMClient, LLMSettings, build_llm
 from lynxlib.llm.usage import DbUsageSink
+from lynxlib.storage.settings import StorageSettings
 from lynxlib.web.settings import WebSettings
 
 log = get_logger("deps")
 
 
 class Settings(
-    DbSettings, CacheSettings, LLMSettings, WebSettings, FetchSettings, DocumentSettings
+    DbSettings,
+    CacheSettings,
+    LLMSettings,
+    WebSettings,
+    FetchSettings,
+    DocumentSettings,
+    StorageSettings,
 ):
     """Every block's settings; an app adds its own by subclassing."""
 

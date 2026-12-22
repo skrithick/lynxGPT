@@ -19,6 +19,7 @@ dependencies = [
     "lxml>=6.2,<7",
     "markdownify>=1.2.4,<2",
     "pypdf[crypto]>=7.4,<8",
+    "boto3>=1.45,<2",
 ]
 
 [project.scripts]
@@ -73,7 +74,7 @@ warn_unreachable = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["pgvector.*", "asyncpg.*"]
+module = ["pgvector.*", "asyncpg.*", "boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
