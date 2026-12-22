@@ -7,6 +7,7 @@ import hashlib
 from collections.abc import AsyncGenerator, Sequence
 
 import pytest
+from pydantic import ValidationError
 
 from lynxlib.cache import Cache
 from lynxlib.core.clock import FixedClock
@@ -266,6 +267,11 @@ async def test_a_batch_may_fill_the_budget_exactly_but_not_pass_the_count() -> N
     assert sent == [texts[:2], texts[2:4], texts[4:]]
     assert [r.estimated_input_tokens for r in sink.records] == [100, 2, 100]
     assert vectors == [l2_normalize(hashed_embedding(t, 768)) for t in texts]
+
+
+def test_an_embed_batch_below_one_is_refused() -> None:
+    with pytest.raises(ValidationError, match="llm_embed_batch"):
+        _settings(llm_embed_batch=0)
 
 
 def test_embed_id_names_model_and_dimension() -> None:

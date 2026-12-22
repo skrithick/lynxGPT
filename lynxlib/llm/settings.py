@@ -20,7 +20,7 @@ class LLMSettings(BaseConfig):
     llm_model: str = "gemini-3.5-flash-lite"
     llm_embed_model: str = "gemini-embedding-001"
     llm_embed_dim: int = 768
-    llm_embed_batch: int = 50
+    llm_embed_batch: int = Field(50, ge=1)
     llm_embed_concurrency: int = 4
     llm_embed_docs_per_minute: int = 0
     llm_rpm: int = 0
