@@ -124,6 +124,8 @@ _AGO_UNIT = {
 }  # fmt: skip
 _FORMATS = ("%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%B %d %Y", "%d %B %Y", "%d %b %Y", "%m/%d/%Y")
 _PREFIX = re.compile(r"^((posted|on|date)\b[:\s]*)+", re.I)
+# A posting date is a short label, and _AGO slows down quadratically on long text.
+_MAX_DATE_CHARS = 200
 
 
 def _absolute(s: str) -> datetime | None:
@@ -143,7 +145,10 @@ def _absolute(s: str) -> datetime | None:
 
 def parse_posted(text: str | None, now: datetime) -> datetime | None:
     """Parse absolute or relative posting dates to tz-aware UTC."""
-    s = _PREFIX.sub("", (text or "").strip()).strip()
+    s = (text or "").strip()
+    if len(s) > _MAX_DATE_CHARS:
+        return None
+    s = _PREFIX.sub("", s).strip()
     if not s:
         return None
     low = s.lower()

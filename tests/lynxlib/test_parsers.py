@@ -284,3 +284,16 @@ def test_clean_text_unreadable(raw: object) -> None:
 
 def test_clean_list_skips_only_the_unreadable_item() -> None:
     assert clean_list("Go, &#" + "1" * 5000 + ", SQL") == ["Go", "SQL"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["9" * 20_000, "1 day " * 5000, "3 days ago" + " ." * 100],
+    ids=["digits", "repeats", "readable-start"],
+)
+def test_parse_posted_too_long_to_be_a_date(text: str) -> None:
+    assert parse_posted(text, NOW) is None
+
+
+def test_parse_posted_length_is_counted_after_stripping() -> None:
+    assert parse_posted(" " * 500 + "3 days ago" + " " * 500, NOW) == NOW - timedelta(days=3)
