@@ -64,13 +64,14 @@ class Response:
         return self.headers.get("content-type", "").partition(";")[0].strip().lower()
 
     def json(self) -> Any:
-        return json.loads(self.text)
+        return json.loads(self.text.removeprefix("\ufeff"))
 
 
 class Fetcher:
     """Retrying client that limits and spaces the requests to each host.
 
-    With `allowed_domains`, neither a request nor any redirect may leave them.
+    With `allowed_domains`, neither a request nor any redirect may leave them. A redirect to
+    another host keeps that host's delay but takes none of its `per_host` slots.
     """
 
     def __init__(
@@ -93,13 +94,14 @@ class Fetcher:
         self._sleep = sleep
         self._mono = monotonic
         self._client = httpx.Client(
-            http2=True,
+            # Parallel streams on one HTTP/2 connection are not thread-safe in httpcore.
+            http2=self._per_host == 1,
             follow_redirects=True,
             timeout=settings.fetch_timeout_s,
             verify=settings.fetch_verify_tls,
             headers={"User-Agent": settings.fetch_user_agent},
             transport=transport,
-            event_hooks={"request": [self._check_redirect]},
+            event_hooks={"request": [self._before_request]},
         )
         self._slots: dict[str, threading.Semaphore] = {}
         self._next_start: dict[str, float] = {}
@@ -152,9 +154,11 @@ class Fetcher:
         if self._allowed is not None and not is_allowed_host(url, self._allowed):
             raise FetchError(f"domain not allowed: {host_of(url)} for {url}")
 
-    def _check_redirect(self, request: httpx.Request) -> None:
-        """Runs for every hop, so redirects can't leave the allowed domains."""
-        self._check_allowed(str(request.url))
+    def _before_request(self, request: httpx.Request) -> None:
+        """Runs for every attempt and redirect hop: each is checked, then paced."""
+        url = str(request.url)
+        self._check_allowed(url)
+        self._pace(host_of(url))
 
     def _slot_for(self, host: str) -> threading.Semaphore:
         with self._meta:
@@ -185,12 +189,13 @@ class Fetcher:
         resp: httpx.Response | None = None
         with self._slot_for(host):  # held through the retry waits
             for attempt in range(self._retries + 1):
-                self._pace(host)
                 retry_after = None
                 try:
                     resp = self._client.request(method, url, **kwargs)
                 except (httpx.InvalidURL, httpx.UnsupportedProtocol) as e:
                     raise FetchError(f"unusable URL {url}: {e}") from e
+                except httpx.TooManyRedirects as e:  # asking again would only loop again
+                    raise UnreachableError(f"{type(e).__name__}: {e} for {url}") from e
                 except httpx.RequestError as e:
                     resp, error, status = None, e, None
                 else:

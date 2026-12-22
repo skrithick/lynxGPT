@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import importlib
 import itertools
 import threading
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import httpx
@@ -179,6 +181,82 @@ def test_allowed_redirect_reports_the_final_url() -> None:
         return httpx.Response(200, text="moved")
 
     assert _fetcher(handler).get("http://x.test/old").url == "http://x.test/new"
+
+
+def _redirect_a_to(target: str) -> Handler:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/a":
+            return httpx.Response(302, headers={"Location": target})
+        return httpx.Response(200)
+
+    return handler
+
+
+def test_a_redirect_within_a_host_is_paced() -> None:
+    sleeps: list[float] = []
+    fetcher = _fetcher(_redirect_a_to("/b"), sleeps, delay_s=5, monotonic=lambda: 0.0)
+    fetcher.get("http://x.test/a")
+    assert sleeps == [5.0]
+
+
+def test_a_redirect_to_another_host_is_paced_against_that_host() -> None:
+    now = [0.0]
+    sleeps: list[float] = []
+    fetcher = _fetcher(
+        _redirect_a_to("http://y.test/b"),
+        sleeps,
+        allowed_domains=None,
+        delay_s=5,
+        monotonic=lambda: now[0],
+    )
+    fetcher.get("http://y.test/")
+    now[0] = 2.0
+    fetcher.get("http://x.test/a")  # x.test is new; y.test was last started at 0
+    assert sleeps == [3.0]
+
+
+def test_a_plain_request_is_paced_once() -> None:
+    sleeps: list[float] = []
+    fetcher = _fetcher(_ok, sleeps, delay_s=5, monotonic=lambda: 0.0)
+    for _ in range(3):
+        fetcher.get("http://x.test/")
+    assert sleeps == [5.0, 10.0]
+
+
+def test_a_redirect_loop_is_not_retried() -> None:
+    asked: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.path)
+        return httpx.Response(302, headers={"Location": "/loop"})
+
+    sleeps: list[float] = []
+    with pytest.raises(UnreachableError, match=r"TooManyRedirects.*http://x\.test/loop"):
+        _fetcher(handler, sleeps).get("http://x.test/loop")
+    assert len(asked) == 21  # the request and the 20 hops httpx follows
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(("per_host", "http2"), [(1, True), (2, False)])
+def test_http2_only_when_a_host_gets_one_request_at_a_time(
+    monkeypatch: pytest.MonkeyPatch, per_host: int, http2: bool
+) -> None:
+    built: list[dict[str, Any]] = []
+    real = httpx.Client
+
+    def client(**kwargs: Any) -> httpx.Client:
+        built.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(httpx, "Client", client)
+    _fetcher(_ok, per_host=per_host).close()
+    assert built[0]["http2"] is http2
+
+
+def test_json_with_a_byte_order_mark() -> None:
+    body = b'\xef\xbb\xbf{"a": 1}'
+    fetcher = _fetcher(lambda r: httpx.Response(200, content=body))
+    assert fetcher.get_json("http://x.test/") == {"a": 1}
 
 
 def test_retry_503_then_success_and_backoff() -> None:
@@ -417,14 +495,37 @@ async def test_prefetch_takes_a_limited_number_of_items_ahead() -> None:
         assert len(taken) <= item + 6
 
 
-async def test_closing_prefetch_stops_starting_work() -> None:
-    started: list[int] = []
+async def test_closing_prefetch_stops_starting_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    pools: list[ThreadPoolExecutor] = []
 
-    pairs = prefetch(range(100), started.append)
-    async for _ in pairs:
-        break
-    await pairs.aclose()
-    assert len(started) < 20
+    def pool(workers: int) -> ThreadPoolExecutor:
+        pools.append(ThreadPoolExecutor(workers))
+        return pools[-1]
+
+    # The package exports the function under the module's name, hence the import by path.
+    module = importlib.import_module("lynxlib.fetch.prefetch")
+    monkeypatch.setattr(module, "ThreadPoolExecutor", pool)
+    started: list[int] = []
+    running = threading.Semaphore(0)
+    release = threading.Event()
+
+    def work(n: int) -> None:
+        started.append(n)
+        if n:
+            running.release()
+            assert release.wait(5)
+
+    pairs = prefetch(range(100), work, workers=2)
+    try:
+        async for _ in pairs:
+            break
+        for _ in range(2):  # items 1 and 2 hold both workers; item 3 is queued
+            assert await asyncio.to_thread(running.acquire, timeout=5)
+        await pairs.aclose()
+    finally:
+        release.set()
+    pools[0].shutdown()  # joins the threads, so anything still queued has run by now
+    assert sorted(started) == [0, 1, 2]
 
 
 async def test_closing_prefetch_leaves_no_unretrieved_errors() -> None:
