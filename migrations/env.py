@@ -35,13 +35,12 @@ def include_object(
     return True
 
 
-def _url() -> str:
+def _settings() -> DbSettings:
     url = context.config.attributes.get("url") or context.get_x_argument(as_dictionary=True).get(
         "url"
     )
     # Through the settings either way, so a URL pasted from a dashboard works.
-    settings = DbSettings(database_url=url) if url else DbSettings()
-    return settings.require_url()
+    return DbSettings(database_url=url) if url else DbSettings()
 
 
 def _run(conn: Connection) -> None:
@@ -56,7 +55,10 @@ def _run(conn: Connection) -> None:
 
 
 async def _main() -> None:
-    engine = create_async_engine(_url())
+    settings = _settings()
+    engine = create_async_engine(
+        settings.require_url(), connect_args={"timeout": settings.db_connect_timeout_s}
+    )
     try:
         async with engine.connect() as conn:
             await conn.run_sync(_run)
@@ -66,7 +68,7 @@ async def _main() -> None:
 
 if context.is_offline_mode():
     context.configure(
-        url=_url(),
+        url=_settings().require_url(),
         target_metadata=target_metadata,
         literal_binds=True,
         include_object=include_object,

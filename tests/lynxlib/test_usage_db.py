@@ -11,6 +11,7 @@ import asyncio
 import socket
 import subprocess
 import sys
+import time
 import traceback
 import uuid
 from collections.abc import AsyncIterator
@@ -194,6 +195,17 @@ def test_a_percent_in_the_password_passes_the_config_and_is_not_shown() -> None:
     with pytest.raises(OSError) as raised:
         migrate.upgrade(_unreachable_url(PERCENT_PASSWORD))
     assert "hun" not in "".join(traceback.format_exception(raised.value))
+
+
+async def test_migrations_give_up_on_a_silent_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DB_CONNECT_TIMEOUT_S", "0.2")
+    # The system completes the TCP handshake for a listening socket; nothing ever answers.
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        url = f"postgresql+asyncpg://u:p@127.0.0.1:{silent.getsockname()[1]}/none"
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            await asyncio.to_thread(migrate.upgrade, url)
+    assert time.monotonic() - started < 5  # without the bound, the driver waits a minute
 
 
 async def _failed_upgrade(

@@ -49,7 +49,7 @@ class Cache:
         self._mono = monotonic
         self._down_until = 0.0
         self.local_stats: Counter[str] = Counter()  # this process only; Redis has the shared copy
-        self._local_hits: dict[str, int] = {}
+        self._local_hits: dict[str, tuple[int, float]] = {}  # key -> (count, window's end)
         # key -> (expiry, JSON text), least recently used first
         self._local: OrderedDict[str, tuple[float, str]] = OrderedDict()
 
@@ -215,7 +215,7 @@ class Cache:
 
         n = await self._call("rate_limit", _redis_hit)
         if n is None:
-            n = self._local_hit(key, window, window_s)
+            n = self._local_hit(key, (window + 1) * window_s)
         allowed = n <= limit
         if not allowed:
             await self.count(f"rate_limited:{bucket}")
@@ -235,15 +235,15 @@ class Cache:
         key = self.key("rl", bucket, ident, window)
         raw = await self._call("rate_limit", lambda: self._r.get(key), default=_NO_ANSWER)
         if raw is _NO_ANSWER:  # the in-process counter is then the source of truth
-            return self._local_hits.get(key, 0), retry_after
+            return self._local_hits.get(key, (0, 0))[0], retry_after
         return int(raw or 0), retry_after
 
-    def _local_hit(self, key: str, window: int, window_s: int) -> int:
-        n = self._local_hits.get(key, 0) + 1
-        self._local_hits[key] = n
+    def _local_hit(self, key: str, ends: float) -> int:
+        n = self._local_hits.get(key, (0, 0))[0] + 1
+        self._local_hits[key] = n, ends
         if len(self._local_hits) > _LOCAL_LIMIT_CAP:  # drop finished windows
-            current = f":{window}"
-            self._local_hits = {k: v for k, v in self._local_hits.items() if k.endswith(current)}
+            now = time.time()
+            self._local_hits = {k: v for k, v in self._local_hits.items() if v[1] > now}
         return n
 
     # --- health -----------------------------------------------------------------------------

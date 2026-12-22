@@ -52,8 +52,11 @@ async def _prepare_llm(deps: Deps) -> None:
 
 
 async def _keep_warm(deps: Deps) -> None:
-    """A new connection to a hosted database takes seconds, and an idle one needs a ping."""
-    while True:
+    """A new connection to a hosted database takes seconds, and an idle one needs a ping.
+
+    `DB_KEEP_WARM_S` of zero or less turns this off.
+    """
+    while deps.settings.db_keep_warm_s > 0:
         await asyncio.sleep(deps.settings.db_keep_warm_s)
         try:
             await deps.db.warm(deps.settings.db_warm_connections)

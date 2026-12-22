@@ -96,6 +96,21 @@ async def test_rate_limit_without_redis_still_limits() -> None:
     assert await c.counters() == {"rate_limited:login": 1}
 
 
+async def test_pruning_keeps_the_limits_that_still_apply(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [6000.0]
+    monkeypatch.setattr(cache, "time", SimpleNamespace(time=lambda: now[0]))
+    monkeypatch.setattr(cache, "_LOCAL_LIMIT_CAP", 5)
+    c = Cache.disabled()
+    assert (await c.hit("signup", "u", 1, 3600))[0]
+    for i in range(10):  # a flood in a shorter window, past the cap
+        await c.hit("search", f"ip{i}", 1, 60)
+    assert not (await c.hit("signup", "u", 1, 3600))[0]
+    assert (await c.used("signup", "u", 3600))[0] == 2
+    now[0] += 60  # the flood's window has ended: its counters go
+    await c.hit("search", "later", 1, 60)
+    assert len(c._local_hits) == 2
+
+
 @pytest.mark.usefixtures("frozen_clock")
 async def test_fail_open_backs_off_and_recovers() -> None:
     now = [0.0]

@@ -320,6 +320,7 @@ class Recorder:
         self.events: list[str] = []
         self.fail = fail
         self.warmed_twice = asyncio.Event()
+        self.warmed_thrice = asyncio.Event()
 
     def _note(self, event: str) -> None:
         self.events.append(event)
@@ -327,9 +328,12 @@ class Recorder:
             raise RuntimeError(event)
 
     async def warm(self, n: int) -> None:
-        self._note("warm")
-        if self.events.count("warm") > 1:
+        earlier = self.events.count("warm")
+        if earlier >= 1:
             self.warmed_twice.set()
+        if earlier >= 2:
+            self.warmed_thrice.set()
+        self._note("warm")
 
     def prepare(self) -> None:
         self._note("prepare")
@@ -344,8 +348,8 @@ class Recorder:
         self._note("close cache")
 
 
-def recorded_app(rec: Recorder) -> FastAPI:
-    settings = Settings(_env_file=None, db_keep_warm_s=0.01)
+def recorded_app(rec: Recorder, db_keep_warm_s: float = 0.01) -> FastAPI:
+    settings = Settings(_env_file=None, db_keep_warm_s=db_keep_warm_s)
     stand_in: Any = rec
     return create_app(Deps(settings, stand_in, stand_in, stand_in, SystemClock()))
 
@@ -360,6 +364,22 @@ async def test_lifespan_warms_prepares_and_closes(fail: str) -> None:
     assert "prepare" in rec.events
     assert rec.events[-3:] == ["close llm", "close db", "close cache"]
     assert not any("_keep_warm" in repr(t) for t in asyncio.all_tasks())
+
+
+@pytest.mark.parametrize("every", [0, -1])
+async def test_keep_warm_can_be_turned_off(every: float) -> None:
+    rec = Recorder()
+    app = recorded_app(rec, db_keep_warm_s=every)
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0.05)
+    assert rec.events.count("warm") == 1  # the one at startup
+
+
+async def test_keep_warm_survives_a_failed_touch() -> None:
+    rec = Recorder(fail="warm")
+    app = recorded_app(rec)
+    async with app.router.lifespan_context(app), asyncio.timeout(5):
+        await rec.warmed_thrice.wait()  # startup, then two rounds of the loop
 
 
 async def test_server_starts_without_a_database(
