@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -57,6 +57,7 @@ class LLMResponse:
     tool_calls: tuple[ToolCall, ...] = ()
     usage: Usage = field(default_factory=Usage)
     model: str = ""
+    finish_reason: str = ""  # the provider's; "length" means the answer was cut off
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +106,7 @@ class LLMClient(Protocol):
         tools: Sequence[ToolSpec] = (),
         budget: int | None = None,
         max_output_tokens: int | None = None,
-    ) -> AsyncIterator[StreamChunk]: ...
+    ) -> AsyncGenerator[StreamChunk]: ...
 
     async def embed(self, texts: Sequence[str], *, task: EmbedTask) -> list[list[float]]: ...
 

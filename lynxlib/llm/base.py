@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import math
-from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from typing import Any
 
 from lynxlib.cache import Cache
@@ -61,6 +61,10 @@ class GatedLLM:
     def ensure_ready(self) -> None:
         """Raise `LLMDisabledError` if calls are off or keys/model are missing."""
 
+    def _ensure_ready_for(self, purpose: Purpose) -> None:
+        """`ensure_ready` for one purpose, where a client needs different setup for some."""
+        self.ensure_ready()
+
     def prepare(self) -> None:
         """Do any slow setup now, so the first real call doesn't pay for it."""
 
@@ -68,7 +72,7 @@ class GatedLLM:
         """Release what the client holds open; safe to call when it holds nothing."""
 
     def _gate(self, purpose: Purpose, estimate: int, budget: int) -> None:
-        self.ensure_ready()
+        self._ensure_ready_for(purpose)
         if estimate > budget:
             log.warning(
                 "llm.budget_rejected",
@@ -141,7 +145,7 @@ class GatedLLM:
         tools: Sequence[ToolSpec] = (),
         budget: int | None = None,
         max_output_tokens: int | None = None,
-    ) -> AsyncIterator[StreamChunk]:
+    ) -> AsyncGenerator[StreamChunk]:
         cap = budget if budget is not None else self.settings.budget_for(purpose)
         est = estimate_messages(messages, self.settings.llm_chars_per_token, tools)
         self._gate(purpose, est, cap)
@@ -177,7 +181,7 @@ class GatedLLM:
 
     async def _query_vector(self, text: str) -> list[float]:
         """A repeated search skips the provider: it's faster, and saves quota."""
-        self.ensure_ready()
+        self._ensure_ready_for(Purpose.EMBEDDING)
         s = self.settings
         digest = hashlib.sha256(" ".join(text.lower().split()).encode()).hexdigest()
         key = self.cache.key("emb", s.llm_embed_model, s.llm_embed_dim, digest)

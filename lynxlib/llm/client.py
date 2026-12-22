@@ -19,6 +19,7 @@ import openai
 from lynxlib.cache import Cache
 from lynxlib.core.clock import Clock
 from lynxlib.core.errors import (
+    ConfigError,
     LLMAuthError,
     LLMCallError,
     LLMDisabledError,
@@ -121,11 +122,19 @@ class OpenAIClient(GatedLLM):
         self._chat_keys = KeyRing(s.llm_api_keys, s.llm_key_cooldown_s)
         self._embed_keys = KeyRing(s.llm_embed_api_keys or s.llm_api_keys, s.llm_key_cooldown_s)
         self._embed_url = s.llm_embed_base_url or s.llm_base_url
+        if self._embed_url != s.llm_base_url and not s.llm_embed_api_keys:
+            raise ConfigError(
+                "LLM_EMBED_BASE_URL is not LLM_BASE_URL, so LLM_EMBED_API_KEYS must be set: "
+                "the chat keys are not sent to another provider"
+            )
         self._client_factory = client_factory or self._new_client
         self._clients: dict[tuple[str, str], Any] = {}  # (key, base URL) -> SDK client
         self._sleep = sleep
 
     def ensure_ready(self) -> None:
+        self._ensure_ready_for(Purpose.CHAT)
+
+    def _ensure_ready_for(self, purpose: Purpose) -> None:
         s = self.settings
         if not s.llm_enabled:
             raise LLMDisabledError("LLM calls are disabled (set LLM_ENABLED=true)")
@@ -133,13 +142,14 @@ class OpenAIClient(GatedLLM):
             raise LLMDisabledError(
                 "LLM_MODEL / LLM_EMBED_MODEL is not set", code="llm_unconfigured"
             )
-        if not s.llm_api_keys:
+        embed_only = purpose is Purpose.EMBEDDING and s.llm_embed_api_keys
+        if not (s.llm_api_keys or embed_only):
             raise LLMDisabledError("LLM_API_KEYS is not set", code="llm_unconfigured")
 
     def prepare(self) -> None:
         """Build the SDK clients now; each loads the TLS certificates."""
         s = self.settings
-        if not (s.llm_enabled and s.llm_api_keys):
+        if not s.llm_enabled:
             return
         for key in s.llm_api_keys:
             self._client_for(key, s.llm_base_url)
@@ -265,7 +275,7 @@ class OpenAIClient(GatedLLM):
         kw: dict[str, Any] = {
             "model": s.llm_model,
             "messages": to_wire(messages),
-            "max_tokens": max_output_tokens,
+            s.llm_max_tokens_param: max_output_tokens,
         }
         chat = purpose is Purpose.CHAT
         effort = s.llm_chat_reasoning_effort if chat else s.llm_reasoning_effort
@@ -315,6 +325,7 @@ class OpenAIClient(GatedLLM):
             tool_calls=parse_tool_calls(calls),
             usage=_usage(resp.usage, estimate),
             model=resp.model or "",
+            finish_reason=(resp.choices and resp.choices[0].finish_reason) or "",
         )
 
     async def _stream(
@@ -333,7 +344,7 @@ class OpenAIClient(GatedLLM):
         text: list[str] = []
         pieces: list[dict[str, Any]] = []
         usage = None
-        model = ""
+        model = finish_reason = ""
         received = False
         async with stream:
             chunks = aiter(stream)
@@ -348,7 +359,9 @@ class OpenAIClient(GatedLLM):
                 received = True
                 model = chunk.model or model
                 usage = chunk.usage or usage
-                delta = chunk.choices[0].delta if chunk.choices else None
+                choice = chunk.choices[0] if chunk.choices else None
+                finish_reason = (choice and choice.finish_reason) or finish_reason
+                delta = choice.delta if choice else None
                 if delta is None:
                     continue
                 pieces += [
@@ -362,7 +375,11 @@ class OpenAIClient(GatedLLM):
             self._fail_not_an_api(purpose.value)
         yield StreamChunk(
             response=LLMResponse(
-                "".join(text), join_tool_call_pieces(pieces), _usage(usage, estimate), model
+                text="".join(text),
+                tool_calls=join_tool_call_pieces(pieces),
+                usage=_usage(usage, estimate),
+                model=model,
+                finish_reason=finish_reason,
             )
         )
 

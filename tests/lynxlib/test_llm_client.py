@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import socket
 import subprocess
@@ -27,6 +28,7 @@ from fake_openai import (
 )
 
 from lynxlib.core.errors import (
+    ConfigError,
     LLMAuthError,
     LLMCallError,
     LLMDisabledError,
@@ -118,13 +120,34 @@ async def test_disabled_flag_raises_before_any_io(harness: Harness) -> None:
 
 
 async def test_missing_keys_is_disabled(harness: Harness) -> None:
-    client = harness.client(llm_api_keys=[], llm_embed_api_keys=["embed-only"])
+    client = harness.client(llm_api_keys=[])
     with pytest.raises(LLMDisabledError, match="LLM_API_KEYS") as caught:
         await client.generate(MSG, purpose=Purpose.CHAT)
     assert caught.value.code == "llm_unconfigured"
     with pytest.raises(LLMDisabledError):
         await client.embed(["x"], task="query")
     assert harness.server.requests == []
+
+
+async def test_embeddings_need_only_their_own_keys(harness: Harness) -> None:
+    client = harness.client(llm_api_keys=[], llm_embed_api_keys=["embed-only"])
+    client.prepare()
+    assert [key for key, _ in client._clients] == ["embed-only"]
+    harness.server.push(embeddings(VEC), embeddings(VEC))
+    assert len(await client.embed(["a"], task="document")) == 1
+    assert len(await client.embed(["b"], task="query")) == 1
+    assert harness.server.keys_used() == ["embed-only"] * 2
+    with pytest.raises(LLMDisabledError, match="LLM_API_KEYS"):
+        client.ensure_ready()
+    with pytest.raises(LLMDisabledError, match="LLM_API_KEYS"):
+        await client.generate(MSG, purpose=Purpose.CHAT)
+    assert len(harness.server.requests) == 2
+
+
+def test_chat_keys_do_not_go_to_another_embedding_provider(harness: Harness) -> None:
+    with pytest.raises(ConfigError, match=r"LLM_EMBED_BASE_URL.*LLM_EMBED_API_KEYS"):
+        harness.client(llm_embed_base_url="http://127.0.0.1:1/v1/")
+    harness.client(llm_embed_base_url=harness.server.base_url)  # the same provider
 
 
 @pytest.mark.parametrize("unset", ["llm_model", "llm_embed_model"])
@@ -276,6 +299,29 @@ async def test_blocked_or_empty_reply_is_empty_text(harness: Harness, body: dict
     (record,) = _records(client)
     assert resp.usage == Usage(record.estimated_input_tokens, 0)
     assert record.input_tokens == record.estimated_input_tokens > 0
+
+
+async def test_the_output_limit_can_be_sent_as_max_completion_tokens(harness: Harness) -> None:
+    client = harness.client(llm_max_tokens_param="max_completion_tokens")
+    harness.server.push(completion(), stream(chunk("ok")))
+    await client.generate(MSG, purpose=Purpose.CHAT, max_output_tokens=50)
+    [c async for c in client.stream(MSG, purpose=Purpose.CHAT, max_output_tokens=60)]
+    plain, streamed = harness.server.bodies()
+    assert (plain["max_completion_tokens"], streamed["max_completion_tokens"]) == (50, 60)
+    assert "max_tokens" not in plain | streamed
+
+
+@pytest.mark.parametrize("reason", ["stop", "length"])
+async def test_a_reply_says_why_it_ended(harness: Harness, reason: str) -> None:
+    client = harness.client()
+    whole = completion()
+    whole.payload["choices"][0]["finish_reason"] = reason
+    last = {"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]}
+    harness.server.push(whole, stream(chunk("ok"), last, usage_chunk()))
+    assert (await client.generate(MSG, purpose=Purpose.CHAT)).finish_reason == reason
+    out = [c async for c in client.stream(MSG, purpose=Purpose.CHAT)]
+    assert out[-1].response is not None
+    assert out[-1].response.finish_reason == reason
 
 
 async def test_only_chat_uses_the_chat_effort_and_timeout(harness: Harness) -> None:
@@ -448,10 +494,9 @@ async def test_closing_a_stream_early_closes_the_providers_stream(harness: Harne
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(openai.AsyncStream, "close", close)
-        reply = client.stream(MSG, purpose=Purpose.CHAT)
-        assert (await anext(reply)).delta == "a"
-        assert closed == []
-        await reply.aclose()  # type: ignore[attr-defined]
+        async with contextlib.aclosing(client.stream(MSG, purpose=Purpose.CHAT)) as reply:
+            assert (await anext(reply)).delta == "a"
+            assert closed == []
     assert len(closed) == 1
     assert closed[0].response.is_closed
 
@@ -643,7 +688,7 @@ async def test_a_short_embedding_reply_is_an_error(harness: Harness) -> None:
     [
         ({"llm_embed_api_keys": ["embed-key"], "other": True}, KEYS[0], "embed-key", False),
         ({"llm_embed_api_keys": ["embed-key"]}, KEYS[0], "embed-key", True),
-        ({"other": True}, KEYS[0], KEYS[0], False),
+        ({}, KEYS[0], KEYS[0], True),
     ],
 )
 async def test_embeddings_can_use_another_provider(

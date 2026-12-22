@@ -67,6 +67,7 @@ def _as_response(item: Any, call: FakeCall) -> LLMResponse:
         tool_calls=resp.tool_calls,
         usage=resp.usage if resp.usage.input_tokens else Usage(call.estimate, out),
         model=resp.model or "fake",
+        finish_reason=resp.finish_reason or "stop",
     )
 
 

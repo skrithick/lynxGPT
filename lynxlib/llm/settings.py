@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field, field_validator
 
 from lynxlib.core.config import BaseConfig, CsvList
@@ -38,6 +40,8 @@ class LLMSettings(BaseConfig):
     llm_budget_agent: int = 30_000
     llm_budget_review: int = 8_000
     llm_max_output_tokens: int = 4_096
+    # The field the limit is sent in; some OpenAI models refuse `max_tokens`.
+    llm_max_tokens_param: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
     llm_temperature: float | None = None
 
     @field_validator("llm_temperature", mode="before")

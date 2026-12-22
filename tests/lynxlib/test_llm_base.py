@@ -72,6 +72,12 @@ async def test_fake_stream_callable_and_exception() -> None:
         await fake.generate(MSG, purpose=Purpose.CHAT)
 
 
+async def test_fake_replies_end_with_stop_unless_scripted() -> None:
+    fake = FakeLLM(["a", LLMResponse(text="b", finish_reason="length")])
+    replies = [await fake.generate([Message("user", "q")], purpose=Purpose.CHAT) for _ in "ab"]
+    assert [r.finish_reason for r in replies] == ["stop", "length"]
+
+
 async def test_fake_disabled_and_usage_records() -> None:
     sink = MemoryUsageSink()
     fake = FakeLLM(["x"], sink=sink)
