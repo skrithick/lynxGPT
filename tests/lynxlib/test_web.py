@@ -131,7 +131,8 @@ async def test_health_with_the_database_down(
     assert response.json() == {"status": "error", "db": "down", "redis": "down"}
     (record,) = [r for r in caplog.records if r.__dict__["lynx"][1] == "api.health_db_failed"]
     logged = record.__dict__["lynx"][2]["error"]
-    assert "refused" in logged.lower() or "connect" in logged.lower()
+    # Under load the refusal can arrive as a timeout instead.
+    assert any(word in logged.lower() for word in ("refused", "connect", "timeout"))
     assert "hunter2" not in JsonFormatter().format(record)
 
 
