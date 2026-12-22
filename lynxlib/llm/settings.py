@@ -40,6 +40,11 @@ class LLMSettings(BaseConfig):
     llm_max_output_tokens: int = 4_096
     llm_temperature: float | None = None
 
+    @field_validator("llm_temperature", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, v: object) -> object:
+        return None if isinstance(v, str) and not v.strip() else v
+
     @field_validator("llm_model", "llm_embed_model")
     @classmethod
     def _bare_model_name(cls, v: str) -> str:

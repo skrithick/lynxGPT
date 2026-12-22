@@ -69,6 +69,18 @@ def test_each_purpose_has_its_budget() -> None:
     assert LLMSettings(_env_file=None, llm_budget_agent=5).budget_for(Purpose.AGENT) == 5
 
 
+def test_blank_temperature_means_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_TEMPERATURE", "")
+    assert LLMSettings(_env_file=None).llm_temperature is None
+    monkeypatch.setenv("LLM_TEMPERATURE", "0.2")
+    assert LLMSettings(_env_file=None).llm_temperature == 0.2
+
+
+def test_blank_reasoning_effort_stays_blank(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_CHAT_REASONING_EFFORT", "")
+    assert LLMSettings(_env_file=None).llm_chat_reasoning_effort == ""
+
+
 # --- token estimates ------------------------------------------------------------------------
 
 
@@ -149,11 +161,12 @@ async def test_rate_limiter_ignores_a_call_that_costs_nothing() -> None:
 
     lim = RateLimiter(60, burst=1, monotonic=lambda: 0.0, sleep=sleep)
     await lim.acquire(0)
-    await lim.acquire(-5)
     await lim.acquire()  # the schedule has not moved, so this one is free
+    await lim.acquire(0)  # nothing to wait for, although the schedule is now busy
+    await lim.acquire(-5)  # and this must not pull the schedule back
     assert slept == []
-    await lim.acquire(0)  # nothing to wait for either, although the schedule is busy
-    assert slept == []
+    await lim.acquire()
+    assert slept == [1.0]
 
 
 # --- key rotation ---------------------------------------------------------------------------

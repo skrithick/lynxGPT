@@ -20,7 +20,7 @@ from lynxlib.db.settings import SUPABASE_HOSTS
 
 # --- environment: nothing from the developer's shell or env files reaches a test ----------
 
-_SECRETS = ("DATABASE_URL", "REDIS_URL", "LLM_API_KEYS", "LLM_EMBED_API_KEYS", "ADMIN_TOKEN")
+_SECRETS = ("DATABASE_URL", "REDIS_URL", "ADMIN_TOKEN")
 
 
 def _real_database_urls() -> list[str]:
@@ -35,7 +35,8 @@ def _real_database_urls() -> list[str]:
 
 _REAL_DATABASE_URLS = _real_database_urls()
 os.environ["LYNX_ENV_FILE"] = os.devnull
-for _name in [n for n in os.environ if n.upper() in _SECRETS]:
+# Every LLM_* setting goes too: a developer's model or budget must not change a result.
+for _name in [n for n in os.environ if n.upper() in _SECRETS or n.upper().startswith("LLM_")]:
     del os.environ[_name]
 
 
