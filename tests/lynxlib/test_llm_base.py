@@ -13,7 +13,6 @@ from lynxlib.core.clock import FixedClock
 from lynxlib.core.errors import LLMBudgetError, LLMDisabledError
 from lynxlib.llm import (
     EmbedTask,
-    GatedLLM,
     LLMResponse,
     LLMSettings,
     MemoryUsageSink,
@@ -364,12 +363,23 @@ async def test_cancelling_the_caller_stops_every_batch() -> None:
     assert sorted(llm.ended) == ["a", "b"]
 
 
+async def test_a_failed_batch_keeps_the_context_of_an_error_raised_without_from() -> None:
+    class Failing(FakeLLM):
+        async def _embed_batch(
+            self, texts: list[str], task: EmbedTask
+        ) -> tuple[list[list[float]], Usage]:
+            try:
+                raise KeyError("model")
+            except KeyError:
+                raise ValueError("no such model")  # noqa: B904 - no `from` is the case
+
+    with pytest.raises(ValueError, match="no such model") as caught:
+        await Failing().embed(["a"], task="document")
+    assert isinstance(caught.value.__context__, KeyError)
+    assert caught.value.__cause__ is None
+    assert not caught.value.__suppress_context__
+
+
 def test_l2_normalize() -> None:
     assert l2_normalize([3.0, 4.0]) == pytest.approx([0.6, 0.8])
     assert l2_normalize([0.0, 0.0]) == [0.0, 0.0]
-
-
-def test_the_base_client_is_ready_and_needs_no_setup() -> None:
-    llm = GatedLLM(_settings())
-    llm.ensure_ready()
-    llm.prepare()

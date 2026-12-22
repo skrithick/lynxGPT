@@ -218,9 +218,11 @@ class GatedLLM:
                     group.create_task(one(b, e)) for b, e in zip(batches, estimates, strict=True)
                 ]
         except BaseExceptionGroup as failed:
-            first = failed.exceptions[0]
-            raise first from first.__cause__  # the caller sees the provider's own error
-        return [v for t in tasks for v in t.result()]
+            error = failed.exceptions[0]
+        else:
+            return [v for t in tasks for v in t.result()]
+        # Raised out here: inside the handler the group would replace the error's own context.
+        raise error  # the caller sees the provider's own error
 
     async def _generate(
         self,
