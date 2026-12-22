@@ -1,4 +1,7 @@
 reference/
+docs/superpowers/
+.superpowers/
+LynxGPT_Use_Cases_Final.md
 .env
 .env.*
 .venv/
