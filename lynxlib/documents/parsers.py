@@ -7,7 +7,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, Overflow
 from functools import lru_cache
 
 from lynxlib.documents import places
@@ -22,11 +22,15 @@ def clean_text(v: object) -> str | None:
     """Plain, whitespace-collapsed text or None."""
     if isinstance(v, bool):
         return None
-    if isinstance(v, int | float):
-        v = str(v)
-    if not isinstance(v, str):
+    try:  # both refuse a number of thousands of digits
+        if isinstance(v, int | float):
+            v = str(v)
+        if not isinstance(v, str):
+            return None
+        s = html.unescape(v)
+    except ValueError:
         return None
-    s = _TAG.sub(" ", html.unescape(v))
+    s = _TAG.sub(" ", s)
     s = _WS.sub(" ", _ODD.sub(" ", s)).strip()
     return s or None
 
@@ -89,7 +93,10 @@ def parse_salary(text: str | None) -> Salary | None:
         return None
     if len(nums) == 2 and not nums[0][1] and nums[1][1]:
         nums[0] = (nums[0][0], nums[1][1])
-    vals = [v * _MULT.get(s, Decimal(1)) for v, s in nums]
+    try:
+        vals = [v * _MULT.get(s, Decimal(1)) for v, s in nums]
+    except Overflow:  # more digits than a Decimal's exponent holds
+        return None
     currency = next((c for sym, c in _SYMBOLS.items() if sym in text), None)
     if not currency and (cm := _CODE_RE.search(text)):
         currency = cm.group(1).upper()
@@ -120,7 +127,7 @@ _PREFIX = re.compile(r"^((posted|on|date)\b[:\s]*)+", re.I)
 
 
 def _absolute(s: str) -> datetime | None:
-    if s.isdigit() and len(s) in (10, 13):
+    if s.isdecimal() and len(s) in (10, 13):
         return datetime.fromtimestamp(int(s) / (1000 if len(s) == 13 else 1), UTC)
     try:
         return datetime.fromisoformat(s)
@@ -145,12 +152,18 @@ def parse_posted(text: str | None, now: datetime) -> datetime | None:
     if low == "yesterday":
         return now - timedelta(days=1)
     if m := _AGO.search(low):
-        n = 1 if m[1].startswith("a") else int(m[1])
-        return now - n * _AGO_UNIT[m[2]]
+        try:
+            n = 1 if m[1].startswith("a") else int(m[1])
+            return now - n * _AGO_UNIT[m[2]]
+        except (ValueError, OverflowError):  # a count no date can hold
+            return None
     dt = _absolute(s)
     if dt is None:
         return None
-    dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    try:
+        dt = dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    except OverflowError:  # the offset takes it outside the years a datetime holds
+        return None
     return None if dt - now > timedelta(days=1) else dt
 
 
@@ -230,8 +243,8 @@ def _one_place(low: str) -> str | None:
 def parse_country(location: str | None, *, prefer: str | None = None) -> str | None:
     """ISO alpha-2 country code from free-text location, or None.
 
-    Of several places, the one in `prefer` (also an alpha-2 code) wins if there is one,
-    and otherwise the first that is recognised.
+    Of several places, the one in `prefer` (also an upper-case ISO alpha-2 code) wins if there
+    is one, and otherwise the first that is recognised.
     """
     if not location:
         return None

@@ -241,3 +241,46 @@ def test_clean_text(raw: object, expected: str | None) -> None:
 )
 def test_clean_list(raw: object, expected: list[str]) -> None:
     assert clean_list(raw) == expected
+
+
+# --- text that cannot be read gives nothing, never an exception ----------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "99999999999 days ago",  # more than a timedelta holds
+        "999999 months ago",  # before the first year
+        "9" * 5000 + " days ago",  # more digits than int() takes
+        "²" * 10,  # digits to str.isdigit, not to int()
+        "①" * 13,
+        "0001-01-01T00:00:00+05:00",  # before the first year once in UTC
+        "9999-12-31T23:00:00-05:00",
+    ],
+    ids=["delta", "before-year-1", "long", "superscript", "circled", "year-0", "year-10000"],
+)
+def test_parse_posted_unreadable(text: str) -> None:
+    assert parse_posted(text, NOW) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["$" + "9" * 1_100_000, "9" * 999_998 + "m", "1-" + "9" * 1_100_000],
+    ids=["one", "multiplied", "range"],
+)
+def test_parse_salary_too_large_a_number(text: str) -> None:
+    assert parse_salary(text) is None
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["a &#" + "1" * 5000 + "; b", 10**5000],
+    ids=["character-reference", "integer"],
+)
+def test_clean_text_unreadable(raw: object) -> None:
+    assert clean_text(raw) is None
+    assert clean_list([raw, "kept"]) == ["kept"]
+
+
+def test_clean_list_skips_only_the_unreadable_item() -> None:
+    assert clean_list("Go, &#" + "1" * 5000 + ", SQL") == ["Go", "SQL"]
