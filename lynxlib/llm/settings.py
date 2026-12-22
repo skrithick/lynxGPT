@@ -15,7 +15,7 @@ class LLMSettings(BaseConfig):
     llm_embed_api_keys: CsvList = Field(default_factory=list, repr=False)  # empty: the chat keys
     llm_embed_base_url: str = ""  # empty: llm_base_url
     llm_enabled: bool = True
-    llm_model: str = "gemini-2.5-flash"
+    llm_model: str = "gemini-3.5-flash-lite"
     llm_embed_model: str = "gemini-embedding-001"
     llm_embed_dim: int = 768
     llm_embed_batch: int = 50
