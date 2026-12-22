@@ -1,5 +1,6 @@
 """LLM layer: provider-neutral types, settings, and the parts a client is built from."""
 
+from lynxlib.llm.base import GatedLLM
 from lynxlib.llm.keys import KeyRing
 from lynxlib.llm.pacing import RateLimiter
 from lynxlib.llm.settings import LLMSettings
@@ -21,6 +22,7 @@ from lynxlib.llm.usage import LogUsageSink, MemoryUsageSink
 
 __all__ = [
     "EmbedTask",
+    "GatedLLM",
     "KeyRing",
     "LLMClient",
     "LLMResponse",
