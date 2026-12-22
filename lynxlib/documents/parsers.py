@@ -12,7 +12,7 @@ from functools import lru_cache
 
 from lynxlib.documents import places
 
-_TAG = re.compile(r"<[^>]+>")
+_TAG = re.compile(r"<[^<>]+>")
 _ODD = re.compile("[\u00a0\u200b\u200c\u200d\u2060\ufeff]")
 _WS = re.compile(r"\s+")
 _LIST_SEPARATORS = re.compile(r"[,;|\n]")

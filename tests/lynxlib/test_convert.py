@@ -281,6 +281,15 @@ async def test_a_long_retry_after_is_capped(asked: str, waited: int) -> None:
     assert clock.slept == [waited]
 
 
+async def test_a_retry_after_that_is_not_a_number_is_ignored() -> None:
+    clock = Clock()
+    asked = "\u00b2".encode("latin-1")  # a digit to str.isdigit, not to float
+    _, reply = replies(httpx.Response(429, headers=[(b"retry-after", asked)]), markdown("ok"))
+    async with converter(reply, clock) as c:
+        assert await c.read(SCAN) == Reading("ok", True)
+    assert clock.slept == [10.0]
+
+
 @pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504])
 async def test_gives_up_after_three_attempts(status: int) -> None:
     clock = Clock()

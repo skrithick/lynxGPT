@@ -223,6 +223,7 @@ def test_parse_country_among_several_places(
         (1.5, "1.5"),
         ("  a&amp;b <b>bold</b>\u00a0text\u200b ", "a&b bold text"),
         ("<br/>", None),
+        ('<p class="x">one</p><br />two', "one two"),
     ],
 )
 def test_clean_text(raw: object, expected: str | None) -> None:
@@ -280,6 +281,10 @@ def test_parse_salary_too_large_a_number(text: str) -> None:
 def test_clean_text_unreadable(raw: object) -> None:
     assert clean_text(raw) is None
     assert clean_list([raw, "kept"]) == ["kept"]
+
+
+def test_clean_text_keeps_a_long_run_of_unclosed_brackets() -> None:
+    assert clean_text("<" * 100_000) == "<" * 100_000
 
 
 def test_clean_list_skips_only_the_unreadable_item() -> None:

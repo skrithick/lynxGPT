@@ -183,7 +183,7 @@ class Converter:
                     retry_after = response.headers.get("retry-after", "")
                     wait = (
                         min(float(retry_after), MAX_RETRY_AFTER_S)
-                        if retry_after.isdigit()
+                        if retry_after.isdecimal()
                         else 2.0**attempt * 5
                     )
             # A scan that outlasted the longest wait would again, and may be charged each time.
