@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from lynxlib.core.errors import ConfigError
 from lynxlib.db.settings import DbSettings
 
 # A ping is three round trips and a request checks out twice, so at a hosted database's latency
@@ -57,11 +56,8 @@ class Database:
 
     @classmethod
     def from_settings(cls, s: DbSettings, url: str | None = None) -> Database:
-        url = url or s.database_url
-        if not url:
-            raise ConfigError("DATABASE_URL is not set (add it to .env)")
         engine = create_async_engine(
-            url,
+            s.require_url(url),
             pool_size=s.db_pool_size,
             max_overflow=s.db_max_overflow,
             pool_recycle=1800,

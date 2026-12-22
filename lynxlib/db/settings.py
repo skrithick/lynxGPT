@@ -6,6 +6,7 @@ from pydantic import field_validator
 from sqlalchemy import URL, make_url
 
 from lynxlib.core.config import BaseConfig
+from lynxlib.core.errors import ConfigError
 
 SUPABASE_HOSTS = (".supabase.com", ".supabase.co")
 SUPABASE_TRANSACTION_POOLER_PORT = 6543
@@ -58,3 +59,10 @@ class DbSettings(BaseConfig):
     @classmethod
     def _normalize(cls, v: str) -> str:
         return normalize_url(v)
+
+    def require_url(self, url: str | None = None) -> str:
+        """The URL to connect to: `url` if given, else the configured one."""
+        url = url or self.database_url
+        if not url:
+            raise ConfigError("DATABASE_URL is not set (add it to .env)")
+        return url

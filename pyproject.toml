@@ -20,6 +20,9 @@ dependencies = [
 [project.scripts]
 lynx = "lynxlib.cli:main"
 
+[project.entry-points."lynx.commands"]
+db = "lynxlib.db.migrate:register"
+
 [dependency-groups]
 dev = [
     "ruff>=0.17,<0.18",
@@ -40,7 +43,7 @@ packages = ["lynxlib"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["lynxlib", "tests"]
+src = ["lynxlib", "migrations", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF", "PL", "PT", "DTZ", "TC", "C4", "PIE", "RET", "ARG"]
@@ -61,7 +64,7 @@ line-ending = "lf"
 [tool.mypy]
 python_version = "3.12"
 strict = true
-packages = ["lynxlib"]
+files = ["lynxlib", "migrations"]
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
 

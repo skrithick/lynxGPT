@@ -15,6 +15,7 @@ from dotenv import dotenv_values
 from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+import lynxlib.llm.models  # noqa: F401 - `engine` creates every table mapped on Base
 from lynxlib.db import Base, Database, normalize_url
 from lynxlib.db.settings import SUPABASE_HOSTS
 
