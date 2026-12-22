@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from conftest import MaskedUrl
 from lynxlib import cli
+from lynxlib.deps import Settings, build_deps
 from lynxlib.db import Base, Database, DbSettings, migrate, normalize_url
 from lynxlib.llm import Purpose, UsageRecord
 from lynxlib.llm.usage import DbUsageSink
@@ -152,6 +153,25 @@ async def test_usage_rows_are_saved_in_the_background(fresh_url: str) -> None:
         "ok": True,
         "created_at": RECORD.at,
     }
+
+
+async def test_a_command_that_closes_its_dependencies_keeps_its_usage(fresh_url: str) -> None:
+    await asyncio.to_thread(migrate.upgrade, fresh_url)
+
+    async def handler(_args: argparse.Namespace) -> int:
+        async with build_deps(Settings(database_url=fresh_url)) as deps:
+            await deps.llm.sink.record(RECORD)  # type: ignore[attr-defined]
+        return 0
+
+    def register(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+        sub.add_parser("use").set_defaults(handler=handler)
+
+    # In a loop of its own, as `lynx` runs: its end cancels whatever is still writing.
+    assert await asyncio.to_thread(asyncio.run, cli.run_cli(["use"], [register])) == 0
+    database = Database.from_settings(DbSettings(), url=fresh_url)
+    async with database.read() as s:
+        assert await s.scalar(text("SELECT count(*) FROM llm_usage")) == 1
+    await database.dispose()
 
 
 async def test_usage_write_failures_are_only_logged(caplog: pytest.LogCaptureFixture) -> None:

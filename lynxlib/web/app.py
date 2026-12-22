@@ -68,20 +68,6 @@ async def _keep_warm(deps: Deps) -> None:
             log.warning("db.keep_warm_failed", "Could not touch the pool", error=repr(exc))
 
 
-async def _close(deps: Deps) -> None:
-    """Close what the server holds open; one failure does not leave the rest open."""
-    # The LLM goes first and the database before the cache: nothing closed is needed again.
-    for part, close in (
-        ("llm", deps.llm.aclose),
-        ("db", deps.db.dispose),
-        ("cache", deps.cache.close),
-    ):
-        try:
-            await close()
-        except Exception as exc:
-            log.warning("api.close_failed", "Could not close", part=part, error=repr(exc))
-
-
 def create_app(deps: Deps, *, mounts: Sequence[tuple[str, APIRouter]] = ()) -> FastAPI:
     """The server, with each mounted router under `/api/<prefix>`."""
 
@@ -100,7 +86,7 @@ def create_app(deps: Deps, *, mounts: Sequence[tuple[str, APIRouter]] = ()) -> F
             # `prepare` runs in a thread, which cannot be cancelled: let it finish, or it
             # could open clients after they were closed.
             await asyncio.gather(prepare, keep_warm, return_exceptions=True)
-            await _close(deps)
+            await deps.aclose()
 
     app = FastAPI(
         title="Lynx", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json"
