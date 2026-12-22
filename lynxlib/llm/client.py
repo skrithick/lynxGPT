@@ -390,7 +390,9 @@ class OpenAIClient(GatedLLM):
         data = resp.data or []
         if len(data) != len(texts):
             message = f"embedding returned {len(data)} vectors for {len(texts)} texts"
-            log.error("llm.failed", "LLM call failed", call="embedding", kind="other", error=message)
+            log.error(
+                "llm.failed", "LLM call failed", call="embedding", kind="other", error=message
+            )
             raise LLMCallError(message)
         # An index of 0 may be left out, as protobuf-backed endpoints do with default values.
         ordered = sorted(data, key=lambda d: d.index or 0)

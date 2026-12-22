@@ -57,6 +57,51 @@ def test_configure_logging_sets_levels() -> None:
     assert logging.getLogger("openai").level == logging.WARNING
 
 
+def _formatted(msg: str, exc: BaseException | None = None, **fields: object) -> str:
+    info = (type(exc), exc, exc.__traceback__) if exc else None
+    record = logging.LogRecord("lynx.test", logging.ERROR, "f", 1, msg, None, info)
+    record.lynx = ("test", "event", fields)
+    return JsonFormatter().format(record)
+
+
+@pytest.mark.parametrize(
+    ("url", "shown"),
+    [
+        ("postgresql://user:hunter2@db.test:5432/x", "postgresql://***@db.test:5432/x"),
+        ("redis://:hunter2@127.0.0.1:1/0", "redis://***@127.0.0.1:1/0"),
+        ("postgresql://u:hun/t@r2@db.test/x", "postgresql://***@db.test/x"),
+        ("https://hunter2@host.test/a", "https://***@host.test/a"),
+        ("http://host.test:8080/users/a@b.test", "http://host.test:8080/users/a@b.test"),
+        ("http://host.test/a and me@b.test", "http://host.test/a and me@b.test"),
+    ],
+)
+def test_log_lines_hide_url_credentials_and_keep_the_host(url: str, shown: str) -> None:
+    try:
+        raise ValueError(f"cannot reach {url}")
+    except ValueError as exc:
+        line = _formatted(f"at {url}", exc, one=url, many=[url], nested={"u": url}, obj=exc)
+    out = json.loads(line)
+    assert out["msg"] == f"at {shown}"
+    assert (out["one"], out["many"], out["nested"]) == (shown, [shown], {"u": shown})
+    assert out["obj"] == f"cannot reach {shown}"
+    assert shown in out["exc"]
+    assert f"ValueError: cannot reach {shown}" in out["trace"]
+
+
+def test_a_password_is_hidden_before_a_value_is_cut() -> None:
+    value = f"{'x' * 280} postgresql://user:{'s3cret' * 20}@db.test/x"
+    assert "s3cret" not in _formatted("m", detail=value)
+
+
+def test_a_long_traceback_keeps_its_end() -> None:
+    try:
+        raise ValueError("x" * 10_000 + " the last words")
+    except ValueError as exc:
+        trace = json.loads(_formatted("m", exc))["trace"]
+    assert 4000 <= len(trace) <= 4001
+    assert trace.rstrip().endswith("the last words")
+
+
 def test_split_csv_cleans_values() -> None:
     assert split_csv(" a, \"b\" ,,'c', a,") == ["a", "b", "c"]
     assert split_csv(["x"]) == ["x"]

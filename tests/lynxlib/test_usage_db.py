@@ -27,8 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from conftest import MaskedUrl
 from lynxlib import cli
-from lynxlib.deps import Settings, build_deps
 from lynxlib.db import Base, Database, DbSettings, migrate, normalize_url
+from lynxlib.deps import Settings, build_deps
 from lynxlib.llm import Purpose, UsageRecord
 from lynxlib.llm.usage import DbUsageSink
 

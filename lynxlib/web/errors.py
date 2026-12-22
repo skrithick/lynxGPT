@@ -64,7 +64,7 @@ async def _validation(_: Request, exc: Exception) -> JSONResponse:
 
 
 async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
-    log.error("api.unhandled", "Unhandled error", path=request.url.path, error=repr(exc))
+    log.error("api.unhandled", "Unhandled error", path=request.url.path, exc_info=exc)
     return error_response(500, "internal", "internal server error")
 
 

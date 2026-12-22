@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Self
 
+from pydantic import field_validator
+
 from lynxlib.cache import Cache, CacheSettings
 from lynxlib.core.clock import Clock, SystemClock
-from lynxlib.core.log import get_logger
+from lynxlib.core.log import configure_logging, get_logger
 from lynxlib.db import Database
 from lynxlib.db.settings import DbSettings
 from lynxlib.llm import LLMClient, LLMSettings, build_llm
 from lynxlib.llm.usage import DbUsageSink
 from lynxlib.web.settings import WebSettings
-
 
 log = get_logger("deps")
 
@@ -22,6 +24,13 @@ class Settings(DbSettings, CacheSettings, LLMSettings, WebSettings):
     """Every block's settings; an app adds its own by subclassing."""
 
     log_level: str = "INFO"
+
+    @field_validator("log_level")
+    @classmethod
+    def _known_level(cls, v: str) -> str:
+        if v.upper() not in logging.getLevelNamesMapping():
+            raise ValueError("unknown level; use DEBUG, INFO, WARNING or ERROR")
+        return v.upper()
 
 
 @dataclass
@@ -53,7 +62,11 @@ class Deps:
 
 
 def build_deps(settings: Settings) -> Deps:
-    """Production wiring. Building it opens no connections and makes no LLM calls."""
+    """Production wiring. Building it opens no connections and makes no LLM calls.
+
+    It also sets up logging, so that a server and a command log at `LOG_LEVEL`.
+    """
+    configure_logging(settings.log_level)
     db = Database.from_settings(settings)
     cache = Cache.from_settings(settings)
     clock = SystemClock()

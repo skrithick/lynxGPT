@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sys
+import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -12,18 +14,31 @@ from datetime import UTC, datetime
 from typing import Any
 
 MAX_VALUE_CHARS = 300
+MAX_TRACE_CHARS = 4_000
+# The `user:password@` of a URL. A password may hold "/" or "@"; "host:8080/a@b" holds none.
+_CREDENTIALS = re.compile(r"""(?<=://)(?:[^\s'"/:@]*:(?!\d+(?:[/'"\s]|$))\S*|[^\s'"/]*)@""")
 _SECRET_KEYS = frozenset({"password", "secret", "api_key", "authorization", "token", "key"})
 _ctx: ContextVar[dict[str, Any]] = ContextVar("lynx_log_ctx", default={})  # noqa: B039
+
+
+def _scrub(text: str) -> str:
+    return _CREDENTIALS.sub("***@", text)
 
 
 def _clean(key: str, value: Any) -> Any:
     if key in _SECRET_KEYS or key.endswith(("_password", "_secret", "_api_key")):
         return "***"
-    if isinstance(value, str) and len(value) > MAX_VALUE_CHARS:
-        return f"{value[:MAX_VALUE_CHARS]}…(+{len(value) - MAX_VALUE_CHARS})"
-    if isinstance(value, (list, tuple)) and len(value) > 20:
-        return [*value[:20], f"…(+{len(value) - 20})"]
-    return value
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, dict):
+        return {k: _clean(str(k), v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        items = [_clean(key, v) for v in value[:20]]
+        return [*items, f"…(+{len(value) - 20})"] if len(value) > 20 else items
+    text = _scrub(str(value))  # before any cut, which could drop the "@" and keep the password
+    if len(text) > MAX_VALUE_CHARS:
+        return f"{text[:MAX_VALUE_CHARS]}…(+{len(text) - MAX_VALUE_CHARS})"
+    return text
 
 
 @contextmanager
@@ -43,10 +58,17 @@ class Logger:
         self.component = component
         self._log = logging.getLogger(f"lynx.{component}")
 
-    def _emit(self, level: int, event: str, message: str, fields: dict[str, Any]) -> None:
+    def _emit(
+        self,
+        level: int,
+        event: str,
+        message: str,
+        fields: dict[str, Any],
+        exc_info: BaseException | None = None,
+    ) -> None:
         if self._log.isEnabledFor(level):
             extra = {"lynx": (self.component, event, {**_ctx.get(), **fields})}
-            self._log.log(level, message, extra=extra, stacklevel=3)
+            self._log.log(level, message, extra=extra, stacklevel=3, exc_info=exc_info)
 
     def debug(self, event: str, message: str, **fields: Any) -> None:
         self._emit(logging.DEBUG, event, message, fields)
@@ -57,8 +79,10 @@ class Logger:
     def warning(self, event: str, message: str, **fields: Any) -> None:
         self._emit(logging.WARNING, event, message, fields)
 
-    def error(self, event: str, message: str, **fields: Any) -> None:
-        self._emit(logging.ERROR, event, message, fields)
+    def error(
+        self, event: str, message: str, *, exc_info: BaseException | None = None, **fields: Any
+    ) -> None:
+        self._emit(logging.ERROR, event, message, fields, exc_info)
 
 
 def get_logger(component: str) -> Logger:
@@ -79,7 +103,11 @@ class JsonFormatter(logging.Formatter):
             payload.setdefault(k, _clean(k, v))
         if record.exc_info and record.exc_info[1] is not None:
             payload["exc"] = _clean("exc", repr(record.exc_info[1]))
-        return json.dumps(payload, default=str, ensure_ascii=False)
+            trace = _scrub("".join(traceback.format_exception(record.exc_info[1])))
+            if len(trace) > MAX_TRACE_CHARS:  # the end says what went wrong and where
+                trace = f"…{trace[-MAX_TRACE_CHARS:]}"
+            payload["trace"] = trace
+        return json.dumps(payload, ensure_ascii=False)
 
 
 def configure_logging(level: str = "INFO") -> None:

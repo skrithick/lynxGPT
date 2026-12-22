@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 
@@ -20,8 +19,6 @@ from lynxlib.web.guards import DepsDep
 
 log = get_logger("web")
 
-_URL = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.I)
-
 health_router = APIRouter(tags=["health"])
 
 
@@ -34,13 +31,9 @@ async def health(deps: DepsDep) -> JSONResponse:
             await s.execute(text("SELECT 1"))
     except Exception as exc:
         db = "down"
-        # The driver's own error, without SQLAlchemy's help link; no URL is ever logged.
+        # The driver's own error, without the SQL and SQLAlchemy's help link.
         cause = getattr(exc, "orig", None) or exc
-        log.error(
-            "api.health_db_failed",
-            "Database check failed",
-            error=_URL.sub("<url>", repr(cause)),
-        )
+        log.error("api.health_db_failed", "Database check failed", error=repr(cause))
     redis = "off"
     if deps.cache.configured:
         redis = "ok" if await deps.cache.ping() else "down"

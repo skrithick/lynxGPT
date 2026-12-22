@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import socket
 import time
@@ -13,11 +14,13 @@ import httpx
 import pytest
 from fakeredis import FakeServer, aioredis
 from fastapi import APIRouter, Depends, FastAPI, Request
+from pydantic import ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from lynxlib.cache import Cache
 from lynxlib.core.clock import SystemClock
 from lynxlib.core.errors import LLMCallError, LLMQuotaError
+from lynxlib.core.log import JsonFormatter
 from lynxlib.db import Database
 from lynxlib.deps import Deps, Settings, build_deps
 from lynxlib.llm import GatedLLM
@@ -129,8 +132,7 @@ async def test_health_with_the_database_down(
     (record,) = [r for r in caplog.records if r.__dict__["lynx"][1] == "api.health_db_failed"]
     logged = record.__dict__["lynx"][2]["error"]
     assert "refused" in logged.lower() or "connect" in logged.lower()
-    assert "://" not in logged
-    assert "hunter2" not in logged
+    assert "hunter2" not in JsonFormatter().format(record)
 
 
 # --- routes and errors ----------------------------------------------------------------------
@@ -268,6 +270,29 @@ def test_build_deps_makes_no_connections() -> None:
     assert isinstance(deps.llm.sink, DbUsageSink)
     assert deps.db.engine is not None
     assert deps.db.engine.pool.checkedin() == 0
+
+
+@pytest.mark.parametrize(("level", "number"), [("debug", 10), ("WARNING", 30)])
+def test_build_deps_sets_up_logging(level: str, number: int) -> None:
+    build_deps(Settings(_env_file=None, database_url=UNREACHABLE, log_level=level))
+    assert logging.getLogger("lynx").level == number
+    assert any(isinstance(h.formatter, JsonFormatter) for h in logging.getLogger().handlers)
+
+
+def test_an_unknown_log_level_is_a_settings_error() -> None:
+    with pytest.raises(ValidationError, match="use DEBUG, INFO, WARNING or ERROR"):
+        Settings(_env_file=None, log_level="loud")
+
+
+async def test_an_unexpected_error_is_logged_with_its_traceback(
+    db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    await get(make_deps(db), "/api/probe/boom")
+    (record,) = [r for r in caplog.records if r.__dict__["lynx"][1] == "api.unhandled"]
+    out = json.loads(JsonFormatter().format(record))
+    assert out["path"] == "/api/probe/boom"
+    assert "boom_route" in out["trace"]
+    assert out["trace"].rstrip().endswith("RuntimeError: the secret detail")
 
 
 def test_secrets_stay_out_of_repr() -> None:

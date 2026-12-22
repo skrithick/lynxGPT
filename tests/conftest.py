@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import socket
 from asyncio.proactor_events import BaseProactorEventLoop
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ from sqlalchemy import make_url, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 import lynxlib.llm.models  # noqa: F401 - `engine` creates every table mapped on Base
+from lynxlib.core.log import JsonFormatter
 from lynxlib.db import Base, Database, normalize_url
 from lynxlib.db.settings import SUPABASE_HOSTS
 
@@ -143,6 +145,28 @@ def pytest_configure(config: pytest.Config) -> None:
     socket.socket.connect_ex = _guarded_connect_ex  # type: ignore[assignment,method-assign]
     socket.getaddrinfo = _guarded_getaddrinfo
     BaseProactorEventLoop.sock_connect = _guarded_proactor_connect  # type: ignore[method-assign]
+
+
+# --- logging: what a test configures or adds does not outlive it --------------------------
+
+_LOGGERS = ("lynx", "lynx.test", "httpx", "httpcore", "openai")
+_SERVER_LOGGERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
+
+
+@pytest.fixture(autouse=True)
+def _restore_logging() -> Iterator[None]:
+    root = logging.getLogger()
+    level = root.level
+    loggers = [logging.getLogger(name) for name in _LOGGERS + _SERVER_LOGGERS]
+    saved = [(lg, lg.level, lg.propagate, lg.handlers[:]) for lg in loggers]
+    yield
+    for lg, was_level, propagate, handlers in saved:
+        lg.setLevel(was_level)
+        lg.propagate, lg.handlers[:] = propagate, handlers
+    # The root's other handlers are pytest's own, which change between a test's phases.
+    root.setLevel(level)
+    for handler in [h for h in root.handlers if isinstance(h.formatter, JsonFormatter)]:
+        root.removeHandler(handler)
 
 
 # --- database: TEST_DATABASE_URL, or a private server for this run ------------------------
