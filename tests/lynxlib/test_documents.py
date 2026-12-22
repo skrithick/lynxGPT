@@ -1,0 +1,185 @@
+# ruff: noqa: DTZ001 - found dates are naive by design
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime
+from io import BytesIO
+
+import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from lynxlib.documents import (
+    DocumentError,
+    content_hash,
+    find_date,
+    first_line,
+    read_html,
+    read_pdf,
+    title_from_url,
+)
+
+URL = "https://example.org/fees"
+FEES = "Fees must be paid by Friday through the bank collect portal. " * 4
+
+
+def make_pdf(*pages: str, user_password: str | None = None, owner_password: str = "") -> bytes:
+    """A PDF with one line of Helvetica text per page, encrypted if a password is given."""
+    writer = PdfWriter()
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
+    for line in pages:
+        page = writer.add_blank_page(width=2000, height=200)
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+        content = DecodedStreamObject()
+        content.set_data(f"BT /F1 12 Tf 10 100 Td ({line}) Tj ET".encode())
+        page.replace_contents(content)
+    if user_password is not None or owner_password:
+        writer.encrypt(user_password or "", owner_password or None, algorithm="AES-256")
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_text_layer_pdf_is_not_a_scan() -> None:
+    doc = read_pdf(make_pdf("x" * 150, "y" * 150), "https://example.org/a.pdf")
+    assert doc.text == "x" * 150 + "\n" + "y" * 150
+    assert doc.fingerprint == doc.text and doc.convert is None and doc.selector is None
+    assert doc.title == "a" and doc.url == "https://example.org/a.pdf"
+
+
+def test_thin_text_layer_is_a_scan_fingerprinted_by_bytes() -> None:
+    data = make_pdf("Signed", "")
+    scan = read_pdf(data, "https://example.org/scan.pdf")
+    assert scan.convert == "ocr" and scan.text.strip() == "Signed"
+    assert scan.fingerprint == hashlib.sha256(data).hexdigest()
+    changed = read_pdf(make_pdf("Sealed", ""), "https://example.org/scan.pdf")
+    assert changed.fingerprint != scan.fingerprint
+
+
+def test_the_scan_threshold_is_per_page() -> None:
+    data = make_pdf("x" * 150, "")
+    assert read_pdf(data, URL).convert == "ocr"
+    assert read_pdf(data, URL, min_chars_per_page=50).convert is None
+
+
+def test_corrupt_and_locked_pdfs_raise_one_error() -> None:
+    locked = make_pdf("secret", user_password="open-sesame")
+    for data in (b"%PDF-nonsense", b"", locked):
+        with pytest.raises(DocumentError) as caught:
+            read_pdf(data, "https://example.org/bad.pdf")
+        assert caught.value.code == "document" and caught.value.http_status == 422
+        assert "https://example.org/bad.pdf" in caught.value.message
+
+
+def test_pdf_without_an_opening_password_is_read() -> None:
+    data = make_pdf("x" * 150, owner_password="owner-only")
+    assert b"/Encrypt" in data
+    assert read_pdf(data, URL).text == "x" * 150
+
+
+def test_html_main_content_becomes_local_markdown() -> None:
+    page = (
+        "<html><title> Fees </title><script>x()</script><style>p{}</style><nav>Menu</nav>"
+        f"<div class='main'><h2>Hostel fees</h2><p>{FEES}</p><img src='a.jpg'>"
+        "<noscript>Enable scripts</noscript>"
+        "<table><tr><th>Year</th><th>Fee</th></tr><tr><td>1</td><td>50,000</td></tr></table>"
+        "</div></html>"
+    )
+    doc = read_html(page, URL, selector="div.main")
+    assert doc.url == URL and doc.title == "Fees"
+    assert doc.convert is None and doc.selector is None and doc.fingerprint == doc.text
+    assert doc.text.startswith("## Hostel fees") and "| Year | Fee |" in doc.text
+    for dropped in ("Menu", "x()", "p{}", "a.jpg", "Enable scripts"):
+        assert dropped not in doc.text
+    renamed = read_html(page.replace("Menu", "New menu"), URL, selector="div.main")
+    assert renamed.text == doc.text  # a change outside the main content is no change
+
+
+@pytest.mark.parametrize("selector", [None, "div.absent"])
+def test_without_a_matching_selector_the_body_is_read(selector: str | None) -> None:
+    page = f"<html><body><nav>Menu</nav><p>{FEES}</p></body></html>"
+    doc = read_html(page, URL, selector=selector)
+    assert "Menu" in doc.text and doc.title == "" and doc.selector is None
+
+
+def test_near_empty_page_needs_rendering() -> None:
+    page = "<html><title>Fees</title><div class='main'><div id='app'>Loading</div></div></html>"
+    doc = read_html(page, URL, selector="div.main")
+    assert doc.convert == "render" and doc.selector == "div.main"
+    assert doc.text == doc.fingerprint == "Loading"
+    unmatched = read_html(page, URL, selector="div.absent")
+    assert unmatched.convert == "render" and unmatched.selector is None
+    assert read_html(page, URL, min_chars=7).convert is None
+
+
+def test_links_are_made_absolute() -> None:
+    page = (
+        f"<p>{FEES}</p><a href=' next.pdf '>next</a> <a href='mailto:a@example.org'>mail</a>"
+        " <a href='javascript:void(0)'>js</a>"
+    )
+    text = read_html(page, "https://example.org/a/page").text
+    assert "[next](https://example.org/a/next.pdf)" in text
+    assert "[mail](mailto:a@example.org)" in text and "[js](javascript:void(0))" in text
+
+
+def test_malformed_link_does_not_lose_the_page() -> None:
+    page = f"<p>{'a' * 300}</p><a href='http://[bad'>x</a> <a href='ok'>ok</a>"
+    doc = read_html(page, URL)
+    assert "a" * 300 in doc.text and "[x](http://[bad)" in doc.text
+    assert "[ok](https://example.org/ok)" in doc.text
+
+
+@pytest.mark.parametrize(
+    ("url", "title"),
+    [
+        (
+            "https://example.org/n/Class_Room_Allotment_AY_2026-27%20_UG.pdf",
+            "Class Room Allotment AY 2026-27 UG",
+        ),
+        ("https://example.org/n/Fee%20Policy.PDF", "Fee Policy"),
+        ("https://example.org/n/Fee.Pdf?download=/x.pdf&v=2", "Fee"),
+        ("http://[bad/Fee.pdf", "Fee"),
+    ],
+)
+def test_title_is_the_cleaned_filename(url: str, title: str) -> None:
+    assert title_from_url(url) == title
+
+
+def test_first_line_drops_markdown_heading_marks() -> None:
+    assert first_line("\n## Fee circular\nbody") == "Fee circular"
+    assert first_line(" \n") == ""
+    assert first_line("x" * 300) == "x" * 200
+
+
+def test_hash_ignores_case_and_spacing() -> None:
+    assert content_hash("A  b\n") == content_hash("a b") == hashlib.sha256(b"a b").hexdigest()
+    assert content_hash("ab", "c") == content_hash("abc")
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("Date: 07.05.2026", datetime(2026, 5, 7)),
+        ("Dt:14/07/2026", datetime(2026, 7, 14)),
+        ("Dated: 19th June, 2026", datetime(2026, 6, 19)),
+        ("31.02.2026", None),
+        ("31.02.2026, reissued 1-3-2026", datetime(2026, 3, 1)),
+        ("Ref 107.05.20261", None),
+        ("x" * 1500 + " 07.05.2026", None),
+        ("", None),
+    ],
+)
+def test_find_date(text: str, found: datetime | None) -> None:
+    assert find_date(text) == found
+
+
+def test_find_date_looks_as_far_as_asked() -> None:
+    assert find_date("x" * 1500 + " 07.05.2026", within=1600) == datetime(2026, 5, 7)

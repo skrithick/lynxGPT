@@ -38,8 +38,10 @@ def _real_database_urls() -> list[str]:
 
 _REAL_DATABASE_URLS = _real_database_urls()
 os.environ["LYNX_ENV_FILE"] = os.devnull
-# Every LLM_* setting goes too: a developer's model or budget must not change a result.
-for _name in [n for n in os.environ if n.upper() in _SECRETS or n.upper().startswith("LLM_")]:
+# Every LLM_* and FIRECRAWL_* setting goes too: a developer's model or budget must not change a
+# result, nor their key reach a test.
+_PREFIXES = ("LLM_", "FIRECRAWL_")
+for _name in [n for n in os.environ if n.upper() in _SECRETS or n.upper().startswith(_PREFIXES)]:
     del os.environ[_name]
 
 

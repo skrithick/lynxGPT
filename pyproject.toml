@@ -15,6 +15,10 @@ dependencies = [
     "pydantic-settings>=2.15,<2.16",
     "httpx[http2]>=0.28,<0.29",
     "redis>=5.2,<8",
+    "beautifulsoup4>=4.15,<5",
+    "lxml>=6.2,<7",
+    "markdownify>=1.2.4,<2",
+    "pypdf[crypto]>=7.4,<8",
 ]
 
 [project.scripts]
