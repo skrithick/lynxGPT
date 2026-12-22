@@ -195,56 +195,32 @@ class GatedLLM:
         for est in estimates:
             self._gate(Purpose.EMBEDDING, est, cap)
         sem = asyncio.Semaphore(max(1, s.llm_embed_concurrency))
-        tasks: list[asyncio.Task[list[list[float]]]] = []
-        errors: list[Exception] = []
-        # Batches whose provider call is over. They are never cancelled from here, so that they
-        # can finish writing their usage record.
-        reporting: set[asyncio.Task[Any] | None] = set()
-
-        def fail(exc: Exception) -> None:
-            """Note the error and stop the other batches, before any of them starts a call."""
-            errors.append(exc)
-            reporting.add(asyncio.current_task())
-            for t in tasks:
-                if t not in reporting:
-                    t.cancel()
 
         async def one(batch: list[str], est: int) -> list[list[float]]:
             async with sem:
                 if task == "document":
                     await self.doc_pacer.acquire(len(batch))
+                # A failed batch frees its slot before the group cancels the rest: yield, so a
+                # batch that was waiting is cancelled here instead of starting its call.
+                await asyncio.sleep(0)
                 try:
                     vecs, usage = await self._embed_batch(batch, task)
-                except BaseException as exc:  # a cancelled call was still made
-                    if isinstance(exc, Exception):
-                        fail(exc)
-                    reporting.add(asyncio.current_task())
+                except Exception:
                     await self._report(Purpose.EMBEDDING, est, cap, Usage(), "", ok=False)
                     raise
-                reporting.add(asyncio.current_task())
                 await self._report(Purpose.EMBEDDING, est, cap, usage, "", ok=True)
                 return [l2_normalize(v) for v in vecs]
 
-        async def guarded(batch: list[str], est: int) -> list[list[float]]:
-            try:
-                return await one(batch, est)
-            except Exception as exc:
-                fail(exc)
-                raise
-
-        tasks += [
-            asyncio.create_task(guarded(b, e)) for b, e in zip(batches, estimates, strict=True)
-        ]
-        # Waits for every batch, and cancels them all if the caller is cancelled.
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        if errors:
-            raise errors[0]  # the first failure, not the cancellations that followed it
-        vectors: list[list[float]] = []
-        for result in results:
-            if isinstance(result, BaseException):
-                raise result
-            vectors += result
-        return vectors
+        try:
+            # A failed batch, or a cancelled caller, cancels the rest and waits for them.
+            async with asyncio.TaskGroup() as group:
+                tasks = [
+                    group.create_task(one(b, e)) for b, e in zip(batches, estimates, strict=True)
+                ]
+        except BaseExceptionGroup as failed:
+            first = failed.exceptions[0]
+            raise first from first.__cause__  # the caller sees the provider's own error
+        return [v for t in tasks for v in t.result()]
 
     async def _generate(
         self,
