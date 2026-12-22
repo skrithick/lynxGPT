@@ -7,6 +7,7 @@ import json
 import logging
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 import httpx
@@ -140,6 +141,7 @@ async def test_a_scan_is_given_longer(kind: Any, wait_ms: int, read_s: int) -> N
         await c.read(replace(SCAN, convert=kind))
     assert json.loads(sent[0].content)["timeout"] == wait_ms
     assert sent[0].extensions["timeout"]["read"] == read_s
+    assert sent[0].extensions["timeout"]["connect"] == 10
 
 
 async def test_missing_pages_are_reported(caplog: pytest.LogCaptureFixture) -> None:
@@ -217,17 +219,19 @@ def failing(error: type[httpx.TransportError]) -> tuple[list[httpx.Request], Rep
 
 
 @pytest.mark.parametrize(
-    ("reply_with", "status"),
-    [(replies(httpx.Response(408)), 408), (failing(httpx.ReadTimeout), "ReadTimeout")],
+    ("answering", "status"),
+    [
+        (partial(replies, httpx.Response(408)), 408),
+        (partial(failing, httpx.ReadTimeout), "ReadTimeout"),
+    ],
     ids=["408", "read-timeout"],
 )
 async def test_a_scan_that_takes_too_long_is_not_sent_again(
-    reply_with: tuple[list[httpx.Request], Reply],
+    answering: Callable[[], tuple[list[httpx.Request], Reply]],
     status: int | str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    sent, reply = reply_with
-    sent.clear()
+    sent, reply = answering()
     clock = Clock()
     async with converter(reply, clock) as c:
         assert await c.read(SCAN) == Reading("local bits", False)
@@ -266,6 +270,15 @@ async def test_retries_a_rate_limit_then_succeeds() -> None:
         assert await c.read(SCAN) == Reading("ok", True)
     assert len(sent) == 2
     assert clock.slept == [1.0]
+
+
+@pytest.mark.parametrize(("asked", "waited"), [("60", 60), ("61", 60), ("86400", 60)])
+async def test_a_long_retry_after_is_capped(asked: str, waited: int) -> None:
+    clock = Clock()
+    _, reply = replies(httpx.Response(429, headers={"retry-after": asked}), markdown("ok"))
+    async with converter(reply, clock) as c:
+        assert await c.read(SCAN) == Reading("ok", True)
+    assert clock.slept == [waited]
 
 
 @pytest.mark.parametrize("status", [408, 429, 500, 502, 503, 504])
@@ -308,6 +321,27 @@ async def test_retries_are_paced_too() -> None:
     async with converter(reply, clock, firecrawl_requests_per_minute=10) as c:
         assert await c.read(SCAN) == Reading("ok", True)
     assert clock.slept == [1.0, 5.0]
+
+
+async def test_requests_queued_behind_slow_ones_are_still_spaced() -> None:
+    clock = Clock()
+    sent_at: list[float] = []
+    both_held, release = asyncio.Event(), asyncio.Event()
+
+    async def reply(request: httpx.Request) -> httpx.Response:
+        sent_at.append(clock.now)
+        if len(sent_at) == 2:
+            both_held.set()
+        await release.wait()
+        return markdown("ok")
+
+    async with converter(reply, clock, firecrawl_requests_per_minute=10) as c:
+        reads = [asyncio.create_task(c.read(SCAN)) for _ in range(4)]
+        await asyncio.wait_for(both_held.wait(), 5)
+        clock.now = 1000.0  # the slow ones took far longer than the pacing interval
+        release.set()
+        assert await asyncio.gather(*reads) == [Reading("ok", True)] * 4
+    assert sent_at == [0.0, 6.0, 1000.0, 1006.0]
 
 
 async def test_at_most_two_requests_at_once() -> None:
@@ -457,14 +491,23 @@ async def test_empty_markdown_keeps_the_local_text_and_is_complete() -> None:
         assert await c.read(SCAN) == Reading("local bits", True)
 
 
-async def test_cancellation_is_not_swallowed() -> None:
+async def test_cancellation_is_not_swallowed_and_frees_the_slot() -> None:
+    in_flight: asyncio.Queue[None] = asyncio.Queue()
+    release = asyncio.Event()
+
     async def reply(request: httpx.Request) -> httpx.Response:
-        await asyncio.Event().wait()
-        return markdown("never")
+        in_flight.put_nowait(None)
+        await release.wait()
+        return markdown("ok")
 
     async with converter(reply) as c:
         task = asyncio.create_task(c.read(SCAN))
-        await asyncio.sleep(0.01)
+        await asyncio.wait_for(in_flight.get(), 5)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        later = [asyncio.create_task(c.read(SCAN)) for _ in range(2)]
+        for _ in later:  # both slots are free: the two are on the wire together
+            await asyncio.wait_for(in_flight.get(), 5)
+        release.set()
+        assert await asyncio.gather(*later) == [Reading("ok", True)] * 2

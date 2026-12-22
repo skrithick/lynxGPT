@@ -24,6 +24,8 @@ FIRECRAWL_URL = "https://api.firecrawl.dev/v2/scrape"
 RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 MAX_ATTEMPTS = 3
 CONCURRENCY = 2  # what Firecrawl's free plan allows
+CONNECT_TIMEOUT_S = 10.0  # an unreachable host must not cost the whole timeout each attempt
+MAX_RETRY_AFTER_S = 60.0
 TIMEOUT_S = 150.0
 OCR_TIMEOUT_S = 330.0  # a long scan can take Firecrawl its own limit of 300 s
 
@@ -134,11 +136,14 @@ class Converter:
         body = self._body(doc)
         key = self._key.get_secret_value()
         headers = {"Authorization": f"Bearer {key}"}
-        timeout = OCR_TIMEOUT_S if doc.convert == "ocr" else TIMEOUT_S
+        timeout = httpx.Timeout(
+            OCR_TIMEOUT_S if doc.convert == "ocr" else TIMEOUT_S, connect=CONNECT_TIMEOUT_S
+        )
         status: int | str
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            await self._pacer.acquire()
             async with self._slots:
+                # Paced here, not before the slot, or a turn is spent while still queueing.
+                await self._pacer.acquire()
                 if self._out_of_credits:  # found out while this one waited
                     return None
                 try:
@@ -176,7 +181,11 @@ class Converter:
                         )
                         return None
                     retry_after = response.headers.get("retry-after", "")
-                    wait = float(retry_after) if retry_after.isdigit() else 2.0**attempt * 5
+                    wait = (
+                        min(float(retry_after), MAX_RETRY_AFTER_S)
+                        if retry_after.isdigit()
+                        else 2.0**attempt * 5
+                    )
             # A scan that outlasted the longest wait would again, and may be charged each time.
             if doc.convert == "ocr" and status in (408, "ReadTimeout"):
                 log.warning(
