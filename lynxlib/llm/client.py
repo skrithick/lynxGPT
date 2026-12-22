@@ -7,6 +7,7 @@ them or puts them in an error.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import traceback
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
@@ -165,6 +166,16 @@ class OpenAIClient(GatedLLM):
             client = self._clients[key, base_url] = self._client_factory(key, base_url)
         return client
 
+    def _fail_not_an_api(self, what: str) -> NoReturn:
+        """A successful reply with no model output in it. Not quoted: it is someone's web page."""
+        log.error(
+            "llm.failed", "LLM call failed", call=what, kind="other", error="not an API reply"
+        )
+        raise LLMCallError(
+            f"{what} failed: the reply is not from a model API; check LLM_BASE_URL "
+            "(LLM_EMBED_BASE_URL for embeddings)"
+        ) from None
+
     def _fail(self, what: str, kind: str, exc: Exception) -> NoReturn:
         """Raise the `LLMCallError` for `exc`, keeping API keys out of it."""
         s = self.settings
@@ -201,7 +212,9 @@ class OpenAIClient(GatedLLM):
             key = keys.pick(excluded)
             assert key is not None  # `ensure_ready` saw a key, and we stop before excluding all
             try:
-                return await fn(self._client_for(key, base_url))
+                reply = await fn(self._client_for(key, base_url))
+            except json.JSONDecodeError:  # labelled as JSON, but is not
+                self._fail_not_an_api(what)
             except Exception as exc:
                 kind = classify_error(exc)
                 if kind in ("quota", "rate_limit", "auth"):
@@ -236,6 +249,10 @@ class OpenAIClient(GatedLLM):
                 attempt += 1
                 if delay:
                     await self._sleep(delay)
+            else:
+                if isinstance(reply, str):  # the SDK returns the text of a body it cannot parse
+                    self._fail_not_an_api(what)
+                return reply
 
     def _request(
         self,
@@ -317,6 +334,7 @@ class OpenAIClient(GatedLLM):
         pieces: list[dict[str, Any]] = []
         usage = None
         model = ""
+        received = False
         async with stream:
             chunks = aiter(stream)
             while True:
@@ -327,6 +345,7 @@ class OpenAIClient(GatedLLM):
                     break
                 except Exception as exc:
                     self._fail(purpose.value, classify_error(exc), exc)
+                received = True
                 model = chunk.model or model
                 usage = chunk.usage or usage
                 delta = chunk.choices[0].delta if chunk.choices else None
@@ -339,6 +358,8 @@ class OpenAIClient(GatedLLM):
                 if delta.content:
                     text.append(delta.content)
                     yield StreamChunk(delta=delta.content)
+        if not received:  # a web page holds no events, so it reads as an empty stream
+            self._fail_not_an_api(purpose.value)
         yield StreamChunk(
             response=LLMResponse(
                 "".join(text), join_tool_call_pieces(pieces), _usage(usage, estimate), model

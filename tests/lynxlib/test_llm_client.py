@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import socket
 import subprocess
 import sys
 import traceback
@@ -19,6 +20,7 @@ from fake_openai import (
     completion,
     embeddings,
     error,
+    page,
     signature,
     stream,
     usage_chunk,
@@ -723,3 +725,39 @@ async def test_classify_an_object_error_body(harness: Harness) -> None:
 def test_classify_without_a_status(err: Exception, kind: str) -> None:
     assert classify_error(err) == kind
     assert retry_hint_s(err) is None
+
+
+HTML = "<html><body>Sign in to the proxy</body></html>"
+
+
+@pytest.mark.parametrize("content_type", ["text/html", "application/json"])
+@pytest.mark.parametrize("method", ["generate", "stream", "embed"])
+async def test_a_reply_that_is_not_from_a_model_api(
+    server: FakeOpenAI, harness: Harness, method: str, content_type: str
+) -> None:
+    server.push(page(HTML, content_type))
+    client = harness.client()
+
+    async def use() -> None:
+        if method == "generate":
+            await client.generate(MSG, purpose=Purpose.CHAT)
+        elif method == "stream":
+            [c async for c in client.stream(MSG, purpose=Purpose.CHAT)]
+        else:
+            await client.embed(["a"], task="document")
+
+    with pytest.raises(LLMCallError, match="LLM_BASE_URL") as raised:
+        await use()
+    assert "proxy" not in "".join(traceback.format_exception(raised.value))
+    assert len(server.requests) == 1
+    assert [r.ok for r in _records(client)] == [False]
+
+
+async def test_a_refused_connection_is_a_server_error_and_is_retried(harness: Harness) -> None:
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    client = harness.client(llm_base_url=f"http://127.0.0.1:{port}/v1/", llm_max_retries=1)
+    with pytest.raises(LLMCallError, match=r"\(server\)"):
+        await client.generate(MSG, purpose=Purpose.AGENT)
+    assert harness.slept == [1.0]

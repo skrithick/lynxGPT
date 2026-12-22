@@ -38,6 +38,18 @@ def error(status: int, message: str, headers: Mapping[str, str] | None = None) -
     return Reply(status, body, headers or {})
 
 
+@dataclass
+class Page:
+    """A body sent as it is, whatever was asked: a proxy's page, or a wrong base URL."""
+
+    text: str
+    content_type: str
+
+
+def page(text: str, content_type: str = "text/html") -> Reply:
+    return Reply(200, Page(text, content_type), {})
+
+
 def signature(value: str) -> dict[str, Any]:
     return {"google": {"thought_signature": value}}
 
@@ -146,6 +158,14 @@ def _handler(fake: FakeOpenAI) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(data)
 
+        def _page(self, body: Page) -> None:
+            data = body.text.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", body.content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
         def _events(self, chunks: list[Any]) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -174,7 +194,9 @@ def _handler(fake: FakeOpenAI) -> type[BaseHTTPRequestHandler]:
                     reply = error(418, "no reply was scripted for this request")
             if reply.delay_s and fake.stopping.wait(reply.delay_s):
                 return
-            if reply.status == 200 and body.get("stream"):
+            if isinstance(reply.payload, Page):
+                self._page(reply.payload)
+            elif reply.status == 200 and body.get("stream"):
                 self._events(reply.payload)
             else:
                 self._json(reply)
