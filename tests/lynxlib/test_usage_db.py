@@ -86,9 +86,9 @@ def _unreachable_url(password: str = "x") -> str:
     return f"postgresql+asyncpg://nobody:{password}@127.0.0.1:{port}/none"
 
 
-async def _has_row_level_security(conn: AsyncConnection) -> bool:
-    query = "SELECT relrowsecurity FROM pg_class WHERE oid = 'llm_usage'::regclass"
-    return bool(await conn.scalar(text(query)))
+async def _has_row_level_security(conn: AsyncConnection, table: str = "llm_usage") -> bool:
+    query = "SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass(:table)"
+    return bool(await conn.scalar(text(query), {"table": table}))
 
 
 def _differences(conn: Connection) -> list[object]:
@@ -100,6 +100,7 @@ async def test_migrations_build_the_schema_twice(fresh_url: str, fresh: AsyncCon
     await asyncio.to_thread(migrate.upgrade, fresh_url)
     await asyncio.to_thread(migrate.upgrade, fresh_url)
     assert await _has_row_level_security(fresh)
+    assert await _has_row_level_security(fresh, "alembic_version")
     assert await fresh.run_sync(_differences) == []
 
 
@@ -168,8 +169,48 @@ def test_the_usage_module_does_not_load_sqlalchemy() -> None:
 PERCENT_PASSWORD = "hun%40ter%252"
 
 
-def test_a_percent_in_the_password_reaches_the_driver_and_is_not_shown() -> None:
+def test_a_percent_in_the_password_passes_the_config_and_is_not_shown() -> None:
     # Refused by the port, so the URL was read whole.
     with pytest.raises(OSError) as raised:
         migrate.upgrade(_unreachable_url(PERCENT_PASSWORD))
     assert "hun" not in "".join(traceback.format_exception(raised.value))
+
+
+async def _failed_upgrade(
+    url: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> str:
+    """What `lynx db upgrade` prints when it fails: one line, without the URL or password."""
+    monkeypatch.setenv("DATABASE_URL", url)
+    assert await cli.run_cli(["db", "upgrade"], [migrate.register]) == 1
+    out, err = capsys.readouterr()
+    assert not out
+    assert err.startswith("error: database upgrade failed: ")
+    assert err.count("\n") == 1
+    assert url not in err
+    assert "hun" not in err
+    return err
+
+
+async def test_an_unreachable_server_is_one_line(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    await _failed_upgrade(_unreachable_url(PERCENT_PASSWORD), monkeypatch, capsys)
+
+
+async def test_a_refusal_from_the_server_is_one_line(
+    own_server: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    url = make_url(own_server).set(database="no_such_database")
+    err = await _failed_upgrade(url.render_as_string(hide_password=False), monkeypatch, capsys)
+    assert "no_such_database" in err
+
+
+async def test_an_unknown_revision_is_one_line(
+    fresh_url: str,
+    fresh: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    await fresh.execute(text("CREATE TABLE alembic_version (version_num varchar(32) NOT NULL)"))
+    await fresh.execute(text("INSERT INTO alembic_version VALUES ('0004')"))
+    assert "0004" in await _failed_upgrade(fresh_url, monkeypatch, capsys)

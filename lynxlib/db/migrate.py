@@ -6,6 +6,9 @@ import argparse
 import asyncio
 from pathlib import Path
 
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+
+from lynxlib.core.errors import LynxError
 from lynxlib.db.settings import DbSettings
 
 # Beside the `lynxlib` package, so the command works from any directory.
@@ -22,8 +25,25 @@ def upgrade(url: str) -> None:
     command.upgrade(config, "head")
 
 
+def _reason(exc: Exception) -> str:
+    """The first line of what went wrong, never anything that can quote the URL."""
+    if isinstance(exc, DBAPIError):
+        text = str(exc.orig)  # the server's or driver's words, without the SQL
+    elif isinstance(exc, SQLAlchemyError):
+        text = ""  # such as an unparsable URL, which the message repeats
+    else:
+        text = str(exc)
+    return text.partition("\n")[0] or type(exc).__name__
+
+
 async def _upgrade(_args: argparse.Namespace) -> int:
-    await asyncio.to_thread(upgrade, DbSettings().require_url())
+    from alembic.util import CommandError
+
+    url = DbSettings().require_url()
+    try:
+        await asyncio.to_thread(upgrade, url)
+    except (OSError, SQLAlchemyError, CommandError) as exc:
+        raise LynxError(f"database upgrade failed: {_reason(exc)}") from exc
     print("Database is up to date")
     return 0
 

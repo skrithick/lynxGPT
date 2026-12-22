@@ -32,7 +32,9 @@ def upgrade() -> None:
     )
     op.create_index("ix_llm_usage_created", "llm_usage", ["created_at"], if_not_exists=True)
     # Supabase serves tables over HTTP; with no policy, row level security refuses those readers.
-    op.execute("ALTER TABLE llm_usage ENABLE ROW LEVEL SECURITY")
+    # Alembic's own version table is served too, and it exists by the time a migration runs.
+    for table in ("llm_usage", "alembic_version"):
+        op.execute(f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY")
 
 
 def downgrade() -> None:
