@@ -1,6 +1,6 @@
 """HTML and PDF documents, read locally; `Converter` handles the ones that need more than that."""
 
-from lynxlib.documents.convert import Converter
+from lynxlib.documents.convert import Converter, Reading
 from lynxlib.documents.document import Document, DocumentError
 from lynxlib.documents.html import read_html
 from lynxlib.documents.pdf import read_pdf
@@ -18,6 +18,7 @@ __all__ = [
     "Document",
     "DocumentError",
     "DocumentSettings",
+    "Reading",
     "canonicalize",
     "content_hash",
     "find_date",

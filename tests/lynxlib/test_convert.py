@@ -14,7 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 from lynxlib.core.log import JsonFormatter
-from lynxlib.documents import Converter, Document, DocumentSettings
+from lynxlib.documents import Converter, Document, DocumentSettings, Reading
 
 Reply = Callable[[httpx.Request], httpx.Response]
 AsyncReply = Callable[[httpx.Request], Coroutine[Any, Any, httpx.Response]]
@@ -85,7 +85,7 @@ async def test_sends_a_main_content_markdown_request() -> None:
     sent, reply = replies(markdown("# Fees\n\nDetails"))
     page = Document("https://example.org/fees", "Fees", "Loading", "Loading", convert="render")
     async with converter(reply) as c:
-        assert await c.read(page) == "# Fees\n\nDetails"
+        assert await c.read(page) == Reading("# Fees\n\nDetails", True)
     (request,) = sent
     assert request.method == "POST"
     assert str(request.url) == "https://api.firecrawl.dev/v2/scrape"
@@ -112,7 +112,7 @@ async def test_the_main_content_selector_is_sent_as_include_tags() -> None:
 async def test_a_scan_asks_for_every_page_by_default() -> None:
     sent, reply = replies(markdown("ok"))
     async with converter(reply) as c:
-        assert await c.read(SCAN) == "ok"
+        assert await c.read(SCAN) == Reading("ok", True)
     body = json.loads(sent[0].content)
     assert body["parsers"] == [{"type": "pdf", "mode": "ocr"}]
     assert "includeTags" not in body
@@ -145,7 +145,7 @@ async def test_a_scan_is_given_longer(kind: Any, wait_ms: int, read_s: int) -> N
 async def test_missing_pages_are_reported(caplog: pytest.LogCaptureFixture) -> None:
     _, reply = replies(markdown("part", numPages=10, totalPages=42))
     async with converter(reply) as c:
-        assert await c.read(SCAN) == "part"
+        assert await c.read(SCAN) == Reading("part", True)
     (record,) = warnings(caplog)
     fields = record.__dict__["lynx"][2]
     assert fields == {"url": SCAN.url, "pages_read": 10, "pages_total": 42}
@@ -166,7 +166,7 @@ async def test_no_page_warning_without_a_known_gap(
 ) -> None:
     _, reply = replies(markdown("ok", **metadata))
     async with converter(reply) as c:
-        assert await c.read(SCAN) == "ok"
+        assert await c.read(SCAN) == Reading("ok", True)
     assert warnings(caplog) == []
 
 
@@ -175,7 +175,7 @@ async def test_the_reply_is_made_storable() -> None:
     raw = rb'{"data": {"markdown": "  a\u0000b\ud800  "}}'
     _, reply = replies(httpx.Response(200, content=raw))
     async with converter(reply) as c:
-        assert await c.read(SCAN) == "ab\ufffd"
+        assert await c.read(SCAN) == Reading("ab\ufffd", True)
 
 
 # --- when nothing is asked ---------------------------------------------------------------------
@@ -184,12 +184,76 @@ async def test_the_reply_is_made_storable() -> None:
 async def test_local_text_needs_no_request() -> None:
     doc = Document("https://example.org/a", "A", "all here", "all here")
     async with converter(no_request) as c:
-        assert await c.read(doc) == "all here"
+        assert await c.read(doc) == Reading("all here", True)
 
 
 async def test_no_key_falls_back_to_local_text() -> None:
     async with converter(no_request, firecrawl_api_key="") as c:
-        assert await c.read(SCAN) == "local bits"
+        assert await c.read(SCAN) == Reading("local bits", False)
+
+
+async def test_no_credits_left_leaves_later_documents_incomplete() -> None:
+    sent, reply = replies(httpx.Response(402))
+    async with converter(reply) as c:
+        await c.read(SCAN)
+        page = replace(SCAN, convert="render")
+        assert await c.read(page) == Reading("local bits", False)
+        done = Document("https://example.org/a", "A", "all here", "all here")
+        assert await c.read(done) == Reading("all here", True)
+    assert len(sent) == 1
+
+
+# --- scans that take too long --------------------------------------------------------------------
+
+
+def failing(error: type[httpx.TransportError]) -> tuple[list[httpx.Request], Reply]:
+    sent: list[httpx.Request] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        raise error("failed", request=request)
+
+    return sent, reply
+
+
+@pytest.mark.parametrize(
+    ("reply_with", "status"),
+    [(replies(httpx.Response(408)), 408), (failing(httpx.ReadTimeout), "ReadTimeout")],
+    ids=["408", "read-timeout"],
+)
+async def test_a_scan_that_takes_too_long_is_not_sent_again(
+    reply_with: tuple[list[httpx.Request], Reply],
+    status: int | str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sent, reply = reply_with
+    sent.clear()
+    clock = Clock()
+    async with converter(reply, clock) as c:
+        assert await c.read(SCAN) == Reading("local bits", False)
+    assert len(sent) == 1
+    assert clock.slept == []
+    (record,) = warnings(caplog)
+    fields = record.__dict__["lynx"][2]
+    assert fields == {"url": SCAN.url, "status": status, "reason": "the scan took too long"}
+
+
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+async def test_a_scan_that_could_not_connect_is_retried(
+    error: type[httpx.TransportError],
+) -> None:
+    sent, reply = failing(error)
+    async with converter(reply) as c:
+        assert await c.read(SCAN) == Reading("local bits", False)
+    assert len(sent) == 3
+
+
+async def test_a_page_that_timed_out_is_retried() -> None:
+    page = replace(SCAN, convert="render")
+    for sent, reply in (replies(httpx.Response(408)), failing(httpx.ReadTimeout)):
+        async with converter(reply) as c:
+            assert await c.read(page) == Reading("local bits", False)
+        assert len(sent) == 3
 
 
 # --- retries and pacing -------------------------------------------------------------------------
@@ -199,7 +263,7 @@ async def test_retries_a_rate_limit_then_succeeds() -> None:
     clock = Clock()
     sent, reply = replies(httpx.Response(429, headers={"retry-after": "1"}), markdown("ok"))
     async with converter(reply, clock) as c:
-        assert await c.read(SCAN) == "ok"
+        assert await c.read(SCAN) == Reading("ok", True)
     assert len(sent) == 2
     assert clock.slept == [1.0]
 
@@ -209,7 +273,7 @@ async def test_gives_up_after_three_attempts(status: int) -> None:
     clock = Clock()
     sent, reply = replies(httpx.Response(status))
     async with converter(reply, clock) as c:
-        assert await c.read(SCAN) == "local bits"
+        assert await c.read(replace(SCAN, convert="render")) == Reading("local bits", False)
     assert len(sent) == 3
     assert clock.slept == [10, 20]
 
@@ -223,7 +287,7 @@ async def test_a_transport_error_is_retried_sooner() -> None:
         raise httpx.ConnectError("no route", request=request)
 
     async with converter(reply, clock) as c:
-        assert await c.read(SCAN) == "local bits"
+        assert await c.read(SCAN) == Reading("local bits", False)
     assert len(calls) == 3
     assert clock.slept == [2, 4]
 
@@ -242,7 +306,7 @@ async def test_retries_are_paced_too() -> None:
     clock = Clock()
     _, reply = replies(httpx.Response(429, headers={"retry-after": "1"}), markdown("ok"))
     async with converter(reply, clock, firecrawl_requests_per_minute=10) as c:
-        assert await c.read(SCAN) == "ok"
+        assert await c.read(SCAN) == Reading("ok", True)
     assert clock.slept == [1.0, 5.0]
 
 
@@ -258,7 +322,7 @@ async def test_at_most_two_requests_at_once() -> None:
         return markdown("ok")
 
     async with converter(reply) as c:
-        assert await asyncio.gather(*(c.read(SCAN) for _ in range(5))) == ["ok"] * 5
+        assert await asyncio.gather(*(c.read(SCAN) for _ in range(5))) == [Reading("ok", True)] * 5
     assert most == 2
 
 
@@ -284,10 +348,10 @@ async def test_a_retry_wait_holds_no_slot() -> None:
     async with Converter(settings, transport=httpx.MockTransport(reply), sleep=sleep) as c:
         waiting = [asyncio.create_task(c.read(SCAN)) for _ in range(2)]
         await asyncio.wait_for(both_waiting.wait(), 5)
-        assert await asyncio.wait_for(c.read(SCAN), 5) == "ok"
+        assert await asyncio.wait_for(c.read(SCAN), 5) == Reading("ok", True)
         assert not any(task.done() for task in waiting)
         release.set()
-        assert await asyncio.gather(*waiting) == ["ok", "ok"]
+        assert await asyncio.gather(*waiting) == [Reading("ok", True)] * 2
 
 
 # --- failures -----------------------------------------------------------------------------------
@@ -296,8 +360,8 @@ async def test_a_retry_wait_holds_no_slot() -> None:
 async def test_out_of_credits_stops_further_requests(caplog: pytest.LogCaptureFixture) -> None:
     sent, reply = replies(httpx.Response(402))
     async with converter(reply) as c:
-        assert await c.read(SCAN) == "local bits"
-        assert await c.read(SCAN) == "local bits"
+        assert await c.read(SCAN) == Reading("local bits", False)
+        assert await c.read(SCAN) == Reading("local bits", False)
     assert len(sent) == 1
     assert len(warnings(caplog)) == 1
 
@@ -314,7 +378,10 @@ async def test_tasks_waiting_for_a_slot_stop_when_credits_run_out(
         return httpx.Response(402)
 
     async with converter(reply) as c:
-        assert await asyncio.gather(*(c.read(SCAN) for _ in range(5))) == ["local bits"] * 5
+        assert (
+            await asyncio.gather(*(c.read(SCAN) for _ in range(5)))
+            == [Reading("local bits", False)] * 5
+        )
     assert calls == 2  # the two already on the wire
     assert len(warnings(caplog)) == 1
 
@@ -332,7 +399,7 @@ async def test_the_key_is_never_logged(caplog: pytest.LogCaptureFixture) -> None
     caplog.set_level(logging.DEBUG)
     sent, reply = replies(httpx.Response(500, text="bad key fc-test"))
     async with converter(reply) as c:
-        assert await c.read(SCAN) == "local bits"
+        assert await c.read(SCAN) == Reading("local bits", False)
     assert len(sent) == 3
     assert SCAN.url in logged(caplog)
     assert "fc-test" not in logged(caplog)
@@ -343,7 +410,7 @@ async def test_a_refusal_is_not_retried_and_its_body_is_cut(
 ) -> None:
     sent, reply = replies(httpx.Response(401, text="bad key fc-test " + "x" * 500))
     async with converter(reply) as c:
-        assert await c.read(SCAN) == "local bits"
+        assert await c.read(SCAN) == Reading("local bits", False)
     assert len(sent) == 1
     (record,) = warnings(caplog)
     fields = record.__dict__["lynx"][2]
@@ -362,7 +429,7 @@ async def test_an_error_that_quotes_the_header_is_logged_by_name(
         raise httpx.LocalProtocolError(f"Illegal header value {request.headers['Authorization']}")
 
     async with converter(reply) as c:
-        assert await c.read(SCAN) == "local bits"
+        assert await c.read(SCAN) == Reading("local bits", False)
     assert "LocalProtocolError" in logged(caplog)
     assert "fc-test" not in logged(caplog)
 
@@ -380,14 +447,14 @@ async def test_a_reply_that_is_not_json_falls_back(
 ) -> None:
     _, reply = replies(response)
     async with converter(reply) as c:
-        assert await c.read(SCAN) == "local bits"
+        assert await c.read(SCAN) == Reading("local bits", False)
     assert len(warnings(caplog)) == 1
 
 
-async def test_empty_markdown_falls_back() -> None:
+async def test_empty_markdown_keeps_the_local_text_and_is_complete() -> None:
     _, reply = replies(markdown("  \n "))
     async with converter(reply) as c:
-        assert await c.read(SCAN) == "local bits"
+        assert await c.read(SCAN) == Reading("local bits", True)
 
 
 async def test_cancellation_is_not_swallowed() -> None:

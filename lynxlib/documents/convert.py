@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any, Self
 
 import httpx
@@ -27,6 +28,12 @@ TIMEOUT_S = 150.0
 OCR_TIMEOUT_S = 330.0  # a long scan can take Firecrawl its own limit of 300 s
 
 
+@dataclass(frozen=True)
+class Reading:
+    text: str
+    complete: bool  # False: the document still needs converting
+
+
 def _report_missing_pages(url: str, metadata: object) -> None:
     """Warn when a PDF was only partly read. Both counts are taken as optional."""
     if not isinstance(metadata, dict):
@@ -45,7 +52,8 @@ def _report_missing_pages(url: str, metadata: object) -> None:
 class Converter:
     """Make one per run: once the credits run out, it asks for nothing more.
 
-    Without a key, after a failure or out of credits, `read` gives the local text.
+    Without a key, after a failure or out of credits, `read` gives the local text, marked
+    incomplete.
     """
 
     def __init__(
@@ -75,10 +83,16 @@ class Converter:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def read(self, doc: Document) -> str:
-        """The local text, or Markdown from Firecrawl for a document that needs converting."""
-        if doc.convert is None or not self._key.get_secret_value() or self._out_of_credits:
-            return doc.text
+    async def read(self, doc: Document) -> Reading:
+        """The local text, or Markdown from Firecrawl for a document that needs converting.
+
+        When `complete` is False, use the text but try the document again on a later run:
+        do not record it as done, or an unchanged fingerprint will keep it unconverted.
+        """
+        if doc.convert is None:
+            return Reading(doc.text, complete=True)
+        if not self._key.get_secret_value() or self._out_of_credits:
+            return Reading(doc.text, complete=False)
         try:
             markdown = await self._scrape(doc)
         except Exception as exc:
@@ -86,8 +100,11 @@ class Converter:
             log.warning(
                 "convert.failed", "Conversion failed", url=doc.url, reason=type(exc).__name__
             )
-            return doc.text
-        return markdown or doc.text
+            return Reading(doc.text, complete=False)
+        if markdown is None:
+            return Reading(doc.text, complete=False)
+        # An empty answer is complete: asking again would spend credits for the same nothing.
+        return Reading(markdown or doc.text, complete=True)
 
     async def _pause(self, seconds: float) -> None:
         """The pacer's wait, pointless once nothing more will be sent."""
@@ -113,7 +130,7 @@ class Converter:
         return body
 
     async def _scrape(self, doc: Document) -> str | None:
-        """The main content as Markdown, or None if Firecrawl did not give it."""
+        """The main content as Markdown, perhaps empty, or None if Firecrawl did not answer."""
         body = self._body(doc)
         key = self._key.get_secret_value()
         headers = {"Authorization": f"Bearer {key}"}
@@ -137,7 +154,7 @@ class Converter:
                         markdown = storable(data.get("markdown") or "").strip()
                         log.info("convert.done", "Converted", url=doc.url, chars=len(markdown))
                         _report_missing_pages(doc.url, data.get("metadata"))
-                        return markdown or None
+                        return markdown
                     if status == 402:
                         if not self._out_of_credits:
                             self._out_of_credits = True
@@ -160,6 +177,16 @@ class Converter:
                         return None
                     retry_after = response.headers.get("retry-after", "")
                     wait = float(retry_after) if retry_after.isdigit() else 2.0**attempt * 5
+            # A scan that outlasted the longest wait would again, and may be charged each time.
+            if doc.convert == "ocr" and status in (408, "ReadTimeout"):
+                log.warning(
+                    "convert.failed",
+                    "Conversion failed",
+                    url=doc.url,
+                    status=status,
+                    reason="the scan took too long",
+                )
+                return None
             if attempt < MAX_ATTEMPTS:
                 log.info(
                     "convert.retry",
