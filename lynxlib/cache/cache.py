@@ -145,13 +145,13 @@ class Cache:
         `local=True` also keeps a copy in this process for when Redis cannot answer. Other
         processes cannot invalidate that copy, so leave it off for data that must be.
         """
+        if not local:
+            self._local.pop(key, None)
         if ttl_s <= 0:
             return
         data = json.dumps(value, default=str, separators=(",", ":"))
         if local:
             self._local_set(key, data, ttl_s)
-        else:
-            self._local.pop(key, None)
         await self._call("set", lambda: self._r.set(key, data, ex=max(1, math.ceil(ttl_s))))
 
     async def delete(self, *keys: str) -> None:

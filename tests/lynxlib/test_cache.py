@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -9,7 +10,7 @@ from fakeredis import FakeServer, aioredis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ResponseError
 
-from lynxlib.cache import Cache, CacheSettings
+from lynxlib.cache import Cache, CacheSettings, cache
 from lynxlib.core.errors import ConfigError
 
 
@@ -28,6 +29,12 @@ class Broken:
 
     def pipeline(self, **_: Any) -> Any:
         raise RedisConnectionError("connection refused")
+
+
+@pytest.fixture
+def frozen_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold the cache's wall clock still, so no run straddles a rate-limit window."""
+    monkeypatch.setattr(cache, "time", SimpleNamespace(time=lambda: 6000.0))
 
 
 def up(c: Cache) -> bool:
@@ -56,6 +63,7 @@ async def test_json_roundtrip_delete_and_prefix() -> None:
     assert await c.get_json(key) is None
 
 
+@pytest.mark.usefixtures("frozen_clock")
 async def test_rate_limit_is_shared_between_processes() -> None:
     server = FakeServer()
     a, b = fake_cache(server), fake_cache(server)
@@ -69,6 +77,7 @@ async def test_rate_limit_is_shared_between_processes() -> None:
     assert (await a.hit("off", "u1", 0, 60)) == (True, 0)  # limit 0 = disabled
 
 
+@pytest.mark.usefixtures("frozen_clock")
 @pytest.mark.parametrize("make", [Cache.disabled, fake_cache])
 async def test_used_reads_a_window_without_adding_to_it(make: Any) -> None:
     c = make()
@@ -78,6 +87,7 @@ async def test_used_reads_a_window_without_adding_to_it(make: Any) -> None:
     assert await c.used("fail", "u", 0) == (0, 0)
 
 
+@pytest.mark.usefixtures("frozen_clock")
 async def test_rate_limit_without_redis_still_limits() -> None:
     c = Cache.disabled()
     results = [(await c.hit("login", "x", 2, 60))[0] for _ in range(3)]
@@ -86,6 +96,7 @@ async def test_rate_limit_without_redis_still_limits() -> None:
     assert await c.counters() == {"rate_limited:login": 1}
 
 
+@pytest.mark.usefixtures("frozen_clock")
 async def test_fail_open_backs_off_and_recovers() -> None:
     now = [0.0]
     c = Cache(Broken(), retry_s=3600, monotonic=lambda: now[0])
@@ -117,6 +128,14 @@ def test_from_settings_without_url_is_disabled() -> None:
     assert not Cache.from_settings(CacheSettings(_env_file=None)).configured
     url = "redis://localhost:6379/0"
     assert Cache.from_settings(CacheSettings(_env_file=None, redis_url=url)).configured
+
+
+def test_from_settings_passes_the_tuning_through() -> None:
+    settings = CacheSettings(
+        _env_file=None, redis_prefix="app", redis_retry_s=7.0, cache_local_max=3
+    )
+    c = Cache.from_settings(settings)
+    assert (c.prefix, c.retry_s, c.local_max) == ("app", 7.0, 3)
 
 
 def test_unreadable_url_is_reported_without_the_password() -> None:
@@ -182,6 +201,14 @@ async def test_shared_write_and_delete_drop_the_local_entry() -> None:
     assert [await c.get_json("a"), await c.get_json("b")] == [None, 1]
     await c.delete("b")
     assert await c.get_json("b") is None
+
+
+@pytest.mark.parametrize("ttl_s", [0, -1])
+async def test_shared_write_that_stores_nothing_still_drops_the_local_entry(ttl_s: int) -> None:
+    c = Cache.disabled()
+    await c.set_json("a", 1, 60, local=True)
+    await c.set_json("a", 2, ttl_s)
+    assert await c.get_json("a") is None
 
 
 async def test_redis_decides_while_it_answers() -> None:
