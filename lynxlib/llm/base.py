@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import math
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from typing import Any
 
 from lynxlib.cache import Cache
@@ -143,16 +144,20 @@ class GatedLLM:
         self._gate(purpose, est, cap)
         final: LLMResponse | None = None
         try:
-            async for chunk in self._stream(
-                messages,
-                purpose=purpose,
-                tools=tools,
-                max_output_tokens=max_output_tokens or self.settings.llm_max_output_tokens,
-                estimate=est,
-            ):
-                if chunk.response is not None:
-                    final = chunk.response
-                yield chunk
+            # Closed here, not at garbage collection, so an abandoned provider stream is released.
+            async with contextlib.aclosing(
+                self._stream(
+                    messages,
+                    purpose=purpose,
+                    tools=tools,
+                    max_output_tokens=max_output_tokens or self.settings.llm_max_output_tokens,
+                    estimate=est,
+                )
+            ) as chunks:
+                async for chunk in chunks:
+                    if chunk.response is not None:
+                        final = chunk.response
+                    yield chunk
         finally:
             if final is None:
                 await self._report(purpose, est, cap, Usage(), "", ok=False)
@@ -190,6 +195,19 @@ class GatedLLM:
         for est in estimates:
             self._gate(Purpose.EMBEDDING, est, cap)
         sem = asyncio.Semaphore(max(1, s.llm_embed_concurrency))
+        tasks: list[asyncio.Task[list[list[float]]]] = []
+        errors: list[Exception] = []
+        # Batches whose provider call is over. They are never cancelled from here, so that they
+        # can finish writing their usage record.
+        reporting: set[asyncio.Task[Any] | None] = set()
+
+        def fail(exc: Exception) -> None:
+            """Note the error and stop the other batches, before any of them starts a call."""
+            errors.append(exc)
+            reporting.add(asyncio.current_task())
+            for t in tasks:
+                if t not in reporting:
+                    t.cancel()
 
         async def one(batch: list[str], est: int) -> list[list[float]]:
             async with sem:
@@ -197,16 +215,36 @@ class GatedLLM:
                     await self.doc_pacer.acquire(len(batch))
                 try:
                     vecs, usage = await self._embed_batch(batch, task)
-                except Exception:
+                except BaseException as exc:  # a cancelled call was still made
+                    if isinstance(exc, Exception):
+                        fail(exc)
+                    reporting.add(asyncio.current_task())
                     await self._report(Purpose.EMBEDDING, est, cap, Usage(), "", ok=False)
                     raise
+                reporting.add(asyncio.current_task())
                 await self._report(Purpose.EMBEDDING, est, cap, usage, "", ok=True)
                 return [l2_normalize(v) for v in vecs]
 
-        results = await asyncio.gather(
-            *(one(b, e) for b, e in zip(batches, estimates, strict=True))
-        )
-        return [v for r in results for v in r]
+        async def guarded(batch: list[str], est: int) -> list[list[float]]:
+            try:
+                return await one(batch, est)
+            except Exception as exc:
+                fail(exc)
+                raise
+
+        tasks += [
+            asyncio.create_task(guarded(b, e)) for b, e in zip(batches, estimates, strict=True)
+        ]
+        # Waits for every batch, and cancels them all if the caller is cancelled.
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        if errors:
+            raise errors[0]  # the first failure, not the cancellations that followed it
+        vectors: list[list[float]] = []
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
+            vectors += result
+        return vectors
 
     async def _generate(
         self,
@@ -228,7 +266,7 @@ class GatedLLM:
         tools: Sequence[ToolSpec],
         max_output_tokens: int,
         estimate: int,
-    ) -> AsyncIterator[StreamChunk]:
+    ) -> AsyncGenerator[StreamChunk]:
         raise NotImplementedError
 
     async def _embed_batch(

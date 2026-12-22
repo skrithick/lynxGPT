@@ -7,7 +7,7 @@ import json
 import math
 import re
 from collections import deque
-from collections.abc import AsyncIterator, Callable, Iterable, Sequence
+from collections.abc import AsyncGenerator, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -123,7 +123,7 @@ class FakeLLM(GatedLLM):
         tools: Sequence[ToolSpec],
         max_output_tokens: int,
         estimate: int,
-    ) -> AsyncIterator[StreamChunk]:
+    ) -> AsyncGenerator[StreamChunk]:
         resp = self._next(FakeCall("stream", purpose, list(messages), list(tools), None, estimate))
         for i in range(0, len(resp.text), self.chunk):
             yield StreamChunk(delta=resp.text[i : i + self.chunk])

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
 
 import pytest
 
@@ -18,8 +19,11 @@ from lynxlib.llm import (
     MemoryUsageSink,
     Message,
     Purpose,
+    StreamChunk,
     ToolCall,
+    ToolSpec,
     Usage,
+    UsageRecord,
 )
 from lynxlib.llm.base import l2_normalize
 from lynxlib.llm.fake import FakeExhausted, FakeLLM, hashed_embedding, tool_call
@@ -145,6 +149,35 @@ async def test_a_stream_left_early_still_reports_usage() -> None:
     assert (record.ok, record.input_tokens, record.output_tokens) == (False, 0, 0)
 
 
+async def test_closing_a_stream_early_closes_the_provider_stream_first() -> None:
+    events: list[str] = []
+
+    class Sink(MemoryUsageSink):
+        async def record(self, rec: UsageRecord) -> None:
+            events.append("usage")
+
+    class Streaming(FakeLLM):
+        async def _stream(
+            self,
+            messages: Sequence[Message],
+            *,
+            purpose: Purpose,
+            tools: Sequence[ToolSpec],
+            max_output_tokens: int,
+            estimate: int,
+        ) -> AsyncGenerator[StreamChunk]:
+            try:
+                yield StreamChunk(delta="a")
+                yield StreamChunk(delta="b")
+            finally:
+                events.append("closed")
+
+    stream = Streaming(sink=Sink()).stream(MSG, purpose=Purpose.CHAT)
+    await anext(stream)
+    await stream.aclose()  # type: ignore[attr-defined]
+    assert events == ["closed", "usage"]
+
+
 # --- embeddings -----------------------------------------------------------------------------
 
 
@@ -249,6 +282,121 @@ async def test_no_texts_means_no_call() -> None:
     empty: Sequence[str] = []
     assert await llm.embed(empty, task="document") == []
     assert llm.calls == []
+
+
+# --- a failed or abandoned embed --------------------------------------------------------------
+
+
+class Stuck(FakeLLM):
+    """Batch "bad" fails, "good" answers, any other call hangs until it is cancelled."""
+
+    def __init__(self, concurrency: int, **kwargs: object) -> None:
+        settings = _settings(llm_embed_batch=1, llm_embed_concurrency=concurrency)
+        super().__init__(settings=settings, **kwargs)  # type: ignore[arg-type]
+        self.started: list[str] = []
+        self.ended: list[str] = []
+
+    async def _embed_batch(
+        self, texts: list[str], task: EmbedTask
+    ) -> tuple[list[list[float]], Usage]:
+        (text,) = texts
+        self.started.append(text)
+        try:
+            await asyncio.sleep(0)
+            if text == "bad":
+                raise ValueError("no such model")
+            if text != "good":
+                await asyncio.Event().wait()
+            return [[1.0]], Usage(1, 0)
+        finally:
+            self.ended.append(text)
+
+
+class SlowSink(MemoryUsageSink):
+    async def record(self, rec: UsageRecord) -> None:
+        await asyncio.sleep(0.01)
+        await super().record(rec)
+
+
+async def _embed_fails(llm: Stuck, texts: list[str]) -> None:
+    before = asyncio.all_tasks()
+    async with asyncio.timeout(2):
+        with pytest.raises(ValueError, match="no such model"):
+            await llm.embed(texts, task="document")
+    started = list(llm.started)
+    assert sorted(llm.ended) == sorted(started)  # no call is still running
+    assert asyncio.all_tasks() <= before  # and no batch is still waiting for a turn
+    await asyncio.sleep(0.02)
+    assert llm.started == started
+
+
+@pytest.mark.parametrize("sink_type", [MemoryUsageSink, SlowSink])
+async def test_a_failed_batch_stops_the_others(sink_type: type[MemoryUsageSink]) -> None:
+    sink = sink_type()
+    llm = Stuck(2, sink=sink)
+    await _embed_fails(llm, ["bad", "hang", "c", "d"])
+    assert llm.started == ["bad", "hang"]
+    # Both calls reached the provider; the batches still queued did not.
+    assert [r.ok for r in sink.records] == [False, False]
+
+
+@pytest.mark.parametrize("sink_type", [MemoryUsageSink, SlowSink])
+async def test_a_failed_batch_frees_no_slot_for_a_new_call(
+    sink_type: type[MemoryUsageSink],
+) -> None:
+    llm = Stuck(1, sink=sink_type())
+    await _embed_fails(llm, ["bad", "c", "d"])
+    assert llm.started == ["bad"]
+
+
+async def test_a_failed_batch_stops_the_others_before_its_record_is_written() -> None:
+    class SlowFailures(MemoryUsageSink):
+        async def record(self, rec: UsageRecord) -> None:
+            if not rec.ok:
+                await asyncio.sleep(0.01)
+            await super().record(rec)
+
+    llm = Stuck(2, sink=SlowFailures())  # "good" could free a slot while "bad" is recorded
+    await _embed_fails(llm, ["bad", "good", "c"])
+    assert llm.started == ["bad", "good"]
+
+
+async def test_a_finished_batch_keeps_its_usage_record_when_another_fails() -> None:
+    sink = SlowSink()  # "good" is still writing its record when "bad" fails
+    llm = Stuck(2, sink=sink)
+    await _embed_fails(llm, ["good", "bad", "c"])
+    assert llm.started == ["good", "bad"]
+    assert sorted(r.ok for r in sink.records) == [False, True]
+
+
+async def test_a_batch_cancelled_while_paced_makes_no_call_and_no_record() -> None:
+    class Blocking:
+        calls = 0
+
+        async def acquire(self, cost: int = 1) -> None:
+            self.calls += 1
+            if self.calls > 1:
+                await asyncio.Event().wait()
+
+    sink = MemoryUsageSink()
+    llm = Stuck(2, sink=sink)
+    llm.doc_pacer = Blocking()  # type: ignore[assignment]
+    await _embed_fails(llm, ["bad", "c"])
+    assert llm.started == ["bad"]
+    assert len(sink.records) == 1
+
+
+async def test_cancelling_the_caller_stops_every_batch() -> None:
+    sink = SlowSink()
+    llm = Stuck(2, sink=sink)
+    caller = asyncio.create_task(llm.embed(["a", "b", "c"], task="document"))
+    await asyncio.sleep(0.01)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert llm.started == ["a", "b"]
+    assert sorted(llm.ended) == ["a", "b"]
+    assert [r.ok for r in sink.records] == [False, False]
 
 
 def test_l2_normalize() -> None:
