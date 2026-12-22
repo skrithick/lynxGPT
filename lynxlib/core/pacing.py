@@ -1,4 +1,4 @@
-"""Shared requests-per-minute pacing for every user of one LLM client."""
+"""Requests-per-minute pacing, shared by every caller of one provider or site."""
 
 from __future__ import annotations
 

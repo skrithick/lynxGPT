@@ -345,6 +345,15 @@ async def test_unset_reasoning_effort_is_not_sent(harness: Harness) -> None:
     assert "temperature" not in body
 
 
+async def test_temperature_of_one_call_wins_over_the_setting(harness: Harness) -> None:
+    client = harness.client(llm_temperature=0.7)
+    harness.server.push(completion(), completion(), stream(chunk("ok")))
+    await client.generate(MSG, purpose=Purpose.REVIEW, temperature=0)
+    await client.generate(MSG, purpose=Purpose.REVIEW)
+    [c async for c in client.stream(MSG, purpose=Purpose.CHAT)]
+    assert [body["temperature"] for body in harness.server.bodies()] == [0.0, 0.7, 0.7]
+
+
 # --- streaming ------------------------------------------------------------------------------
 
 

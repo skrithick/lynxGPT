@@ -2,9 +2,9 @@
 
 from lynxlib.cache import Cache
 from lynxlib.core.clock import Clock
+from lynxlib.core.pacing import RateLimiter
 from lynxlib.llm.base import GatedLLM
 from lynxlib.llm.keys import KeyRing
-from lynxlib.llm.pacing import RateLimiter
 from lynxlib.llm.settings import LLMSettings
 from lynxlib.llm.types import (
     EmbedTask,
@@ -33,7 +33,6 @@ __all__ = [
     "MemoryUsageSink",
     "Message",
     "Purpose",
-    "RateLimiter",
     "Role",
     "StreamChunk",
     "ToolCall",

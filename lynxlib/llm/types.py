@@ -96,6 +96,7 @@ class LLMClient(Protocol):
         json_schema: dict[str, Any] | None = None,
         budget: int | None = None,
         max_output_tokens: int | None = None,
+        temperature: float | None = None,  # None: the `llm_temperature` setting
     ) -> LLMResponse: ...
 
     def stream(
@@ -109,6 +110,9 @@ class LLMClient(Protocol):
     ) -> AsyncGenerator[StreamChunk]: ...
 
     async def embed(self, texts: Sequence[str], *, task: EmbedTask) -> list[list[float]]: ...
+
+    @property
+    def embed_id(self) -> str: ...
 
     def ensure_ready(self) -> None: ...
 

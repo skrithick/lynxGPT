@@ -123,11 +123,22 @@ async def test_budget_rejects_before_call() -> None:
     assert sink.records == []
 
 
-async def test_every_embedding_batch_is_checked_before_the_first_call() -> None:
-    fake = FakeLLM(settings=_settings(llm_embed_batch=1, llm_budget_embedding=10))
+async def test_one_text_over_the_budget_makes_no_call() -> None:
+    sink = MemoryUsageSink()
+    fake = FakeLLM(settings=_settings(llm_budget_embedding=10), sink=sink)
     with pytest.raises(LLMBudgetError):
         await fake.embed(["short", "x" * 100], task="document")
     assert fake.calls == []
+    assert sink.records == []
+
+
+async def test_the_fake_records_temperature_and_output_limit() -> None:
+    fake = FakeLLM(["a"] * 3, settings=_settings(llm_temperature=0.7, llm_max_output_tokens=99))
+    await fake.generate(MSG, purpose=Purpose.CHAT)
+    await fake.generate(MSG, purpose=Purpose.CHAT, temperature=0, max_output_tokens=5)
+    [c async for c in fake.stream(MSG, purpose=Purpose.CHAT)]
+    got = [(c.temperature, c.max_output_tokens) for c in fake.calls]
+    assert got == [(0.7, 99), (0, 5), (0.7, 99)]
 
 
 async def test_usage_is_recorded_for_answers_and_failures() -> None:
@@ -236,6 +247,31 @@ async def test_a_cached_query_is_refused_when_calls_are_off() -> None:
     llm.enabled = False
     with pytest.raises(LLMDisabledError):
         await llm.embed(["fees"], task="query")
+
+
+async def test_long_texts_are_split_by_budget() -> None:
+    settings = _settings(llm_embed_batch=50, llm_budget_embedding=100, llm_chars_per_token=1)
+    llm = FakeLLM(settings=settings)
+    vectors = await llm.embed(["a" * 60, "b" * 60, "c" * 30], task="document")
+    assert [len(c.messages) for c in llm.calls] == [1, 2] and len(vectors) == 3
+
+
+async def test_a_batch_may_fill_the_budget_exactly_but_not_pass_the_count() -> None:
+    settings = _settings(llm_embed_batch=2, llm_budget_embedding=100, llm_chars_per_token=1)
+    sink = MemoryUsageSink()
+    llm = FakeLLM(settings=settings, sink=sink)
+    texts = ["a" * 50, "b" * 50, "c", "d", "e" * 100]
+    vectors = await llm.embed(texts, task="document")
+    sent = [[m.content for m in c.messages] for c in llm.calls]
+    assert sent == [texts[:2], texts[2:4], texts[4:]]
+    assert [r.estimated_input_tokens for r in sink.records] == [100, 2, 100]
+    assert vectors == [l2_normalize(hashed_embedding(t, 768)) for t in texts]
+
+
+def test_embed_id_names_model_and_dimension() -> None:
+    assert FakeLLM().embed_id == "gemini-embedding-001/768"
+    other = _settings(llm_embed_model="gemini/m2", llm_embed_dim=8)
+    assert FakeLLM(settings=other).embed_id == "m2/8"
 
 
 async def test_documents_are_paced_by_count() -> None:

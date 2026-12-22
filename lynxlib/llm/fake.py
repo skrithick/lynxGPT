@@ -40,6 +40,8 @@ class FakeCall:
     tools: list[ToolSpec]
     json_schema: dict[str, Any] | None
     estimate: int
+    temperature: float | None = None
+    max_output_tokens: int = 0  # 0 for an embedding
 
 
 Scripted = LLMResponse | str | dict[str, Any] | BaseException | Callable[[FakeCall], Any]
@@ -111,9 +113,19 @@ class FakeLLM(GatedLLM):
         tools: Sequence[ToolSpec],
         json_schema: dict[str, Any] | None,
         max_output_tokens: int,
+        temperature: float | None,
         estimate: int,
     ) -> LLMResponse:
-        call = FakeCall("generate", purpose, list(messages), list(tools), json_schema, estimate)
+        call = FakeCall(
+            "generate",
+            purpose,
+            list(messages),
+            list(tools),
+            json_schema,
+            estimate,
+            temperature,
+            max_output_tokens,
+        )
         return self._next(call)
 
     async def _stream(
@@ -125,7 +137,17 @@ class FakeLLM(GatedLLM):
         max_output_tokens: int,
         estimate: int,
     ) -> AsyncGenerator[StreamChunk]:
-        resp = self._next(FakeCall("stream", purpose, list(messages), list(tools), None, estimate))
+        call = FakeCall(
+            "stream",
+            purpose,
+            list(messages),
+            list(tools),
+            None,
+            estimate,
+            self.settings.llm_temperature,
+            max_output_tokens,
+        )
+        resp = self._next(call)
         for i in range(0, len(resp.text), self.chunk):
             yield StreamChunk(delta=resp.text[i : i + self.chunk])
         yield StreamChunk(response=resp)

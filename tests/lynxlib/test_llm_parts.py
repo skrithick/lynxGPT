@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from lynxlib.core.pacing import RateLimiter
 from lynxlib.llm import (
     KeyRing,
     LLMSettings,
@@ -15,7 +16,6 @@ from lynxlib.llm import (
     MemoryUsageSink,
     Message,
     Purpose,
-    RateLimiter,
     ToolCall,
     ToolSpec,
     UsageRecord,

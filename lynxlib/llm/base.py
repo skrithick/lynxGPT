@@ -13,8 +13,8 @@ from lynxlib.cache import Cache
 from lynxlib.core.clock import Clock, SystemClock
 from lynxlib.core.errors import LLMBudgetError
 from lynxlib.core.log import get_logger
+from lynxlib.core.pacing import RateLimiter
 from lynxlib.llm.budget import estimate_messages, estimate_text
-from lynxlib.llm.pacing import RateLimiter
 from lynxlib.llm.settings import LLMSettings
 from lynxlib.llm.types import (
     EmbedTask,
@@ -57,6 +57,11 @@ class GatedLLM:
         self.cache = Cache() if cache is None else cache
         # Providers count every document against their quota, not every request.
         self.doc_pacer = RateLimiter(settings.llm_embed_docs_per_minute, burst=1)
+
+    @property
+    def embed_id(self) -> str:
+        """Names the vector space: only vectors with the same id may be compared."""
+        return f"{self.settings.llm_embed_model}/{self.settings.llm_embed_dim}"
 
     def ensure_ready(self) -> None:
         """Raise `LLMDisabledError` if calls are off or keys/model are missing."""
@@ -118,6 +123,7 @@ class GatedLLM:
         json_schema: dict[str, Any] | None = None,
         budget: int | None = None,
         max_output_tokens: int | None = None,
+        temperature: float | None = None,
     ) -> LLMResponse:
         cap = budget if budget is not None else self.settings.budget_for(purpose)
         est = estimate_messages(messages, self.settings.llm_chars_per_token, tools, json_schema)
@@ -129,6 +135,7 @@ class GatedLLM:
                 tools=tools,
                 json_schema=json_schema,
                 max_output_tokens=max_output_tokens or self.settings.llm_max_output_tokens,
+                temperature=self.settings.llm_temperature if temperature is None else temperature,
                 estimate=est,
             )
         except Exception:
@@ -194,13 +201,18 @@ class GatedLLM:
 
     async def _embed(self, texts: Sequence[str], task: EmbedTask) -> list[list[float]]:
         s = self.settings
-        batches = [
-            list(texts[i : i + s.llm_embed_batch]) for i in range(0, len(texts), s.llm_embed_batch)
-        ]
         cap = s.budget_for(Purpose.EMBEDDING)
-        estimates = [sum(estimate_text(t, s.llm_chars_per_token) for t in b) for b in batches]
-        for est in estimates:
+        batches: list[list[str]] = []
+        estimates: list[int] = []  # one per batch
+        # A batch closes at the count or the budget. Every text is gated here, before any call.
+        for text in texts:
+            est = estimate_text(text, s.llm_chars_per_token)
             self._gate(Purpose.EMBEDDING, est, cap)
+            if not batches or len(batches[-1]) >= s.llm_embed_batch or estimates[-1] + est > cap:
+                batches.append([])
+                estimates.append(0)
+            batches[-1].append(text)
+            estimates[-1] += est
         sem = asyncio.Semaphore(max(1, s.llm_embed_concurrency))
 
         async def one(batch: list[str], est: int) -> list[list[float]]:
@@ -239,6 +251,7 @@ class GatedLLM:
         tools: Sequence[ToolSpec],
         json_schema: dict[str, Any] | None,
         max_output_tokens: int,
+        temperature: float | None,
         estimate: int,
     ) -> LLMResponse:
         raise NotImplementedError

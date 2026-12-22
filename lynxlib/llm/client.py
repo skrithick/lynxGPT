@@ -28,10 +28,10 @@ from lynxlib.core.errors import (
     LLMTimeoutError,
 )
 from lynxlib.core.log import get_logger
+from lynxlib.core.pacing import RateLimiter
 from lynxlib.llm.base import GatedLLM
 from lynxlib.llm.budget import estimate_text
 from lynxlib.llm.keys import KeyRing
-from lynxlib.llm.pacing import RateLimiter
 from lynxlib.llm.settings import LLMSettings
 from lynxlib.llm.types import (
     EmbedTask,
@@ -270,6 +270,7 @@ class OpenAIClient(GatedLLM):
         purpose: Purpose,
         tools: Sequence[ToolSpec],
         max_output_tokens: int,
+        temperature: float | None,
     ) -> dict[str, Any]:
         s = self.settings
         kw: dict[str, Any] = {
@@ -281,8 +282,8 @@ class OpenAIClient(GatedLLM):
         effort = s.llm_chat_reasoning_effort if chat else s.llm_reasoning_effort
         if effort:
             kw["reasoning_effort"] = effort
-        if s.llm_temperature is not None:
-            kw["temperature"] = s.llm_temperature
+        if temperature is not None:
+            kw["temperature"] = temperature
         if chat:
             kw["timeout"] = s.llm_interactive_timeout_s
         if tools:
@@ -306,9 +307,10 @@ class OpenAIClient(GatedLLM):
         tools: Sequence[ToolSpec],
         json_schema: dict[str, Any] | None,
         max_output_tokens: int,
+        temperature: float | None,
         estimate: int,
     ) -> LLMResponse:
-        request = self._request(messages, purpose, tools, max_output_tokens)
+        request = self._request(messages, purpose, tools, max_output_tokens, temperature)
         if json_schema is not None:
             request["response_format"] = {
                 "type": "json_schema",
@@ -337,7 +339,8 @@ class OpenAIClient(GatedLLM):
         max_output_tokens: int,
         estimate: int,
     ) -> AsyncGenerator[StreamChunk]:
-        request = self._request(messages, purpose, tools, max_output_tokens)
+        temperature = self.settings.llm_temperature
+        request = self._request(messages, purpose, tools, max_output_tokens, temperature)
         request["stream"] = True
         request["stream_options"] = {"include_usage": True}
         stream = await self._create(purpose, request)
