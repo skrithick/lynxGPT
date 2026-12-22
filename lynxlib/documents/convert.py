@@ -1,0 +1,180 @@
+"""Firecrawl does what local reading cannot: OCR of scans, and pages built by JavaScript.
+
+Each request costs credits, so a caller converts only new or changed documents."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Awaitable, Callable
+from typing import Any, Self
+
+import httpx
+
+from lynxlib.core.log import get_logger
+from lynxlib.core.pacing import RateLimiter
+from lynxlib.documents.document import Document
+from lynxlib.documents.settings import DocumentSettings
+from lynxlib.documents.text import storable
+
+log = get_logger("documents")
+
+FIRECRAWL_URL = "https://api.firecrawl.dev/v2/scrape"
+RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+MAX_ATTEMPTS = 3
+CONCURRENCY = 2  # what Firecrawl's free plan allows
+TIMEOUT_S = 150.0
+OCR_TIMEOUT_S = 330.0  # a long scan can take Firecrawl its own limit of 300 s
+
+
+def _report_missing_pages(url: str, metadata: object) -> None:
+    """Warn when a PDF was only partly read. Both counts are taken as optional."""
+    if not isinstance(metadata, dict):
+        return
+    read, total = metadata.get("numPages"), metadata.get("totalPages")
+    if isinstance(read, int) and isinstance(total, int) and read < total:
+        log.warning(
+            "convert.pages_missing",
+            "Only part of the PDF was read",
+            url=url,
+            pages_read=read,
+            pages_total=total,
+        )
+
+
+class Converter:
+    """Make one per run: once the credits run out, it asks for nothing more.
+
+    Without a key, after a failure or out of credits, `read` gives the local text.
+    """
+
+    def __init__(
+        self,
+        settings: DocumentSettings,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._key = settings.firecrawl_api_key
+        self._max_pages = settings.firecrawl_max_pages
+        self._client = httpx.AsyncClient(transport=transport)
+        self._slots = asyncio.Semaphore(CONCURRENCY)
+        self._sleep = sleep
+        self._pacer = RateLimiter(
+            settings.firecrawl_requests_per_minute, burst=1, monotonic=monotonic, sleep=self._pause
+        )
+        self._out_of_credits = False
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def read(self, doc: Document) -> str:
+        """The local text, or Markdown from Firecrawl for a document that needs converting."""
+        if doc.convert is None or not self._key.get_secret_value() or self._out_of_credits:
+            return doc.text
+        try:
+            markdown = await self._scrape(doc)
+        except Exception as exc:
+            # Only the type: an error's message can quote the header that holds the key.
+            log.warning(
+                "convert.failed", "Conversion failed", url=doc.url, reason=type(exc).__name__
+            )
+            return doc.text
+        return markdown or doc.text
+
+    async def _pause(self, seconds: float) -> None:
+        """The pacer's wait, pointless once nothing more will be sent."""
+        if not self._out_of_credits:
+            await self._sleep(seconds)
+
+    def _body(self, doc: Document) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "url": doc.url,
+            "formats": ["markdown"],
+            "onlyMainContent": True,
+            "maxAge": 0,  # only changed documents are sent, so a cached copy would be stale
+            "timeout": 120_000,
+        }
+        if doc.convert == "ocr":
+            parser: dict[str, Any] = {"type": "pdf", "mode": "ocr"}
+            if self._max_pages:
+                parser["maxPages"] = self._max_pages
+            body["parsers"] = [parser]
+            body["timeout"] = 300_000
+        if doc.selector:
+            body["includeTags"] = [doc.selector]
+        return body
+
+    async def _scrape(self, doc: Document) -> str | None:
+        """The main content as Markdown, or None if Firecrawl did not give it."""
+        body = self._body(doc)
+        key = self._key.get_secret_value()
+        headers = {"Authorization": f"Bearer {key}"}
+        timeout = OCR_TIMEOUT_S if doc.convert == "ocr" else TIMEOUT_S
+        status: int | str
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            await self._pacer.acquire()
+            async with self._slots:
+                if self._out_of_credits:  # found out while this one waited
+                    return None
+                try:
+                    response = await self._client.post(
+                        FIRECRAWL_URL, json=body, headers=headers, timeout=timeout
+                    )
+                except httpx.HTTPError as exc:
+                    status, wait = type(exc).__name__, 2.0**attempt
+                else:
+                    status = response.status_code
+                    if status == 200:
+                        data = response.json().get("data") or {}
+                        markdown = storable(data.get("markdown") or "").strip()
+                        log.info("convert.done", "Converted", url=doc.url, chars=len(markdown))
+                        _report_missing_pages(doc.url, data.get("metadata"))
+                        return markdown or None
+                    if status == 402:
+                        if not self._out_of_credits:
+                            self._out_of_credits = True
+                            log.warning(
+                                "convert.out_of_credits",
+                                "Firecrawl credits exhausted; using local text from here on",
+                                url=doc.url,
+                                status=status,
+                            )
+                        return None
+                    if status not in RETRY_STATUSES:
+                        reason = response.text.replace(key, "***")[:200]
+                        log.warning(
+                            "convert.failed",
+                            "Conversion failed",
+                            url=doc.url,
+                            status=status,
+                            reason=reason,
+                        )
+                        return None
+                    retry_after = response.headers.get("retry-after", "")
+                    wait = float(retry_after) if retry_after.isdigit() else 2.0**attempt * 5
+            if attempt < MAX_ATTEMPTS:
+                log.info(
+                    "convert.retry",
+                    "Retrying",
+                    url=doc.url,
+                    status=status,
+                    attempt=attempt,
+                    wait_s=wait,
+                )
+                await self._sleep(wait)
+        log.warning(
+            "convert.failed",
+            "Conversion failed",
+            url=doc.url,
+            status=status,
+            reason=f"gave up after {MAX_ATTEMPTS} attempts",
+        )
+        return None
