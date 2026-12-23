@@ -1,0 +1,312 @@
+"""Scripts run in real child processes against a loopback site, and their supervision."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from script_site import ScriptSite, serve, wait_gone, write_script
+
+from lynxlib.core.errors import ConfigError
+from lynxlib.scripts import executor
+from lynxlib.scripts.executor import ExecResult, run_script
+from lynxlib.scripts.settings import ScriptSettings
+
+FAST = ScriptSettings(sdk_request_delay_s=0, sdk_retries=0, sdk_timeout_s=5)
+
+
+@pytest.fixture(scope="module")
+def site() -> Iterator[ScriptSite]:
+    with serve() as running:
+        yield running
+
+
+async def run(
+    path: Path, url: str = "http://127.0.0.1/", timeout_s: float = 60, mode: str = "headless"
+) -> ExecResult:
+    return await run_script(
+        path,
+        site_url=url,
+        allowed_domains=["127.0.0.1"],
+        mode=mode,
+        settings=FAST,
+        timeout_s=timeout_s,
+    )
+
+
+async def scrape(folder: Path, body: str, url: str = "http://127.0.0.1/") -> ExecResult:
+    return await run(write_script(folder, body), url)
+
+
+@pytest.fixture
+def spawned(monkeypatch: pytest.MonkeyPatch) -> list[subprocess.Popen[bytes]]:
+    """The children `run_script` starts, so a test looks at its own processes only."""
+    children: list[subprocess.Popen[bytes]] = []
+    real = subprocess.Popen
+
+    class Recorded(real):  # type: ignore[type-arg,valid-type,misc]
+        def __init__(self, args: Any, **kwargs: Any) -> None:
+            super().__init__(args, **kwargs)
+            if "taskkill" not in str(args[0]):
+                children.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", Recorded)
+    return children
+
+
+async def test_an_api_script_that_prints_does_not_corrupt_its_result(
+    tmp_path: Path, site: ScriptSite, spawned: list[subprocess.Popen[bytes]]
+) -> None:
+    body = """
+def scrape(ctx):
+    print('{"records": [], "error": null}')
+    print("noise " * 100_000)
+    ctx.log("reading", page=1)
+
+    def page(n):
+        data = ctx.http.get_json(ctx.site_url, params={"page": n})
+        return [{"title": r["name"], "url": r["link"]} for r in data["results"]]
+
+    return ctx.paginate(page)
+"""
+    result = await scrape(tmp_path, body, f"{site.url}/api/items")
+    assert result.error_kind is None, result.stderr_tail
+    assert len(result.records) == 25
+    assert result.records[0] == {"title": "Item 1", "url": f"{site.url}/api/items/1"}
+    assert result.duration_ms > 0
+    assert "reading" in result.stderr_tail
+    assert "noise" not in result.stderr_tail
+    assert wait_gone([c.pid for c in spawned]) == []
+
+
+async def test_an_html_script_and_stray_links(tmp_path: Path, site: ScriptSite) -> None:
+    body = """
+def scrape(ctx):
+    def page(n):
+        soup = ctx.soup(ctx.http.get(ctx.site_url, params={"page": n}).text)
+        return [
+            {"title": ctx.clean(a.get_text()), "url": ctx.abs_url(a.get("href"))}
+            for a in soup.select("li.card a")
+        ]
+
+    def detail(item):
+        soup = ctx.soup(ctx.http.get(item["url"]).text)
+        return {"company": ctx.clean(soup.select_one(".maker").get_text())}
+
+    stray = [{"title": "Home", "url": "http://elsewhere.invalid/"}]
+    return ctx.fetch_details(ctx.paginate(page), detail) + stray
+"""
+    result = await scrape(tmp_path, body, f"{site.url}/static/items")
+    assert result.error_kind is None, result.stderr_tail
+    assert len(result.records) == 25
+    assert {r["company"] for r in result.records} == {"Static Co"}
+
+
+def test_many_stray_links_are_kept_for_validation_to_reject() -> None:
+    records = [{"url": "http://elsewhere.invalid/"}, {"url": "http://127.0.0.1/a"}, {"url": "x"}]
+    assert executor.drop_stray_links(records, ["127.0.0.1"]) == records
+
+
+@pytest.mark.parametrize(
+    ("body", "kind", "said"),
+    [
+        ("def scrape(ctx):\n    return [1 // 0]\n", "script_error", "ZeroDivisionError"),
+        ("def scrape(ctx):\n    return {'a': 1}\n", "script_error", "list[dict]"),
+        ("def scrape(ctx):\n    return [{(1, 2): 3}]\n", "script_error", "TypeError"),
+        ("def scrape(ctx):\n    raise KeyboardInterrupt('x' * 100_000)\n", "script_error", "xxx"),
+        ("def scrape(ctx):\n    ctx.http.get(ctx.site_url)\n    return []\n", "blocked", "403"),
+        (
+            "def scrape(ctx):\n    ctx.http.get('http://127.0.0.1:1/')\n    return []\n",
+            "unreachable",
+            "127.0.0.1:1",
+        ),
+    ],
+    ids=["raises", "not_a_list", "not_json", "huge_message", "blocked", "unreachable"],
+)
+async def test_failures_are_told_apart(
+    tmp_path: Path, site: ScriptSite, body: str, kind: str, said: str
+) -> None:
+    result = await scrape(tmp_path, body, f"{site.url}/blocked/")
+    assert (result.error_kind, result.records) == (kind, [])
+    assert said in (result.error or "")
+    assert len(result.error or "") <= executor.ERROR_TAIL
+    assert len(result.stderr_tail) <= executor.STDERR_TAIL
+
+
+async def test_a_guard_violation_starts_no_child(
+    tmp_path: Path, spawned: list[subprocess.Popen[bytes]]
+) -> None:
+    result = await scrape(tmp_path, "import os\ndef scrape(ctx):\n    return []\n")
+    assert result.error_kind == "guard_violation"
+    assert "os" in (result.error or "")
+    assert result.stderr_tail == ""
+    assert spawned == []
+
+
+def stand_in(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    """Run `code` in place of the script child; `sys.argv[1]` is the result file."""
+    monkeypatch.setattr(
+        executor, "_command", lambda *a, out, **kw: [sys.executable, "-c", code, str(out)]
+    )
+
+
+ANSWER = (
+    "import json, os, sys\n"
+    "def answer(records):\n"
+    "    with open(sys.argv[1] + '.part', 'w') as f:\n"
+    "        json.dump({'records': records, 'error': None}, f)\n"
+    "    os.replace(sys.argv[1] + '.part', sys.argv[1])\n"
+)
+
+
+async def test_the_child_sees_no_secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    secrets = ("DATABASE_URL", "LLM_API_KEYS", "STORAGE_ACCESS_KEY", "MY_PRIVATE_THING")
+    for name in secrets:
+        monkeypatch.setenv(name, "hunter2")
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", str(tmp_path / "browsers"))
+    monkeypatch.delenv("LYNX_ENV_FILE", raising=False)
+    (tmp_path / ".env").write_text("SDK_USER_AGENT=from-a-dot-env\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    stand_in(
+        monkeypatch,
+        ANSWER + "from lynxlib.core.config import BaseConfig\n"
+        "class S(BaseConfig):\n    my_private_thing: str = ''\n"
+        "answer([{'env': dict(os.environ), 'cwd': os.getcwd(), 'loaded': S().my_private_thing}])\n",
+    )
+    result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"))
+    assert result.error_kind is None, result.stderr_tail
+    ((seen),) = result.records
+    env = {k.upper(): v for k, v in seen["env"].items()}
+    assert "hunter2" not in env.values()
+    assert not set(secrets) & set(env)
+    assert env["LYNX_ENV_FILE"] == os.devnull
+    assert env["PLAYWRIGHT_BROWSERS_PATH"] == str(tmp_path / "browsers")
+    assert env["SDK_MAX_PAGES"] == str(FAST.sdk_max_pages)
+    assert env["SDK_REQUEST_DELAY_S"] == "0.0"
+    assert Path(seen["cwd"]) != tmp_path
+    assert seen["loaded"] == ""
+
+
+# A child and a grandchild that both outlive any limit, their ids written to a file.
+def hanging(pids: Path, then: str = "time.sleep(600)") -> str:
+    return (
+        ANSWER + "import subprocess, time\n"
+        "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)'])\n"
+        f"with open({str(pids)!r}, 'w') as f:\n    f.write(f'{{os.getpid()}} {{g.pid}}')\n"
+        f"{then}\n"
+    )
+
+
+def read_pids(path: Path) -> list[int]:
+    return [int(p) for p in path.read_text().split()]
+
+
+async def test_a_timeout_kills_grandchildren(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spawned: list[subprocess.Popen[bytes]]
+) -> None:
+    pids = tmp_path / "pids"
+    stand_in(monkeypatch, hanging(pids))
+    result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"), timeout_s=3)
+    assert result.error_kind == "timeout"
+    assert "3" in (result.error or "")
+    assert wait_gone([*read_pids(pids), spawned[0].pid]) == []
+
+
+async def test_a_finished_child_leaves_no_process_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pids = tmp_path / "pids"
+    stand_in(monkeypatch, hanging(pids, "answer([{'n': 1}])\nsys.stdin.read()"))
+    started = time.monotonic()
+    result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"))
+    assert (result.error_kind, result.records) == (None, [{"n": 1}])
+    assert time.monotonic() - started < 30
+    assert wait_gone(read_pids(pids)) == []
+
+
+async def test_cancelling_stops_the_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spawned: list[subprocess.Popen[bytes]]
+) -> None:
+    pids = tmp_path / "pids"
+    stand_in(monkeypatch, hanging(pids))
+    task = asyncio.create_task(run(write_script(tmp_path, "def scrape(ctx):\n    return []\n")))
+    async with asyncio.timeout(30):
+        while not (pids.exists() and len(pids.read_text().split()) == 2):  # noqa: ASYNC110
+            await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert spawned[0].returncode is not None  # reaped before the cancellation went on
+    assert wait_gone(read_pids(pids)) == []
+
+
+async def test_a_real_script_that_hangs_is_stopped(
+    tmp_path: Path, spawned: list[subprocess.Popen[bytes]]
+) -> None:
+    path = write_script(tmp_path, "def scrape(ctx):\n    while True:\n        pass\n")
+    result = await run(path, timeout_s=3)
+    assert result.error_kind == "timeout"
+    assert wait_gone([spawned[0].pid]) == []
+
+
+async def test_the_result_and_stderr_are_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(executor, "MAX_RESULT_BYTES", 1000)
+    stand_in(
+        monkeypatch,
+        ANSWER + "sys.stderr.write('a' * 3_000_000 + 'the end')\nsys.stderr.flush()\n"
+        "answer([{'t': 'x' * 2000}])\n",
+    )
+    result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"))
+    assert result.error_kind == "script_error"
+    assert "larger than" in (result.error or "")
+    assert result.stderr_tail.endswith("the end")
+    assert len(result.stderr_tail) == executor.STDERR_TAIL
+
+
+@pytest.mark.parametrize(
+    "written",
+    [None, "not json", json.dumps([1]), json.dumps({"records": [1], "error": None})],
+    ids=["nothing", "garbled", "no_keys", "not_records"],
+)
+async def test_a_child_that_gives_no_valid_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: str | None
+) -> None:
+    code = "import sys\nsys.exit(7)\n"
+    if written is not None:
+        code = f"import sys\nopen(sys.argv[1], 'w').write({written!r})\nsys.exit(7)\n"
+    stand_in(monkeypatch, code)
+    result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"))
+    assert result.error_kind == "script_error"
+    assert "no valid output" in (result.error or "")
+    assert "exit 7" in (result.error or "")
+
+
+def test_headed_mode_uses_a_virtual_screen_only_where_there_is_none() -> None:
+    def screen(mode: str, platform: str, env: dict[str, str]) -> list[str]:
+        return executor._screen(mode, FAST, platform, env)
+
+    wrapped = screen("headed", "linux", {})
+    assert wrapped[:2] == ["xvfb-run", "-a"]
+    assert "-screen 0 1280x900x24" in wrapped
+    assert screen("headless", "linux", {}) == []
+    assert screen("headed", "linux", {"DISPLAY": ":0"}) == []
+    assert screen("headed", "linux", {"WAYLAND_DISPLAY": "w"}) == []
+    assert screen("headed", "win32", {}) == []
+
+
+async def test_a_missing_virtual_screen_is_a_config_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(executor, "_screen", lambda *a: ["no-such-xvfb-run"])
+    with pytest.raises(ConfigError, match="no-such-xvfb-run"):
+        await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"), mode="headed")

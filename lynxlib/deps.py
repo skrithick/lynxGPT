@@ -25,6 +25,7 @@ from lynxlib.records.settings import RecordSettings
 from lynxlib.registry.settings import RegistrySettings
 from lynxlib.retrieval.settings import RetrievalSettings
 from lynxlib.search.settings import SearchSettings
+from lynxlib.scripts.settings import ScriptSettings
 from lynxlib.storage.settings import StorageSettings
 from lynxlib.web.settings import WebSettings
 
@@ -47,6 +48,7 @@ class Settings(
     SearchSettings,  # before RecordSettings, which it extends
     RecordSettings,
     AlertSettings,
+    ScriptSettings,
 ):
     """Every block's settings; an app adds its own by subclassing."""
 
