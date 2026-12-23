@@ -9,6 +9,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 from typing import Any, cast
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -83,7 +84,7 @@ def _storable(value: Any, *, finite: bool = False) -> Any:
     are not finite."""
     if isinstance(value, str):
         return storable(value)
-    if finite and isinstance(value, float) and not math.isfinite(value):
+    if finite and isinstance(value, float | Decimal) and not math.isfinite(value):
         return None
     if isinstance(value, Mapping):
         return {_storable(k): _storable(v, finite=finite) for k, v in value.items()}

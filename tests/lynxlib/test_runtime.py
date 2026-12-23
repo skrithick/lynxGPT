@@ -654,6 +654,32 @@ async def test_a_version_voided_or_replaced_while_it_runs_changes_nothing(
     assert site.unreachable_streak == 0
 
 
+@pytest.mark.parametrize(
+    "change", [{"status": "needs_review"}, {"url": "https://moved.example.com/items"}]
+)
+@pytest.mark.parametrize("result", [ok(2), fail("script_error")], ids=["good", "failed"])
+async def test_a_site_voided_or_moved_while_it_runs_gets_nothing(
+    db: Database, llm: FakeLLM, clock: FixedClock, change: dict[str, str], result: ExecResult
+) -> None:
+    sid = await add_site(db)
+    await seed(db, sid, 3, clock)
+    before = await snapshot(db)
+    stub = Stub(result)
+
+    async def meanwhile(script: Path, **kw: Any) -> ExecResult:
+        if not stub.calls:
+            async with db.session() as s, s.begin():
+                await s.execute(update(Site).where(Site.id == sid).values(**change))
+        return await stub(script, **kw)
+
+    out = await runtime(db, llm, clock, meanwhile)[0].run_site("acme")
+    assert (out.status, out.reason) == ("discarded", "version_changed")
+    assert await snapshot(db) == before
+    [run] = await rows(db, ScrapeRun)
+    assert run.status == "voided" and "site" in (run.error or "")
+    assert await list_open_items(db) == []
+
+
 LEAKY = "GET http://user:hunter2@example.com/ failed \x00 "
 
 
@@ -993,14 +1019,15 @@ async def test_activate_retires_the_other_and_reactivates_the_site(
 ) -> None:
     sid = await add_site(db, status="needs_review", versioned=False)
     async with db.session() as s, s.begin():
-        await s.execute(update(Site).where(Site.id == sid).values(unreachable_streak=4))
+        values = {"unreachable_streak": 4, "last_good_count": 40}
+        await s.execute(update(Site).where(Site.id == sid).values(**values))
     await add_version(db, sid, 1, "retired", SCRIPT)
     await add_version(db, sid, 2, "accepted", SCRIPT)
     out = await activate_version(db, "acme", 1, by="me", now=clock.now())
     assert (out.status, out.site_status) == ("accepted", "active")
     assert await states(db) == {1: "accepted", 2: "retired"}
     site = await site_row(db)
-    assert (site.status, site.unreachable_streak) == ("active", 0)
+    assert (site.status, site.unreachable_streak, site.last_good_count) == ("active", 0, None)
 
 
 @pytest.mark.parametrize("case", ["no_script", "no_version", "no_site"])

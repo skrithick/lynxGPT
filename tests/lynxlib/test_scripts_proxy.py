@@ -525,7 +525,7 @@ async def test_a_slow_reader_gets_the_whole_response() -> None:
     assert got.partition(b"\r\n\r\n")[2] == body
 
 
-@pytest.mark.parametrize("interim", [b"", b"HTTP/1.1 100 Continue\n\n"])
+@pytest.mark.parametrize("interim", [b"", b"HTTP/1.1 100 Continue\n\n", b"\r\n\n"])
 async def test_a_response_head_with_bare_line_feeds_is_taken(interim: bytes) -> None:
     old = interim + b"HTTP/1.0 200 OK\nConnection: keep-alive\nContent-Type: a/b\n\nhi\n\nyo"
     async with upstream([old]) as site, Proxy(["127.0.0.1"], ["127.0.0.1"]) as running:

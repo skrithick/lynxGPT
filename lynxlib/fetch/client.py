@@ -82,6 +82,7 @@ class Fetcher:
         delay_s: float | None = None,
         per_host: int | None = None,
         transport: httpx.BaseTransport | None = None,
+        trust_env: bool = True,  # False: no proxy or certificates from the environment
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -101,6 +102,7 @@ class Fetcher:
             verify=settings.fetch_verify_tls,
             headers={"User-Agent": settings.fetch_user_agent},
             transport=transport,
+            trust_env=trust_env,
             event_hooks={"request": [self._before_request]},
         )
         self._slots: dict[str, threading.Semaphore] = {}

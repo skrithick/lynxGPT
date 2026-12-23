@@ -208,12 +208,13 @@ async def test_only_a_new_url_sends_a_site_back_to_be_crawled(
 ) -> None:
     await sync_sites(db, [entry("Acme")], default_interval=24, now=clock.now())
     async with db.session() as s, s.begin():
-        (await find_site(s, "acme")).status = "active"
+        row = await find_site(s, "acme")
+        row.status, row.last_good_count = "active", 40
     await sync_sites(db, [entry("Acme", interval_hours=2)], default_interval=24, now=clock.now())
-    assert (await site(db)).status == "active"
+    assert ((await site(db)).status, (await site(db)).last_good_count) == ("active", 40)
     moved = [entry("Acme", "https://acme.com/list?level=entry", 2)]
     await sync_sites(db, moved, default_interval=24, now=clock.now())
-    assert (await site(db)).status == "pending"
+    assert ((await site(db)).status, (await site(db)).last_good_count) == ("pending", None)
 
 
 @pytest.mark.parametrize("status", ["needs_review", "disabled"])

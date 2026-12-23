@@ -89,6 +89,7 @@ class PickPrompts:
     pick: str  # which candidates to show; it asks for the `show` tool with their refs
     no_result: str = "I could not find matching results."
     closest: str = "No exact fit, so these are the closest matches."
+    failed: str = "The search is not working right now. Please try again in a moment."
 
 
 @dataclass(slots=True)
@@ -137,14 +138,17 @@ async def _search_and_pick(
     )
     if not first.tool_calls:
         said = storable(first.text).strip()  # a decline; silence is a failure
-        return PickResult([], False, said or prompts.no_result), bool(said)
+        whole = first.finish_reason not in ("length", "content_filter")
+        return PickResult([], False, said or prompts.no_result), bool(said) and whole
     results = await run_tools(first.tool_calls, searches, together=together)
-    sound = not any(r.error for r in results[:MAX_PARALLEL_CALLS])
+    ran = results[:MAX_PARALLEL_CALLS]
+    sound = not any(r.error for r in ran)
     # alternate between the searches, so the top of each comes first if the model picks nothing
     ranked = chain.from_iterable(zip_longest(*(r.items for r in results)))
     seen = {item["id"]: item for item in ranked if item is not None}
     if not seen:
-        return PickResult([], False, prompts.no_result), sound
+        said = prompts.failed if all(r.error for r in ran) else prompts.no_result
+        return PickResult([], False, said), sound
 
     ids = list(seen)
     shown: list[str] = []

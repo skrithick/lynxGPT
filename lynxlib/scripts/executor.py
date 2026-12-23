@@ -60,7 +60,6 @@ MAX_RESULT_BYTES = 20_000_000  # parsing costs the parent many times its size
 FOLDER_PREFIX = "lynx-exec-"
 STALE_S = 86_400  # a run keeps its folder's time fresh, so an older one was left behind
 _POLL_S = 0.05
-EXIT_S = 1.0  # for a child that has left its result to end by itself
 
 
 @dataclass
@@ -188,7 +187,7 @@ def _watch(
     tail: bytearray,
 ) -> tuple[bool, int | None]:
     """Start the child and wait for a result, the limit or `stop`, then clear up: whether it
-    timed out, and the exit code of a child that ended by itself."""
+    timed out, and the exit code if the child had already ended."""
     try:
         tree = ProcessTree(cmd, env=env, cwd=str(folder))
     except FileNotFoundError as e:
@@ -207,13 +206,6 @@ def _watch(
                 break
             with contextlib.suppress(OSError):
                 os.utime(folder)  # in use
-            stop.wait(_POLL_S)
-        # A child on its way out is not cut off, so its own exit code is seen. The real one
-        # waits to be killed, and is after this moment; `stop` ends it at once.
-        leave_by = time.monotonic() + EXIT_S
-        while out.exists() and child.poll() is None and not stop.is_set():
-            if time.monotonic() >= leave_by:
-                break
             stop.wait(_POLL_S)
         exit_code = child.poll()
     finally:
@@ -238,7 +230,8 @@ def _result(out: Path, exit_code: int | None) -> _Answer:
         if len(records) > MAX_RECORDS:
             return [], "script_error", f"scrape() returned more than {MAX_RECORDS} records"
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return [], "script_error", f"no valid output from script process (exit {exit_code})"
+        left = "" if out.exists() else f" (exit {exit_code})"
+        return [], "script_error", f"no valid output from script process{left}"
     return records, None, None
 
 

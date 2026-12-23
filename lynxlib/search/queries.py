@@ -376,27 +376,16 @@ async def semantic_search(
 # --- one record and the change feed ---------------------------------------------------------------
 
 
-def _trim(value: Any, length: int) -> Any:
-    if isinstance(value, str):
-        return value if len(value) <= length else value[:length] + "…"
-    if isinstance(value, list):
-        return [_trim(x, length) for x in value]
-    if isinstance(value, dict):
-        return {k: _trim(x, length) for k, x in value.items()}
-    return value
-
-
 async def get_record(
     db: Database,
     st: SearchType,
     record_id: str,
     *,
     changes_limit: int = 20,
-    text_max: int | None = None,
 ) -> dict[str, Any] | None:
     """The whole record but its vectors, with its latest changes, newest first.
 
-    `text_max` cuts the values in the changes. None if there is no such record.
+    None if there is no such record.
     """
     _check_count("changes_limit", changes_limit)
     if storable(record_id) != record_id:
@@ -430,8 +419,6 @@ async def get_record(
     record = dict(row._mapping)
     for change in record["changes"]:
         change["created_at"] = datetime.fromisoformat(change["created_at"])
-        if text_max:
-            change["diff"] = _trim(change["diff"], text_max)
     return record
 
 
@@ -443,7 +430,6 @@ async def recent_changes(
     site: str | None = None,
     since: datetime | None = None,
     limit: int,
-    text_max: int | None = None,
 ) -> list[dict[str, Any]]:
     """The change log, newest first, each entry with its record's `summary` as it is now.
 
@@ -477,8 +463,4 @@ async def recent_changes(
     if since:
         statement = statement.where(log.created_at >= since)
     async with db.read() as s:
-        rows = _rows(await s.execute(statement))
-    if text_max:
-        for row in rows:
-            row["diff"] = _trim(row["diff"], text_max)
-    return rows
+        return _rows(await s.execute(statement))

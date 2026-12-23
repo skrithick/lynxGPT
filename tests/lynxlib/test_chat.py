@@ -944,8 +944,32 @@ async def test_matches_never_turn_into_an_empty_answer(
 async def test_only_what_the_searches_returned_can_be_shown(pick: Picker) -> None:
     pick.llm.push(tool_call("get_listing", id="j1"))
     result = await pick()
-    assert (result.items, result.explanation) == ([], PROMPTS.no_result)
+    assert (result.items, result.explanation) == ([], PROMPTS.failed)
     assert len(pick.llm.calls_for(Purpose.CHAT)) == 1  # no candidates, so nothing to pick from
+
+
+async def test_when_every_search_fails_it_says_so(pick: Picker) -> None:
+    pick.llm.push(search(sort="random"))
+    assert (await pick()).explanation == PROMPTS.failed
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter"])
+async def test_a_cut_off_decline_is_not_cached(pick: Picker, reason: str) -> None:
+    pick.llm.push(LLMResponse(text="I can only", finish_reason=reason), "I only find listings.")
+    assert (await pick("a poem")).explanation == "I can only"
+    assert (await pick("a poem")).explanation == "I only find listings."
+
+
+async def test_an_empty_stored_message_is_not_sent_to_the_model(
+    db: Database, clock: FixedClock
+) -> None:
+    sid = await new_session(db, clock)
+    await store.append_message(db, sid, "user", "Hello", clock.now())
+    await store.append_message(db, sid, "assistant", "", clock.now(), status="error")
+    llm = FakeLLM(["Hi"])
+    await collect(assistant(db, llm, clock), sid, "Again")
+    [call] = llm.calls
+    assert [m.content for m in call.messages][1:] == ["Hello", "Again"]
 
 
 async def test_finding_nothing_is_cached_but_a_failed_search_is_not(pick: Picker) -> None:

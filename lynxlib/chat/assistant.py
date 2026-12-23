@@ -237,7 +237,11 @@ class Assistant:
             int(s.chat_history_budget * s.llm_chars_per_token),
             s.chat_history_budget // MESSAGE_OVERHEAD_TOKENS + 1,
         )
-        return [Message("user" if r["role"] == "user" else "assistant", r["content"]) for r in rows]
+        return [
+            Message("user" if r["role"] == "user" else "assistant", r["content"])
+            for r in rows
+            if r["content"]  # a turn that failed at once left nothing to send
+        ]
 
     async def _answer(self, turn: _Turn) -> AsyncGenerator[ChatEvent]:
         """The events of the tool loop; what is to be saved is collected in `turn`."""

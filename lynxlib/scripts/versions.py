@@ -99,6 +99,7 @@ async def activate_version(
         target.status = "accepted"
         site.status = "active"
         site.unreachable_streak = 0
+        site.last_good_count = None  # a site that really shrank must be able to recover
         site.updated_at = now
     log.info("versions.activated", "Version activated", site=slug, version=version, by=by)
     return VersionChange(slug, version, "accepted", "active")

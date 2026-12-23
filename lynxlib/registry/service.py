@@ -148,6 +148,7 @@ async def sync_sites(
                 changes.append(f"url: {site.url!r} -> {e.url!r} (needs a new crawl)")
                 site.url = e.url
                 site.status = "pending"
+                site.last_good_count = None  # another page may hold far fewer
             if changes:
                 site.updated_at = now
             rows.append(SyncRow(e.slug, "updated" if changes else "unchanged", tuple(changes)))

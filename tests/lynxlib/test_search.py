@@ -556,12 +556,11 @@ async def test_get_record_and_recent_changes(
     await add_change(db, "j1", acme, "added", now - timedelta(days=2), {})
     await add_change(db, "j1", acme, "updated", now - timedelta(days=1), {"title": "x" * 50})
     await add_change(db, "j3", beta, "removed", now, {})
-    record = await get_record(db, SEARCH, "j1", text_max=10)
+    record = await get_record(db, SEARCH, "j1")
     assert record is not None
     assert (record["site"], record["country"]) == ("acme", "DE")
     assert not {"embedding", "search_vector"} & set(record)
     assert [c["kind"] for c in record["changes"]] == ["updated", "added"]
-    assert record["changes"][0]["diff"]["title"] == "x" * 10 + "…"
     assert record["changes"][0]["created_at"] == now - timedelta(days=1)
     one = await get_record(db, SEARCH, "j1", changes_limit=1)
     assert one is not None and len(one["changes"]) == 1
@@ -582,8 +581,6 @@ async def test_get_record_and_recent_changes(
     assert len(await recent_changes(db, SEARCH, site="acme", limit=10)) == 2
     since = now - timedelta(hours=12)
     assert len(await recent_changes(db, SEARCH, since=since, limit=10)) == 1
-    trimmed = await recent_changes(db, SEARCH, kind="updated", limit=10, text_max=3)
-    assert trimmed[0]["diff"]["title"] == "xxx…"
     for bad in ({"limit": -1}, {"limit": 1, "site": "a\0"}, {"limit": 1, "kind": "\ud800"}):
         with pytest.raises(ValidationFailed):
             await recent_changes(db, SEARCH, **bad)

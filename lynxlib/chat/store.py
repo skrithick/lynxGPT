@@ -94,6 +94,7 @@ async def delete_session(db: Database, user_id: int, session_id: uuid.UUID) -> N
 
 
 async def list_messages(db: Database, session_id: uuid.UUID) -> list[dict[str, Any]]:
+    """Every message, oldest first. Call `require_session` first: this does not check the owner."""
     async with db.read() as s:
         res = await s.execute(
             select(

@@ -45,7 +45,7 @@ class Settings(
     CrawlSettings,
     AccountSettings,
     RegistrySettings,
-    SearchSettings,  # before RecordSettings, which it extends
+    SearchSettings,
     RecordSettings,
     AlertSettings,
     ScriptSettings,

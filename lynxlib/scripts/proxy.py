@@ -49,11 +49,15 @@ async def _response_head(reader: asyncio.StreamReader) -> bytes:
     """A response head with CRLF line ends; old servers send bare LF."""
     lines: list[bytes] = []
     size = 0
-    while line := (await reader.readuntil(b"\n")).rstrip(b"\r\n"):
+    while True:
+        line = (await reader.readuntil(b"\n")).rstrip(b"\r\n")
         size += len(line) + 2
         if size > HEAD_LIMIT:
             raise ValueError("response head too long")
-        lines.append(line)
+        if line:
+            lines.append(line)
+        elif lines:  # empty lines before the status line are skipped
+            break
     return b"\r\n".join([*lines, b"", b""])
 
 

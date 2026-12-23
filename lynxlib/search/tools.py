@@ -172,7 +172,6 @@ def search_tools(
             st,
             _argument(args, "id", required=True),
             changes_limit=3,
-            text_max=settings.diff_text_max,
         )
         if record is None:
             return _error(f"no {noun} with that id")
@@ -199,7 +198,6 @@ def search_tools(
             site=_argument(args, "site") or None,
             since=clock.now() - timedelta(days=min(days or 7, MAX_DAYS)),
             limit=limit,
-            text_max=settings.diff_text_max,
         )
         names = [n for n in dict.fromkeys((st.title, *st.summary)) if n != "id"]
         out = [

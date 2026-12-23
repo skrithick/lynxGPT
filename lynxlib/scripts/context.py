@@ -81,6 +81,7 @@ class Context:
                 fetch_verify_tls=True,
             ),
             allowed_domains=allowed_domains,
+            trust_env=False,  # a system proxy would fetch what this checks
         )
         self._browser = Browser(mode, self.allowed_domains, settings, proxy)
 

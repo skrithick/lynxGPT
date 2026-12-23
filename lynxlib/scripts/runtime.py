@@ -4,7 +4,7 @@ A site is claimed by its `running` row, so no database connection is held while 
 and no other process starts it. Every row that is claimed is closed again; one left by a process
 that died is closed by a later run, once no live run could be that old. That age is computed from
 the closer's timeouts, so all processes need the same ones. A result is saved only while its row
-is still `running` and its version still accepted.
+is still `running`, its version still accepted and its site still active at the same URL.
 """
 
 from __future__ import annotations
@@ -139,8 +139,17 @@ async def _lock_if_running(s: AsyncSession, run_id: int) -> bool:
 
 async def _still_accepted(s: AsyncSession, claim: _Claim) -> bool:
     """Only true to the end of the transaction for a caller that has locked the site's row."""
-    query = select(ScraperVersion.status).where(ScraperVersion.id == claim.version.id)
-    return await s.scalar(query) == "accepted"
+    query = (
+        select(ScraperVersion.id)
+        .join(Site, Site.id == ScraperVersion.site_id)
+        .where(
+            ScraperVersion.id == claim.version.id,
+            ScraperVersion.status == "accepted",
+            Site.status == "active",
+            Site.url == claim.site.url,
+        )
+    )
+    return await s.scalar(query) is not None
 
 
 async def _close_as_replaced(s: AsyncSession, run_id: int, now: datetime, counts: Any) -> None:
@@ -148,7 +157,7 @@ async def _close_as_replaced(s: AsyncSession, run_id: int, now: datetime, counts
         _open_row(run_id).values(
             status="voided",
             reason_code="version_changed",
-            error="the script's version was voided or replaced while it ran",
+            error="the site or its script's version was voided, moved or replaced while it ran",
             finished_at=now,
             **counts,
         )

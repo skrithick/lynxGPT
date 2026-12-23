@@ -292,7 +292,8 @@ async def test_a_child_that_gives_no_valid_result(
     result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"))
     assert result.error_kind == "script_error"
     assert "no valid output" in (result.error or "")
-    assert "exit 7" in (result.error or "")
+    # an exit code means something only for a child that left no result
+    assert ("exit 7" in (result.error or "")) == (written is None)
 
 
 def test_headed_mode_uses_a_virtual_screen_only_where_there_is_none() -> None:
@@ -530,32 +531,11 @@ async def test_a_running_scripts_folder_stays_fresh(
             await task
 
 
-async def test_a_child_is_given_a_moment_to_exit_by_itself(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    code = "import sys, time\nopen(sys.argv[1], 'w').write('no')\ntime.sleep(0.3)\nsys.exit(7)\n"
-    stand_in(monkeypatch, code)
-    result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"))
-    assert "exit 7" in (result.error or ""), result
-
-
-async def test_cancelling_does_not_wait_for_a_child_that_lingers(
+async def test_a_child_that_lingers_after_answering_is_killed_at_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spawned: list[subprocess.Popen[bytes]]
 ) -> None:
-    monkeypatch.setattr(executor, "EXIT_S", 60)
-    answered = tmp_path / "answered"
-    stand_in(
-        monkeypatch,
-        ANSWER
-        + f"import time\nanswer([])\nopen({str(answered)!r}, 'w').close()\ntime.sleep(600)\n",
-    )
-    task = asyncio.create_task(run(write_script(tmp_path, "def scrape(ctx):\n    return []\n")))
+    stand_in(monkeypatch, ANSWER + "import time\nanswer([])\ntime.sleep(600)\n")
     async with asyncio.timeout(30):
-        while not answered.exists():  # noqa: ASYNC110
-            await asyncio.sleep(0.05)
-    await asyncio.sleep(0.2)
-    async with asyncio.timeout(10):
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"))
+    assert result.error_kind is None
     assert spawned[0].returncode is not None
