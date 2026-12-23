@@ -21,6 +21,7 @@ dependencies = [
     "pypdf[crypto]>=7.4,<8",
     "boto3>=1.45,<2",
     "scrapy>=2.20,<2.21",
+    "pyyaml>=6,<7",
 ]
 
 [project.scripts]
@@ -28,6 +29,11 @@ lynx = "lynxlib.cli:main"
 
 [project.entry-points."lynx.commands"]
 db = "lynxlib.db.migrate:register"
+
+[project.optional-dependencies]
+browser = [
+    "playwright>=1.50,<2",
+]
 
 [dependency-groups]
 dev = [
@@ -37,6 +43,8 @@ dev = [
     "pytest-asyncio>=1.4,<1.5",
     "fakeredis>=2.26",
     "pixeltable-pgserver>=0.7",
+    "types-pyyaml>=6",
+    "playwright>=1.50,<2",
 ]
 
 [build-system]
@@ -85,6 +93,7 @@ asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-q -p no:cacheprovider"
+markers = ["browser: starts Chromium; skipped where Playwright has none installed"]
 filterwarnings = [
     "error",
     "ignore::DeprecationWarning",

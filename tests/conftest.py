@@ -19,16 +19,19 @@ from dotenv import dotenv_values
 from sqlalchemy import Connection, make_url, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
-# `engine` creates every table mapped on Base.
+# The tables that the migrations create.
 import lynxlib.llm.models
 import lynxlib.retrieval.models  # noqa: F401
 from lynxlib.core.log import JsonFormatter
 from lynxlib.db import Base, Database, normalize_url
 from lynxlib.db.settings import SUPABASE_HOSTS
+from lynxlib.deps import Settings
+
+# Taken before any test module is imported: the other blocks' tables get their migration with the
+# first app that uses them. `engine` creates those too, for the tests that import them.
+_MIGRATED = frozenset(Base.metadata.tables)
 
 # --- environment: nothing from the developer's shell or env files reaches a test ----------
-
-_SECRETS = ("DATABASE_URL", "REDIS_URL", "ADMIN_TOKEN")
 
 
 def _real_database_urls() -> list[str]:
@@ -45,19 +48,7 @@ _REAL_DATABASE_URLS = _real_database_urls()
 os.environ["LYNX_ENV_FILE"] = os.devnull
 # Every block's own settings go too: a developer's model, budget or bucket must not change a
 # result, nor their key reach a test.
-_PREFIXES = (
-    "LLM_",
-    "FIRECRAWL_",
-    "STORAGE_",
-    "CHUNK_",
-    "RAG_",
-    "ANSWER_CACHE_",
-    "FETCH_",
-    "CRAWL_",
-    "PDF_",
-    "HTML_",
-)
-for _name in [n for n in os.environ if n.upper() in _SECRETS or n.upper().startswith(_PREFIXES)]:
+for _name in [n for n in os.environ if n.lower() in Settings.model_fields]:
     del os.environ[_name]
 
 
@@ -274,5 +265,13 @@ async def has_row_level_security(conn: AsyncConnection, table: str = "llm_usage"
 
 
 def schema_differences(conn: Connection) -> list[object]:
-    context = MigrationContext.configure(conn, opts={"compare_type": True})
+    def migrated(name: str | None, type_: str, _parents: object) -> bool:
+        return type_ != "table" or name in _MIGRATED
+
+    def ours(obj: Any, name: str | None, type_: str, _reflected: bool, _other: object) -> bool:
+        return migrated(name, type_, None)
+
+    context = MigrationContext.configure(
+        conn, opts={"compare_type": True, "include_name": migrated, "include_object": ours}
+    )
     return list(compare_metadata(context, Base.metadata))

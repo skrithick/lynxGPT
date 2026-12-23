@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import json
 import logging
 from pathlib import Path
@@ -7,7 +8,6 @@ from pathlib import Path
 import pytest
 from pydantic import Field
 
-from conftest import _PREFIXES
 from lynxlib.core.config import BaseConfig, CsvList, split_csv
 from lynxlib.core.errors import (
     ConfigError,
@@ -19,12 +19,9 @@ from lynxlib.core.errors import (
     LLMTimeoutError,
 )
 from lynxlib.core.log import JsonFormatter, bind, configure_logging, get_logger
-from lynxlib.crawl import CrawlSettings
-from lynxlib.documents import DocumentSettings
-from lynxlib.fetch import FetchSettings
-from lynxlib.llm import LLMSettings
-from lynxlib.retrieval import RetrievalSettings
-from lynxlib.storage import StorageSettings
+from lynxlib.deps import Settings
+
+LIB = Path(__file__).resolve().parents[2] / "lynxlib"
 
 
 class SampleConfig(BaseConfig):
@@ -137,17 +134,14 @@ def test_config_error_is_a_usage_error() -> None:
     assert (error.code, error.exit_code, error.http_status) == ("config", ExitCode.USAGE, 503)
 
 
-@pytest.mark.parametrize(
-    "block",
-    [
-        CrawlSettings,
-        DocumentSettings,
-        FetchSettings,
-        LLMSettings,
-        RetrievalSettings,
-        StorageSettings,
-    ],
-)
-def test_no_block_setting_of_the_developers_reaches_a_test(block: type[BaseConfig]) -> None:
-    kept = [name for name in block.model_fields if not name.upper().startswith(_PREFIXES)]
-    assert kept == []  # conftest removes the variables with these prefixes
+def test_every_blocks_settings_belong_to_the_app_settings() -> None:
+    """Also what keeps a developer's own values out of the tests: conftest removes these names."""
+    for path in LIB.glob("*/settings.py"):
+        module = importlib.import_module(f"lynxlib.{path.parent.name}.settings")
+        blocks = [
+            v
+            for v in vars(module).values()
+            if isinstance(v, type) and issubclass(v, BaseConfig) and v.__module__ == module.__name__
+        ]
+        assert blocks, path
+        assert all(issubclass(Settings, block) for block in blocks), path
