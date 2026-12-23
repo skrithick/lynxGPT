@@ -92,7 +92,8 @@ class Answerer:
         if cached is not None:
             return cached
 
-        hits = await self._find(question, earlier)
+        query = await self._standalone(question, earlier)
+        hits = await self._find(question, question if query is None else query)
         if not hits:
             return Answer(self._prompt.no_answer, ())
         groups = group_by_source(hits)
@@ -114,15 +115,21 @@ class Answerer:
         sources = [Citation(g[0].source, g[0].title or "Unknown", g[0].url) for g in groups]
         text, cited = keep_cited(reply.text, sources)
         answer = Answer(text, tuple(cited))
-        # One that cites nothing is likely "I don't know"; a cut-off one is incomplete.
-        if cited and reply.finish_reason != "length":
+        # One that cites nothing is likely "I don't know"; a cut-off one is incomplete; and after a
+        # failed rewrite, usually a brief fault, the search ran on the unresolved follow-up.
+        if cited and reply.finish_reason != "length" and query is not None:
             await self._cache.set_json(
                 key, asdict(answer), self._settings.answer_cache_ttl_s, local=True
             )
         return answer
 
     def _key(self, question: str, earlier: str, version: int, today: date) -> str:
-        said = [
+        # Settings are named one by one: the app's settings object also holds its secrets.
+        made_from = [
+            self._settings.rag_top_k,
+            self._settings.rag_max_distance,
+            self._settings.rag_temperature,
+            self._settings.rag_max_output_tokens,
             self._llm.model_name,
             self._llm.embed_id,
             self._prompt.system,
@@ -131,21 +138,21 @@ class Answerer:
             earlier,
         ]
         # As a JSON list, text cannot move from one part to the next and hash the same.
-        digest = hashlib.sha256(json.dumps(said).encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps(made_from).encode()).hexdigest()
         return self._cache.key("answer", self._corpus.name, version, today.isoformat(), digest)
 
-    async def _find(self, question: str, earlier: str) -> list[Hit]:
+    async def _find(self, question: str, query: str) -> list[Hit]:
         """The extra hits, then what a search finds, each chunk once."""
         extra = await self._extra_hits(question) if self._extra_hits else []
-        found = await self._corpus.search(await self._standalone(question, earlier))
+        found = await self._corpus.search(query)
         unique: dict[tuple[str, int, int], Hit] = {}
         for hit in [*extra, *found]:
             unique.setdefault((hit.source, hit.item_id, hit.chunk_index), hit)
         return list(unique.values())
 
-    async def _standalone(self, question: str, earlier: str) -> str:
+    async def _standalone(self, question: str, earlier: str) -> str | None:
         """A follow-up rewritten so that search can find it on its own. The question as asked if
-        there is no history, it already stands alone, or the rewrite fails."""
+        there is no history or it already stands alone; None if the rewrite fails."""
         if not earlier or not needs_rewrite(question):
             return question
         try:
@@ -159,5 +166,5 @@ class Answerer:
                 max_output_tokens=_REWRITE_MAX_TOKENS,
             )
         except LynxError:
-            return question
-        return " ".join(reply.text.split()) or question
+            return None
+        return " ".join(reply.text.split()) or None

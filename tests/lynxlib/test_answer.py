@@ -334,6 +334,20 @@ async def test_failed_rewrite_falls_back_to_the_question(
     assert bench.searched() == ["and for PG?"]
 
 
+@pytest.mark.parametrize("reply", [LLMQuotaError("quota"), "  "])
+async def test_an_answer_after_a_failed_rewrite_is_not_cached(
+    db: Database, app_tables: None, reply: Any
+) -> None:
+    bench = Bench(db, extra=[hit(1)])
+    bench.llm.push(reply, "weak [1]", "fees of PG", "better [1]")
+    history = [Turn("fees for UG?", "100")]
+    assert (await bench.answerer.ask("and for PG?", history)).text == "weak [1]"
+    assert (await bench.answerer.ask("and for PG?", history)).text == "better [1]"
+    made = len(bench.llm.calls)
+    assert (await bench.answerer.ask("and for PG?", history)).text == "better [1]"
+    assert len(bench.llm.calls) == made
+
+
 async def test_a_failed_extra_search_reaches_the_caller(db: Database) -> None:
     async def fail(question: str) -> list[Hit]:
         raise LLMQuotaError("quota")
@@ -435,6 +449,27 @@ async def test_another_prompt_or_model_misses_a_shared_cache(
     for i, bench in enumerate(benches):
         bench.llm.push(f"{i} [1]")
         assert (await bench.answerer.ask(QUESTION)).text == f"{i} [1]"
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("rag_top_k", 3),
+        ("rag_max_distance", 0.5),
+        ("rag_temperature", 0.9),
+        ("rag_max_output_tokens", 200),
+    ],
+)
+async def test_another_retrieval_setting_misses_a_shared_cache(
+    db: Database, app_tables: None, setting: str, value: float
+) -> None:
+    cache = Cache()
+    before = Bench(db, extra=[hit(1)], cache=cache)
+    after = Bench(db, extra=[hit(1)], cache=cache, **{setting: value})
+    before.llm.push("old [1]")
+    after.llm.push("new [1]")
+    assert (await before.answerer.ask(QUESTION)).text == "old [1]"
+    assert (await after.answerer.ask(QUESTION)).text == "new [1]"
 
 
 async def test_content_changed_while_answering_is_not_served_as_new(
