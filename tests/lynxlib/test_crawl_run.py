@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 import socket
 import subprocess
 import sys
 import threading
+from collections import deque
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -49,6 +51,7 @@ class Site:
                 "/secret/s.html",
                 "http://[bad",
                 "http://elsewhere.invalid/",
+                "/plain.pdf",
                 title="Home",
             ),
             "/a.html": page("/", title="A"),
@@ -57,6 +60,7 @@ class Site:
         }
         self.redirects = {"/to-blocked": "/blocked/y.html"}
         self.robots = "User-agent: *\nDisallow: /secret/\n"
+        self.wants_cookie = False  # if so, a page without it sets it and redirects to itself
         self.requested: list[str] = []
         self.agents: set[str] = set()
         self.hanging, self.hung_up = threading.Event(), threading.Event()
@@ -94,6 +98,13 @@ class Site:
                 h.connection.recv(1)  # returns only once the crawler is gone
             self.hung_up.set()
             return
+        cookie_missing = "seen=1" not in h.headers.get("Cookie", "")
+        if self.wants_cookie and cookie_missing and h.path != "/robots.txt":
+            h.send_response(302)
+            h.send_header("Set-Cookie", "seen=1; Path=/")
+            h.send_header("Location", h.path)
+            h.end_headers()
+            return
         if target := self.redirects.get(h.path):
             h.send_response(302)
             h.send_header("Location", target)
@@ -103,8 +114,9 @@ class Site:
         length = None
         if h.path == "/robots.txt":
             kind, body = "text/plain", self.robots
-        elif h.path == "/doc.pdf":  # claims a gigabyte: reading it would fail
-            kind, body, length = "application/pdf", "%PDF-1.4", 10**9
+        elif h.path in ("/doc.pdf", "/plain.pdf"):  # claim a gigabyte: reading one would fail
+            kind = "application/pdf" if h.path == "/doc.pdf" else "application/octet-stream"
+            body, length = "%PDF-1.4", 10**9
         elif body is None:
             status, body = 404, "no"
         data = body.encode()
@@ -142,15 +154,23 @@ def settings(**over: Any) -> Settings:
     return Settings(_env_file=None, **{"crawl_delay_s": 0, "fetch_user_agent": "lynx-test"} | over)
 
 
-async def test_crawl_stores_allowed_pages_only(
+async def test_second_crawl_adds_only_new_pages(
     site: Site, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = tmp_path / "deep" / "sitemap.json"
-    result = await crawl_site(site.rules(), settings(), path)
-    assert sorted(site.paths(result)) == ["/", "/a.html", "/b.html", "/doc.pdf"]
-    assert result.new == 4
-    assert json.loads(path.read_text(encoding="utf-8")) == result.pages
-    home, pdf = result.pages[0], next(p for p in result.pages if p["content_type"] == "pdf")
+    two_deep = settings(crawl_max_depth=2)
+    site.wants_cookie = True
+    first = await crawl_site(site.rules(), two_deep, path)
+    assert sorted(site.paths(first)) == [
+        "/",
+        "/a.html",
+        "/b.html",
+        "/doc.pdf",
+        "/plain.pdf",  # a PDF by its name only
+    ]
+    assert first.new == 5
+    assert json.loads(path.read_text(encoding="utf-8")) == first.pages
+    home, pdf = first.pages[0], next(p for p in first.pages if p["url"].endswith("/doc.pdf"))
     assert home == {
         "url": f"{site.url}/",
         "title": "Home",
@@ -159,7 +179,8 @@ async def test_crawl_stores_allowed_pages_only(
         "relevance": "low",
         "status_code": 200,
     }
-    assert (pdf["title"], pdf["discovered_from"]) == ("doc", f"{site.url}/")
+    assert (pdf["title"], pdf["content_type"]) == ("doc", "pdf")
+    assert pdf["discovered_from"] == f"{site.url}/"
     asked = set(site.requested)
     assert not asked & {"/blocked/x.html", "/blocked/y.html", "/behind.html", "/secret/s.html"}
     assert {"/to-blocked", "/soft.html", "/robots.txt"} <= asked
@@ -168,42 +189,40 @@ async def test_crawl_stores_allowed_pages_only(
     assert "Spider opened" in logs
     assert "listening" not in logs  # no telnet console or remote control server
 
-
-async def test_second_crawl_adds_only_new_pages(site: Site, tmp_path: Path) -> None:
-    path = tmp_path / "sitemap.json"
-    first = await crawl_site(site.rules(), settings(), path)
     written = path.stat().st_mtime_ns
-    again = await crawl_site(site.rules(), settings(), path)
+    again = await crawl_site(site.rules(), two_deep, path)
     assert (again.new, again.pages) == (0, first.pages)
     assert path.stat().st_mtime_ns == written
-    # A page found only through a known one.
+
+    # A page found only through a known one; what it links to is beyond the depth limit.
     site.pages["/a.html"] = page("/c.html")
-    site.pages["/c.html"] = page(title="C")
-    third = await crawl_site(site.rules(), settings(), path)
+    site.pages["/c.html"] = page("/too-deep.html", title="C")
+    third = await crawl_site(site.rules(), two_deep, path)
     assert third.new == 1
     assert third.pages[:-1] == first.pages
     assert third.pages[-1]["url"] == f"{site.url}/c.html"
+    assert "/too-deep.html" not in site.requested
 
 
-async def test_new_page_limit_stops_early(site: Site, tmp_path: Path) -> None:
-    path = tmp_path / "sitemap.json"
+async def test_two_crawls_in_one_process_each_keep_their_limit(site: Site, tmp_path: Path) -> None:
     links = [f"/p{i}.html" for i in range(12)]
+    chain = [f"/n{i}.html" for i in range(8)]
     site.pages = {"/": page(*links)} | {link: page() for link in links}
-    first = await crawl_site(site.rules(), settings(), path, max_new_pages=2)
-    assert (first.new, len(first.pages)) == (2, 2)
-    more = await crawl_site(site.rules(), settings(), path, max_new_pages=3)
-    assert (more.new, len(more.pages)) == (3, 5)  # known pages do not count
-    assert len({p["url"] for p in more.pages}) == 5
-
-
-async def test_two_crawls_in_one_process(site: Site, tmp_path: Path) -> None:
-    site.pages["/d.html"] = page()
-    one, two = await asyncio.gather(
-        crawl_site(site.rules("/a.html"), settings(crawl_max_depth=1), tmp_path / "one.json"),
-        crawl_site(site.rules("/d.html"), settings(), tmp_path / "two.json", max_pages=50),
+    site.pages |= {one: page(after) for one, after in itertools.pairwise(chain)}
+    known = [{"url": site.url + link} for link in links[:2]]
+    (tmp_path / "new.json").write_text(json.dumps(known), encoding="utf-8")
+    new, total = await asyncio.gather(
+        crawl_site(site.rules(), settings(), tmp_path / "new.json", max_new_pages=3),
+        crawl_site(
+            site.rules(chain[0]),
+            settings(crawl_max_depth=0),  # no limit, so only max_pages ends the chain early
+            tmp_path / "total.json",
+            max_pages=3,
+        ),
     )
-    assert site.paths(one) == ["/a.html", "/"]  # depth 1: nothing the home page links to
-    assert site.paths(two) == ["/d.html"]
+    assert (new.new, len(new.pages)) == (3, 5)  # known pages do not count
+    assert len({p["url"] for p in new.pages}) == 5
+    assert 0 < total.new <= 3
 
 
 async def test_a_crawl_that_fetches_nothing_is_an_error(site: Site, tmp_path: Path) -> None:
@@ -240,13 +259,19 @@ async def test_cancelling_kills_the_child(
     site: Site, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     children: list[subprocess.Popen[str]] = []
-    start = run._start
+    threads: list[str] = []
+    start, talk = run._start, run._talk
 
     def spy() -> subprocess.Popen[str]:
         children.append(start())
         return children[-1]
 
+    def named(*args: Any) -> Any:
+        threads.append(threading.current_thread().name)
+        return talk(*args)
+
     monkeypatch.setattr(run, "_start", spy)
+    monkeypatch.setattr(run, "_talk", named)
     site.pages["/"] = page("/hang.html")
     path = tmp_path / "sitemap.json"
     crawl = asyncio.create_task(crawl_site(site.rules(), settings(), path))
@@ -255,6 +280,7 @@ async def test_cancelling_kills_the_child(
     with pytest.raises(asyncio.CancelledError):
         await crawl
     assert children[0].returncode is not None
+    assert threads[0].startswith("lynx-crawl")  # not one of the shared executor's
     # A venv's python may only be a launcher; the closed connection shows the crawler is gone.
     assert await asyncio.to_thread(site.hung_up.wait, 10)
     assert not path.exists()
@@ -284,6 +310,27 @@ async def test_a_crawler_that_dies_is_an_error(
     with pytest.raises(CrawlError) as caught:
         await crawl_site(rules, settings(llm_api_keys="the-key-123"), tmp_path / "s.json")
     assert caught.value.message == message
+
+
+async def test_an_order_that_cannot_be_sent_starts_no_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(self: object) -> str:
+        raise ValueError("cannot serialise")
+
+    monkeypatch.setattr(run.CrawlOrder, "model_dump_json", broken)
+    monkeypatch.setattr(run, "_start", lambda: pytest.fail("a child was started"))
+    rules = CrawlRules(start_urls=("http://127.0.0.1/",), allowed_domains=("127.0.0.1",))
+    with pytest.raises(ValueError, match="cannot serialise"):
+        await crawl_site(rules, settings(), tmp_path / "s.json")
+
+
+def test_the_log_is_drained_without_a_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "stderr", None)
+    lines = iter(["one\n", "two\n"])
+    tail: deque[str] = deque()
+    run._forward(lines, tail)
+    assert list(tail) == ["one", "two"]
 
 
 async def test_at_high_the_child_asks_the_model_and_saves_the_usage(

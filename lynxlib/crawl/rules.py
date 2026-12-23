@@ -64,6 +64,7 @@ class CrawlRules(BaseModel):
     @field_validator(
         "start_urls",
         "allowed_domains",
+        "dead_paths",
         "blocked_paths",
         "pdf_allow",
         "pdf_year_exempt",

@@ -14,6 +14,7 @@ import sys
 import threading
 from collections import deque
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -84,14 +85,18 @@ async def crawl_site(
         user_agent=settings.fetch_user_agent,
         log_level=settings.log_level,
     )
+    payload = order.model_dump_json()  # before there is a child to leave waiting
+    # A thread of this crawl's own: crawls are long, and the default executor's are shared.
+    thread = ThreadPoolExecutor(1, thread_name_prefix="lynx-crawl")
     child = _start()
-    talk = asyncio.ensure_future(asyncio.to_thread(_talk, child, order.model_dump_json()))
     try:
+        talk = asyncio.get_running_loop().run_in_executor(thread, _talk, child, payload)
         reply, tail = await asyncio.shield(talk)
     finally:
         if child.poll() is None:  # cancelled, or the thread failed
             child.kill()
         child.wait()
+        thread.shutdown(wait=False)
     new = reply.get("new")
     if child.returncode != 0 or not isinstance(new, int):
         last = tail[-1] if tail else f"the crawler exited with code {child.returncode}"
@@ -137,8 +142,9 @@ def _forward(lines: Iterator[str], tail: deque[str]) -> None:
     for line in lines:
         if line.strip():
             tail.append(line.strip())
-        with contextlib.suppress(OSError, ValueError):  # keep draining if our stderr is gone
-            sys.stderr.write(line)
+        if sys.stderr is not None:  # None under pythonw or a windowless service
+            with contextlib.suppress(OSError, ValueError):  # keep draining if it is gone
+                sys.stderr.write(line)
 
 
 def _redacted(message: str, settings: Settings) -> str:

@@ -207,10 +207,10 @@ class RelevanceMiddleware:
         return parse_label(reply.text), title
 
 
-def _stop_pdf_bodies(headers: Any) -> None:
+def _stop_pdf_bodies(headers: Any, request: scrapy.Request) -> None:
     """A PDF is judged by its name, so its body is not downloaded."""
-    content_type = (headers.get("Content-Type") or b"").lower()
-    if b"application/pdf" in content_type and not headers.get("Content-Encoding"):
+    content_type = (headers.get("Content-Type") or b"").decode("latin-1")
+    if is_pdf(request.url, content_type) and not headers.get("Content-Encoding"):
         raise StopDownload(fail=False)
 
 
@@ -235,7 +235,6 @@ def _scrapy_settings(order: CrawlOrder) -> dict[str, Any]:
         "SCHEDULER_MEMORY_QUEUE": "scrapy.squeues.FifoMemoryQueue",
         "TELNETCONSOLE_ENABLED": False,
         "REMOTE_CONTROL_ENABLED": False,  # an HTTP server that runs any code sent to it
-        "COOKIES_ENABLED": False,
         "HTTPCACHE_ENABLED": False,
         "DOWNLOADER_MIDDLEWARES": {
             FilterMiddleware: 90,  # robots.txt is 100

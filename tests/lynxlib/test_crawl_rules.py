@@ -295,6 +295,12 @@ def test_the_reason_names_the_rule(url: str, reason: str) -> None:
     assert drop_reason(RULES, url) == reason
 
 
+def test_the_home_page_is_dead_only_if_named() -> None:
+    rules = CrawlRules(start_urls=(SITE,), allowed_domains=("example.test",), dead_paths=("/",))
+    assert drop_reason(rules, "https://example.test/") == "dead path"
+    assert drop_reason(rules, "https://example.test/a") is None
+
+
 def test_subdomains_are_allowed_whatever_the_case() -> None:
     rules = CrawlRules(start_urls=("https://example.test/",), allowed_domains=("Example.TEST",))
     assert drop_reason(rules, "https://WWW.Example.test/a") is None
@@ -342,6 +348,7 @@ def test_rules_survive_json() -> None:
         {"start_urls": ()},
         {"blocked_path": ("/login",)},
         {"start_urls": (" ",)},
+        {"dead_paths": ("",)},
         {"allowed_domains": ("example.test", "")},
         {"blocked_paths": ("",)},
         {"pdf_allow": (" ",)},
