@@ -21,3 +21,8 @@ class AgentSettings(ScriptSettings):
     crawl_step_max_output_tokens: int = Field(2_048, ge=1)
     crawl_network_list_cap: int = Field(4_000, ge=1)
     crawl_network_inspect_cap: int = Field(3_000, ge=1)
+    # What a script's records must be like to be accepted; shares are of all of them.
+    scrape_title_min: int = Field(2, ge=1)
+    scrape_title_max: int = Field(400, ge=1)  # real titles run past 200 characters
+    scrape_max_dup_ratio: float = Field(0.1, ge=0, le=1)
+    scrape_detail_fill_ratio: float = Field(0.8, ge=0, le=1)
