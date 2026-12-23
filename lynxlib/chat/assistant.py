@@ -12,7 +12,6 @@ from weakref import WeakValueDictionary
 
 from lynxlib.chat import store
 from lynxlib.chat.settings import ChatSettings
-from lynxlib.chat.tools import run_tools
 from lynxlib.core.clock import Clock
 from lynxlib.core.errors import (
     LLM_UNAVAILABLE,
@@ -27,7 +26,7 @@ from lynxlib.db import Database
 from lynxlib.documents.text import storable
 from lynxlib.llm import LLMClient, LLMResponse, Message, Purpose, ToolSpec
 from lynxlib.llm.budget import MESSAGE_OVERHEAD_TOKENS, estimate_messages
-from lynxlib.llm.tools import Tool
+from lynxlib.llm.tools import Tool, run_tools
 
 log = get_logger("chat")
 

@@ -1,9 +1,8 @@
-"""Running a model's tool calls, and searching and picking: one call to a model writes the
-searches, a second picks which of the records they return to show, and says why."""
+"""Searching and picking: one call to a model writes the searches, a second picks which of the
+records they return to show, and says why."""
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
@@ -18,13 +17,12 @@ from lynxlib.cache import Cache
 from lynxlib.core.errors import LynxError
 from lynxlib.core.log import get_logger
 from lynxlib.documents.text import storable
-from lynxlib.llm import LLMClient, Message, Purpose, ToolCall, ToolSpec
-from lynxlib.llm.tools import Tool, ToolResult
+from lynxlib.llm import LLMClient, Message, Purpose, ToolSpec
+from lynxlib.llm.tools import MAX_PARALLEL_CALLS, Tool, run_tools
 from lynxlib.search.queries import SearchType
 
 log = get_logger("chat")
 
-MAX_PARALLEL_CALLS = 3
 _SHOW = ToolSpec(
     "show",
     "Show the best matching candidates to the user, most relevant first.",
@@ -40,42 +38,6 @@ _SHOW = ToolSpec(
         "required": ["refs", "explanation"],
     },
 )
-
-
-def _error(message: str) -> ToolResult:
-    content = json.dumps({"error": message}, separators=(",", ":"), ensure_ascii=False)
-    return ToolResult(content, error=message)
-
-
-async def run_tools(
-    calls: Sequence[ToolCall], tools: Sequence[Tool], *, together: bool = True
-) -> list[ToolResult]:
-    """Run one response's tool calls; every call gets a result, in call order. Never raises.
-
-    `together=False` runs them one after another, for tools that share one database connection.
-    """
-    by_name = {t.spec.name: t for t in tools}
-
-    async def run(call: ToolCall) -> ToolResult:
-        tool = by_name.get(call.name)
-        if tool is None:
-            return _error(f"unknown tool '{call.name}'")
-        arguments: object = call.arguments  # a model can send anything
-        if not isinstance(arguments, Mapping):
-            return _error("arguments must be an object")
-        try:
-            return await tool.run(call.arguments)
-        except Exception as exc:
-            log.error("tool.failed", "Tool crashed", tool=call.name, error=repr(exc))
-            return _error("the tool failed; try a different query")
-
-    todo = calls[:MAX_PARALLEL_CALLS]
-    if together:
-        results = list(await asyncio.gather(*(run(c) for c in todo)))
-    else:
-        results = [await run(c) for c in todo]
-    extra = _error(f"at most {MAX_PARALLEL_CALLS} tool calls run per response")
-    return results + [extra] * (len(calls) - len(todo))
 
 
 # --- search and pick ------------------------------------------------------------------------------
