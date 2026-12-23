@@ -9,6 +9,7 @@ from typing import Self
 from pydantic import field_validator
 
 from lynxlib.accounts.settings import AccountSettings
+from lynxlib.agent.settings import AgentSettings
 from lynxlib.alerts.settings import AlertSettings
 from lynxlib.cache import Cache, CacheSettings
 from lynxlib.chat.settings import ChatSettings
@@ -48,6 +49,7 @@ class Settings(
     SearchSettings,
     RecordSettings,
     AlertSettings,
+    AgentSettings,  # before ScriptSettings, which it extends
     ScriptSettings,
 ):
     """Every block's settings; an app adds its own by subclassing."""
