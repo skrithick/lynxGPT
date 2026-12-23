@@ -29,6 +29,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, TSQUERY, TSVECTOR
 
 from lynxlib.core.errors import (
+    LLM_UNAVAILABLE,
     ConfigError,
     LLMBudgetError,
     LLMCallError,
@@ -336,7 +337,8 @@ async def semantic_search(
     try:
         [vector] = await llm.embed([q or table.name], task="query")
     except (LLMDisabledError, LLMBudgetError, LLMCallError) as exc:
-        raise SemanticUnavailable(f"semantic search is unavailable: {exc.message}") from exc
+        why = LLM_UNAVAILABLE if isinstance(exc, LLMCallError) else exc.message
+        raise SemanticUnavailable(f"semantic search is unavailable: {why}") from exc
     if len(vector) != EMBED_DIM:
         raise ConfigError(
             f"the embedding model returned {len(vector)} numbers but the table holds "

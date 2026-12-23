@@ -514,8 +514,10 @@ async def test_only_the_models_failures_mean_unavailable(
         raise error
 
     monkeypatch.setattr(llm, "embed", fail)
-    with pytest.raises(raised):
+    with pytest.raises(raised) as caught:
         await semantic_search(db, llm, SEARCH, "x", {}, limit=3)
+    if isinstance(error, LLMCallError):  # the provider's words are not for users
+        assert "down" not in str(caught.value)
 
 
 async def test_semantic_unavailable_without_vectors(

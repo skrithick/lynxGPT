@@ -63,6 +63,7 @@ class Database:
             max_overflow=s.db_max_overflow,
             pool_recycle=1800,
             pool_use_lifo=True,  # reuse the freshest connection, so fewer of them need a ping
+            hide_parameters=True,  # a failed statement's error must not log what it held
         )
         _ping_when_idle(engine)
         ro = engine.execution_options(isolation_level="AUTOCOMMIT")

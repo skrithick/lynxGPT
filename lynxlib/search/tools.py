@@ -161,7 +161,8 @@ def search_tools(
                 snippet_chars=snippet,
             )
         except queries.SemanticUnavailable as exc:
-            log.warning("tool.semantic_unavailable", "Semantic search failed", error=exc.message)
+            why = getattr(exc.__cause__, "message", exc.message)  # the log may say more
+            log.warning("tool.semantic_unavailable", "Semantic search failed", error=why)
             return _error(f"Semantic search is unavailable right now; use search_{plural} instead.")
         return found(page)
 

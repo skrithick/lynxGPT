@@ -228,3 +228,9 @@ async def test_warm_touches_separate_connections(pooled_five: Database) -> None:
     await pooled_five.warm(4)
     assert pooled_five.engine is not None
     assert pooled_five.engine.pool.checkedin() == 4  # type: ignore[attr-defined]
+
+
+def test_a_failed_statement_does_not_show_its_values() -> None:
+    url = "postgresql://u:p@localhost/x"
+    db = Database.from_settings(DbSettings(_env_file=None, database_url=url))
+    assert db.engine is not None and db.engine.sync_engine.hide_parameters
