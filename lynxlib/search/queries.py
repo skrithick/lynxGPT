@@ -48,6 +48,19 @@ Sort = Literal["relevance", "newest"]
 
 MAX_QUERY_CHARS = 1000
 _PLAIN_WORD = re.compile(r"[^\W_]+")
+# Each "-" excludes what follows, and `websearch_to_tsquery` gives up on some thirty in a row. It
+# skips these characters between them: white space, U+180E and the marks ! & ( ) < |.
+_DASHES = re.compile(r"-(?:[\s\u180e!&()<|]*-)+")
+# PostgreSQL's english.stop: words that text search drops, so no synonym group may hold one.
+STOP_WORDS = frozenset(
+    """i me my myself we our ours ourselves you your yours yourself yourselves he him his himself
+    she her hers herself it its itself they them their theirs themselves what which who whom this
+    that these those am is are was were be been being have has had having do does did doing a an
+    the and but if or because as until while of at by for with about against between into through
+    during before after above below to from up down in out on off over under again further then
+    once here there when where why how all any both each few more most other some such no nor not
+    only own same so than too very s t can will just don should now""".split()  # noqa: SIM905
+)
 # Columns that are only for searching, never returned.
 _VECTOR = "embedding"
 # Names that results give their own meaning.
@@ -74,8 +87,10 @@ class SearchType:
     loosely as a whole. `vector` is the `tsvector` column that keyword search reads. `body` is the
     column that snippets are cut from.
 
-    `synonyms` are groups of plain words that a search treats as one. The first word of a group
-    stands for the others, so it should not be a word that text search drops, such as "the".
+    `detail` are further columns shown to a model that asks for one record.
+
+    `synonyms` are groups of plain words that a search treats as one. None may be a word that
+    English text search drops, such as "the" (see `STOP_WORDS`).
     """
 
     kind: RecordType
@@ -87,6 +102,7 @@ class SearchType:
     fuzzy: tuple[str, ...]
     synonyms: tuple[tuple[str, ...], ...] = ()
     body: str | None = None
+    detail: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         table = self.table
@@ -98,6 +114,7 @@ class SearchType:
             ("vector", (self.vector,)),
             ("fuzzy", self.fuzzy),
             ("body", body),
+            ("detail", self.detail),
         ):
             if unknown := [c for c in columns if c not in table.c]:
                 raise ValueError(f"{name}: {table.name} has no column {', '.join(unknown)}")
@@ -105,9 +122,9 @@ class SearchType:
             raise ValueError("newest: name a column to sort by")
         if not isinstance(table.c[self.vector].type, TSVECTOR):
             raise ValueError(f"vector: {self.vector} is not a tsvector column")
-        returned = {self.title, *self.summary}
-        if bad := sorted(returned & {_VECTOR, self.vector, *_RESERVED}):
-            raise ValueError(f"summary: cannot return {', '.join(bad)}")
+        for name, columns in (("summary", (self.title, *self.summary)), ("detail", self.detail)):
+            if bad := sorted(set(columns) & {_VECTOR, self.vector, *_RESERVED}):
+                raise ValueError(f"{name}: cannot return {', '.join(bad)}")
         if taken := [c for c in ("site", "changes") if c in table.c]:
             raise ValueError(f"{table.name} has a column named {', '.join(taken)}")
         words = [w.casefold() for group in self.synonyms for w in group]
@@ -115,6 +132,8 @@ class SearchType:
             raise ValueError("synonyms: a group has two words or more")
         if bad := [w for w in words if not _PLAIN_WORD.fullmatch(w)]:
             raise ValueError(f"synonyms: not plain words: {bad}")
+        if dropped := [w for w in words if w in STOP_WORDS]:
+            raise ValueError(f"synonyms: words that text search drops: {', '.join(dropped)}")
         if len(words) != len(set(words)):
             raise ValueError("synonyms: a word is in two groups, or twice in one")
 
@@ -241,7 +260,8 @@ async def keyword_search(
     Needs the `pg_trgm` extension. When no record has all the words of a phrase, those with any
     of them are found instead. `total` counts every match, but is 0 on a page past the last.
     """
-    q = _one_word_each(st, _check_query(query))
+    q = _DASHES.sub(lambda run: "-" + run[0].replace("-", ""), _check_query(query))
+    q = _one_word_each(st, q)
     for name, value in (("limit", limit), ("offset", offset), ("snippet_chars", snippet_chars)):
         _check_count(name, value)
     table = st.table

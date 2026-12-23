@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from lynxlib.core.clock import Clock
-from lynxlib.core.errors import LynxError, ValidationFailed
+from lynxlib.core.errors import ValidationFailed
 from lynxlib.core.log import get_logger
 from lynxlib.db import Database
 from lynxlib.llm import LLMClient, ToolSpec
@@ -71,9 +71,9 @@ def _tool(
             return _error("arguments must be an object")
         try:
             return await answer(args)
-        except LynxError as exc:
+        except ValidationFailed as exc:  # the caller's mistake, which it can put right
             return _error(exc.message)
-        except Exception as exc:
+        except Exception as exc:  # anything else may say what the model should not read
             log.error("tool.failed", "Tool crashed", tool=name, error=repr(exc))
             return _error("the tool failed; try a different query")
 
@@ -97,7 +97,8 @@ def search_tools(
 
     `noun` names one record, such as "listing", and takes an "s" for more. `forced_filters`
     override the model's in both searches, and `exclude_ids` are left out of them. `omit` names
-    the filters the model may not set; `forced_filters` still may.
+    the filters the model may not set; `forced_filters` still may. A forced filter that is
+    unknown or holds no value is a `ValueError`: the search would otherwise go unrestricted.
     """
     if not _NOUN.fullmatch(noun):
         raise ValueError(f"noun must be a lowercase word, not {noun!r}")
@@ -105,7 +106,12 @@ def search_tools(
     known = st.filters.json_schema()["properties"]
     if unknown := sorted(set(omit) - set(known)):
         raise ValueError(f"omit: no filter named {', '.join(unknown)}")
-    forced = st.filters.parse(forced_filters or {})
+    forced: dict[str, Any] = {}
+    for name, value in (forced_filters or {}).items():
+        parsed = st.filters.parse({name: value})
+        if name not in parsed:
+            raise ValueError(f"forced_filters: '{name}' is no filter, or holds no value")
+        forced.update(parsed)
     excluded = tuple(exclude_ids)
     offered = st.filters.json_schema(omit)["properties"]
     limit, snippet = settings.chat_result_limit, settings.chat_snippet_chars
@@ -154,7 +160,8 @@ def search_tools(
                 exclude_ids=excluded,
                 snippet_chars=snippet,
             )
-        except queries.SemanticUnavailable:
+        except queries.SemanticUnavailable as exc:
+            log.warning("tool.semantic_unavailable", "Semantic search failed", error=exc.message)
             return _error(f"Semantic search is unavailable right now; use search_{plural} instead.")
         return found(page)
 
@@ -171,6 +178,7 @@ def search_tools(
         if st.body is not None:  # more of the text than a search shows
             record["snippet"] = (record[st.body] or "")[: snippet * 4]
         out = _compact(st, record)
+        out.update({name: _shown(record[name]) for name in st.detail})
         out["changes"] = [
             {"kind": c["kind"], "at": _shown(c["created_at"])} for c in record["changes"]
         ]

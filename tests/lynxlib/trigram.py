@@ -4,9 +4,12 @@ Keyword search uses `similarity`, `word_similarity`, `%` and `%>`. The stand-in 
 documented rules of pg_trgm: words of letters and digits, lowercased, padded with two spaces before
 and one after; the set of their trigrams; shared over all; thresholds 0.3 and 0.6. It is made inside
 the test's transaction, so it goes with it. It has no indexes and nothing of pg_trgm's speed.
+A server named by TEST_DATABASE_URL gets no stand-in: there the tests are to run on pg_trgm.
 """
 
 from __future__ import annotations
+
+import os
 
 import pytest
 from sqlalchemy.exc import DBAPIError
@@ -63,16 +66,22 @@ _STAND_IN = (
 )
 
 
-@pytest.fixture
-async def trigram(db: Database) -> str:
+async def ensure_trigram(db: Database) -> str:
     """Which one the test runs on: "pg_trgm" or "stand-in"."""
     try:
         async with db.session() as s, s.begin():
             await (await s.connection()).exec_driver_sql("CREATE EXTENSION IF NOT EXISTS pg_trgm")
         return "pg_trgm"
-    except DBAPIError:
+    except DBAPIError as exc:
+        if os.environ.get("TEST_DATABASE_URL"):
+            pytest.fail(f"pg_trgm cannot be created on the TEST_DATABASE_URL server: {exc.orig}")
         async with db.session() as s, s.begin():
             conn = await s.connection()
             for statement in _STAND_IN:
                 await conn.exec_driver_sql(statement)
         return "stand-in"
+
+
+@pytest.fixture
+async def trigram(db: Database) -> str:
+    return await ensure_trigram(db)

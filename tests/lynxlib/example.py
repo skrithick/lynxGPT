@@ -180,4 +180,5 @@ SEARCH = SearchType(
     fuzzy=("company",),
     synonyms=(("intern", "interns", "internship", "internships"),),
     body="description",
+    detail=("skills",),
 )

@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 from example import FILTERS, SEARCH, Listing, ListingChange
-from sqlalchemy import func, insert, select
-from trigram import trigram  # noqa: F401  (a fixture)
+from sqlalchemy import func, insert, select, text
+from trigram import ensure_trigram, trigram  # noqa: F401  (`trigram` is a fixture)
 
 from lynxlib.core.clock import FixedClock
 from lynxlib.core.errors import LLMCallError, ValidationFailed
@@ -22,6 +22,7 @@ from lynxlib.llm.fake import FakeLLM
 from lynxlib.llm.tools import Tool, ToolResult
 from lynxlib.registry.models import Site
 from lynxlib.search.queries import (
+    STOP_WORDS,
     SemanticUnavailable,
     get_record,
     keyword_search,
@@ -165,6 +166,20 @@ async def test_trigrams_score_as_documented(db: Database) -> None:
     assert (round(whole, 4), round(within, 4)) == (0.3636, 0.8)
 
 
+async def test_no_stand_in_on_a_configured_server(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    available = text("SELECT 1 FROM pg_available_extensions WHERE name = 'pg_trgm'")
+    async with db.read() as s:
+        real = await s.scalar(available)
+    monkeypatch.setenv("TEST_DATABASE_URL", "postgresql://elsewhere/test")
+    if real:
+        assert await ensure_trigram(db) == "pg_trgm"
+    else:
+        with pytest.raises(pytest.fail.Exception, match="TEST_DATABASE_URL"):
+            await ensure_trigram(db)
+
+
 # --- filters on the database ----------------------------------------------------------------------
 
 CASES: list[tuple[dict[str, Any], set[str]]] = [
@@ -270,6 +285,17 @@ async def test_any_word_is_accepted_when_no_record_has_all(
     assert forced.items == []
 
 
+async def test_the_any_word_fallback_ranks_by_title(db: Database, clock: FixedClock) -> None:
+    sid = await add_site(db, "solo")
+    now = clock.now()
+    await add_listing(db, sid, "title", "Welder", now - timedelta(days=9))
+    await add_listing(
+        db, sid, "text", "Office Manager", now, description="Hires a welder. " + "Welder. " * 30
+    )
+    page = await keyword_search(db, SEARCH, "welder zzzqqq", {}, limit=5)
+    assert [i["id"] for i in page.items] == ["title", "text"]
+
+
 async def test_past_the_last_page_stays_empty(db: Database, world: dict[str, int]) -> None:
     both = await keyword_search(db, SEARCH, "data analyst", {}, limit=5)
     assert [i["id"] for i in both.items] == ["j3"]
@@ -304,13 +330,25 @@ async def test_a_group_of_words_that_stem(db: Database, clock: FixedClock) -> No
     sid = await add_site(db, "solo")
     await add_listing(db, sid, "a", "Nursing", clock.now())
     await add_listing(db, sid, "b", "Carers wanted", clock.now())
-    st = replace(SEARCH, synonyms=(("nursing", "carers"), ("the", "welder")))
+    await add_listing(db, sid, "c", "Fitter", clock.now())
+    st = replace(SEARCH, synonyms=(("nursing", "carers"), ("welder", "fitter")))
     # "nurse" has the stem of "nursing", so it is a word of the group too.
     for word in ("nursing", "carers", "nurse"):
         page = await keyword_search(db, st, word, {}, limit=10)
         assert {i["id"] for i in page.items} == {"a", "b"}, word
-    # A group led by a word the text search drops has nothing to widen, and breaks nothing.
-    assert (await keyword_search(db, st, "welder", {}, limit=10)).items == []
+    page = await keyword_search(db, st, "welder", {}, limit=10)
+    assert [i["id"] for i in page.items] == ["c"]
+
+
+async def test_the_stop_words_are_those_of_the_text_search(db: Database) -> None:
+    words = sorted(STOP_WORDS)
+    query = text(
+        "SELECT w FROM unnest(cast(:words AS text[])) AS w "
+        "WHERE numnode(plainto_tsquery('english', w)) > 0"
+    )
+    async with db.read() as s:
+        kept = (await s.execute(query, {"words": words})).scalars().all()
+    assert (len(words), kept) == (127, [])
 
 
 @pytest.mark.parametrize(
@@ -327,6 +365,48 @@ async def test_a_group_of_words_that_stem(db: Database, clock: FixedClock) -> No
 )
 async def test_no_word_can_break_the_query(db: Database, world: dict[str, int], query: str) -> None:
     await keyword_search(db, SEARCH, query, {}, limit=5)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "-" * 40 + "a",
+        "- " * 499 + "a",
+        *(
+            (unit * 500)[:990] + " a"
+            for unit in ("-!", "-(", "-)", "-&", "-|", "-<", "-\t", "-\u00a0", "-\u3000", "-\u180e")
+        ),
+        "a " + "- ( ! -" * 90 + " b",
+        '-"' * 400 + "a",
+        '- "a b" ' * 100,
+        "- or -" * 100 + "a",
+        "-a " * 333,
+        "a-b-" * 249,
+        "-intern " * 120,
+    ],
+)
+async def test_no_run_of_dashes_is_too_deep(
+    db: Database, world: dict[str, int], query: str
+) -> None:
+    await keyword_search(db, SEARCH, query, {}, limit=5)
+
+
+async def test_exclusions_and_hyphenated_words(db: Database, clock: FixedClock) -> None:
+    sid = await add_site(db, "solo")
+    # Titles that nothing below is loosely like, so only the text search matches.
+    for record_id, title, description in (
+        ("py", "Backend Engineer", "A full-stack developer writing python"),
+        ("java", "Platform Engineer", "A developer writing java"),
+    ):
+        await add_listing(db, sid, record_id, title, clock.now(), description=description)
+    for query in (
+        "developer -java",
+        "developer - - java",
+        "developer -- java",
+        "developer -!-java",
+    ):
+        assert await ids(db, query) == ["py"], query
+    assert await ids(db, "full-stack") == ["py"]
 
 
 async def test_a_search_of_only_stop_words_still_runs(db: Database, world: dict[str, int]) -> None:
@@ -364,11 +444,16 @@ async def test_unusable_arguments_are_refused(db: Database, bad: dict[str, Any])
         {"newest": ()},
         {"fuzzy": ("nope",)},
         {"body": "nope"},
+        {"detail": ("nope",)},
+        {"detail": ("embedding",)},
+        {"detail": ("search_vector",)},
         {"synonyms": (("intern",),)},
         {"synonyms": (("intern", "two words"),)},
         {"synonyms": (("intern", "it's"),)},
         {"synonyms": (("intern", ""),)},
         {"synonyms": (("intern", "trainee"), ("Trainee", "junior"))},
+        {"synonyms": (("the", "welder"),)},
+        {"synonyms": (("welder", "Will"),)},
     ],
 )
 def test_a_search_type_is_checked(bad: dict[str, Any]) -> None:
@@ -579,6 +664,8 @@ async def test_get_and_changes_tools(
     got = await tools["get_listing"].run({"id": " j1 "})
     assert (got.ids, got.count, got.error) == (["j1"], 1, None)
     assert said(got)["title"] == "Senior Python Developer"
+    assert said(got)["skills"] == ["Python", "SQL"]
+    assert "skills" not in (await tools["search_listings"].run({"query": "python"})).items[0]
     assert said(got)["changes"] == [
         {"kind": "updated", "at": at} for at in ("2026-01-04", "2026-01-03", "2026-01-02")
     ]
@@ -630,6 +717,69 @@ async def test_tools_that_cannot_search_say_so(
     monkeypatch.setattr(db, "read", crash)
     result = await tools["get_listing"].run({"id": "j1"})
     assert result.error == "the tool failed; try a different query"
+
+
+async def test_only_the_callers_mistakes_reach_the_model(
+    db: Database,
+    llm: FakeLLM,
+    clock: FixedClock,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def wrong_size(*_args: object, **_kw: object) -> list[list[float]]:
+        return [[1.0]]
+
+    monkeypatch.setattr(llm, "embed", wrong_size)
+    tools = make_tools(db, llm, clock)
+    result = await tools["semantic_search"].run({"query": "x"})
+    assert result.error == "the tool failed; try a different query"
+    assert "LLM_EMBED_DIM" not in result.content
+    assert "LLM_EMBED_DIM" in str([r.__dict__ for r in caplog.records])
+
+    async def down(*_args: object, **_kw: object) -> list[list[float]]:
+        raise LLMCallError("provider down")
+
+    caplog.clear()
+    monkeypatch.setattr(llm, "embed", down)
+    result = await tools["semantic_search"].run({"query": "x"})
+    assert result.error == "Semantic search is unavailable right now; use search_listings instead."
+    [logged] = [r for r in caplog.records if r.name.endswith("search")]
+    assert logged.levelname == "WARNING" and "provider down" in str(logged.__dict__)
+
+
+# 4 and 6: what a forced filter may be, and what a model cannot undo
+
+
+@pytest.mark.parametrize(
+    "forced",
+    [
+        {"sitee": "acme"},
+        {"site": ""},
+        {"site": "  "},
+        {"site": None},
+        {"skills_all": []},
+        {"skills_all": " , "},
+    ],
+)
+def test_a_forced_filter_that_would_not_restrict_is_refused(
+    db: Database, llm: FakeLLM, clock: FixedClock, forced: dict[str, Any]
+) -> None:
+    with pytest.raises(ValueError, match=next(iter(forced))):
+        make_tools(db, llm, clock, forced_filters=forced)
+
+
+async def test_the_model_cannot_bring_back_inactive_records(
+    db: Database, world: dict[str, int], llm: FakeLLM, clock: FixedClock
+) -> None:
+    asked = {"query": "tester", "include_inactive": True}
+    for kw in ({"forced_filters": {"include_inactive": False}}, {"omit": ("include_inactive",)}):
+        tools = make_tools(db, llm, clock, **kw)
+        for name in ("search_listings", "semantic_search"):
+            result = await tools[name].run(asked)
+            assert not result.error and "j4" not in result.ids, (kw, name)
+    offered = tools["search_listings"].spec.parameters["properties"]
+    assert "include_inactive" not in offered
+    assert "j4" in (await make_tools(db, llm, clock)["search_listings"].run(asked)).ids
 
 
 # --- imports --------------------------------------------------------------------------------------
