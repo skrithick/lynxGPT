@@ -453,6 +453,20 @@ async def pooled(engine: object, db_url: str) -> AsyncIterator[Database]:
     await database.dispose()
 
 
+async def test_search_on_a_pool_leaves_no_setting_behind(pooled: Database) -> None:
+    assert pooled.engine is not None
+    async with pooled.engine.begin() as conn:
+        await conn.run_sync(AppBase.metadata.create_all)
+    try:
+        assert await _iterative_scan(pooled) == "off"
+        await make(pooled).search("alpha")
+        # The pool hands out the connection returned last: the one the search used.
+        assert await _iterative_scan(pooled) == "off"
+    finally:
+        async with pooled.engine.begin() as conn:
+            await conn.run_sync(AppBase.metadata.drop_all)
+
+
 async def test_version_counts_two_writers(pooled: Database) -> None:
     name = f"test_{uuid.uuid4().hex}"
     corpus = Corpus(
@@ -529,3 +543,10 @@ async def test_migration_builds_the_vector_index(fresh_url: str, fresh: AsyncCon
     await asyncio.to_thread(migrate.upgrade, fresh_url)
     assert "USING hnsw (embedding vector_cosine_ops)" in await _index(fresh)
     assert await has_row_level_security(fresh, "chunk")
+    inserted = await fresh.scalar(
+        text(
+            "INSERT INTO chunk (source, item_id, chunk_index, content, headings, embedding)"
+            " VALUES ('pages', 1, 0, 'new', '', array_fill(1, ARRAY[768])::vector) RETURNING id"
+        )
+    )
+    assert inserted == 1
