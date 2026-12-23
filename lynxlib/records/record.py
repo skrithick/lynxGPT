@@ -37,6 +37,10 @@ class InvalidRecord(ValueError):
         self.reason = reason
 
 
+class RecordTypeError(Exception):
+    """`normalize` returned the wrong columns: a fault in the record type, not in a record."""
+
+
 @dataclass(frozen=True)
 class RecordType:
     """Everything that is particular to one kind of record.
@@ -59,21 +63,32 @@ class RecordType:
     embed_text: Callable[[Mapping[str, Any]], str]
     in_scope: Callable[[Mapping[str, Any]], str | None] | None = None
 
+    def __post_init__(self) -> None:
+        for name, fields in (
+            ("content_fields", self.content_fields),
+            ("fill_once", self.fill_once),
+        ):
+            if unknown := [f for f in fields if f not in self.table.c]:
+                raise ValueError(f"{name}: {self.table.name} has no column {', '.join(unknown)}")
+        if both := sorted(set(self.content_fields) & set(self.fill_once)):
+            raise ValueError(f"in both content_fields and fill_once: {', '.join(both)}")
+
     @property
     def table(self) -> Table:
         return cast("Table", cast("Any", self.model).__table__)
 
 
-def _storable(value: Any) -> Any:
-    """Without what the database refuses: NULs, lone surrogates and numbers that are not finite."""
+def _storable(value: Any, *, finite: bool = False) -> Any:
+    """Without what the database refuses: NULs, lone surrogates and, with `finite`, numbers that
+    are not finite."""
     if isinstance(value, str):
         return storable(value)
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
+    if finite and isinstance(value, float) and not math.isfinite(value):
+        return None
     if isinstance(value, Mapping):
-        return {_storable(k): _storable(v) for k, v in value.items()}
+        return {_storable(k): _storable(v, finite=finite) for k, v in value.items()}
     if isinstance(value, list | tuple):
-        return [_storable(v) for v in value]
+        return [_storable(v, finite=finite) for v in value]
     return value
 
 
@@ -83,8 +98,20 @@ def normalized(
     """A scraped record's column values, fit to be stored."""
     if not isinstance(raw, Mapping):
         raise InvalidRecord("not_a_dict")
+    # Numbers that are not finite reach `normalize`, which may read them as text.
     values = kind.normalize(_storable(raw), defaults, now)
-    return {column: _storable(value) for column, value in values.items()}
+    _check_columns(kind, values)
+    return {column: _storable(value, finite=True) for column, value in values.items()}
+
+
+def _check_columns(kind: RecordType, values: object) -> None:
+    if not isinstance(values, Mapping):
+        raise RecordTypeError(f"normalize must return a mapping, not {type(values).__name__}")
+    needed = ("id", "content_hash", "extra", *kind.content_fields, *kind.fill_once)
+    if missing := [c for c in needed if c not in values]:
+        raise RecordTypeError(f"normalize left out: {', '.join(missing)}")
+    if unknown := [str(c) for c in values if c not in kind.table.c]:
+        raise RecordTypeError(f"{kind.table.name} has no column {', '.join(unknown)}")
 
 
 # --- ids and hashes -------------------------------------------------------------------------------

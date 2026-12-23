@@ -31,6 +31,7 @@ from lynxlib.records import embed as embed_module
 from lynxlib.records.embed import backfill_embeddings, embed_records
 from lynxlib.records.record import (
     InvalidRecord,
+    RecordTypeError,
     content_hash,
     diff_values,
     embed_hash_of,
@@ -371,6 +372,100 @@ async def test_a_normalize_that_breaks_on_everything_changes_nothing(
     assert (row.miss_count, row.is_active) == (0, True)
 
 
+async def test_a_record_that_cannot_be_read_is_never_counted_as_missing(
+    db: Database, clock: FixedClock, caplog: pytest.LogCaptureFixture
+) -> None:
+    sid = await make_site(db)
+    await run(db, sid, [rec(1), rec(2), rec(3)], clock)
+    await run(db, sid, [rec(1), rec(2)], clock)  # item 3 has one miss before the errors start
+    kind = replace(LISTINGS, normalize=_fails_on_item_1)
+    for _ in range(SETTINGS.scrape_misses_to_remove + 1):
+        result = await sync(
+            db, kind, sid, [rec(1), rec(2, description="new")], now=clock.now(), settings=SETTINGS
+        )
+        assert result.removed == 0
+    first, second, third = await listings(db)
+    assert (first.is_active, first.miss_count) == (True, 0)
+    assert second.description == "new"  # what could be read is still written
+    assert (third.is_active, third.miss_count) == (True, 1)
+    assert "nothing is counted as missing" in caplog.text
+    await run(db, sid, [rec(2)], clock)
+    assert [r.miss_count for r in await listings(db)] == [1, 0, 2]
+
+
+async def test_a_scope_rule_that_breaks_counts_no_misses(db: Database, clock: FixedClock) -> None:
+    sid = await make_site(db)
+    await run(db, sid, [rec(1), rec(2)], clock)
+
+    def breaks_on_item_1(values: Any) -> str | None:
+        if values["title"] == "Item 1":
+            raise KeyError("oops")
+        return None
+
+    kind = replace(LISTINGS, in_scope=breaks_on_item_1)
+    result = await sync(db, kind, sid, [rec(1), rec(2)], now=clock.now(), settings=SETTINGS)
+    assert (result.invalid_reasons, result.valid) == ({"normalize_error": 1}, 1)
+    assert (await listing(db, 1)).miss_count == 0
+
+
+async def test_an_empty_scrape_counts_misses_and_removes_at_the_limit(
+    db: Database, clock: FixedClock
+) -> None:
+    sid = await make_site(db)
+    await run(db, sid, [rec(1), rec(2)], clock)
+    for k in range(1, SETTINGS.scrape_misses_to_remove):
+        assert (await run(db, sid, [], clock)).removed == 0
+        assert [(r.is_active, r.miss_count) for r in await listings(db)] == [(True, k)] * 2
+    assert (await run(db, sid, [], clock)).removed == 2
+    assert [r.is_active for r in await listings(db)] == [False, False]
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"content_fields": ("title", "nope")}, "content_fields.*nope"),
+        ({"fill_once": ("posted",)}, "fill_once.*posted"),
+        ({"fill_once": ("title",)}, "both.*title"),
+    ],
+)
+def test_a_record_type_names_real_columns_once(fields: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        replace(LISTINGS, **fields)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda v: {k: x for k, x in v.items() if k != "posted_at"}, "posted_at"),
+        (lambda v: {k: x for k, x in v.items() if k != "content_hash"}, "content_hash"),
+        (lambda v: {**v, "salry": 1}, "salry"),
+        (lambda v: None, "mapping"),
+    ],
+)
+async def test_a_normalize_with_the_wrong_columns_fails_the_sync(
+    db: Database, clock: FixedClock, change: Any, message: str
+) -> None:
+    sid = await make_site(db)
+
+    def wrong_for_item_2(raw: Any, defaults: Any, now: datetime) -> Any:
+        values = normalize(raw, defaults, now)
+        return change(values) if raw["title"] == "Item 2" else values
+
+    kind = replace(LISTINGS, normalize=wrong_for_item_2)
+    with pytest.raises(RecordTypeError, match=message):
+        await sync(db, kind, sid, [rec(1), rec(2)], now=clock.now(), settings=SETTINGS)
+    assert await listings(db) == []
+
+
+async def test_a_number_that_is_not_finite_stays_text_where_it_is_read_as_text(
+    db: Database, clock: FixedClock
+) -> None:
+    sid = await make_site(db)
+    await run(db, sid, [rec(1, location=float("nan"), score=float("inf"))], clock)
+    row = await listing(db, 1)
+    assert (row.location, row.extra) == ("nan", {"score": None})
+
+
 def _no_senior(values: Any) -> str | None:
     return "senior" if "Senior" in values["title"] else None
 
@@ -561,6 +656,25 @@ async def test_text_over_the_budget_is_left_out_not_fatal(
     assert (out.embedded, out.skipped) == (2, None)
     assert (await listing(db, 2)).embedding is None
     assert (await listing(db, 2)).id in str([r.__dict__ for r in caplog.records])
+
+
+async def test_a_batch_over_the_budget_is_split_in_halves(db: Database, clock: FixedClock) -> None:
+    sid = await make_site(db)
+    records = [rec(i, description="long " * 400 if i == 1 else "d") for i in range(4)]
+    await run(db, sid, records, clock)
+    llm = llm_with(llm_budget_embedding=100)
+    assert (await backfill_embeddings(db, llm, LISTINGS)).embedded == 3
+    # The half without the large text goes in one call, so three rows take two.
+    assert sorted(len(c.messages) for c in llm.calls) == [1, 2]
+
+
+async def test_a_batch_is_stored_with_one_statement(
+    db: Database, engine: AsyncEngine, clock: FixedClock, llm: FakeLLM
+) -> None:
+    ids = await seed(db, clock)
+    with count_statements(engine) as seen:
+        assert (await embed_records(db, llm, LISTINGS, ids)).embedded == 3
+    assert len([q for q in seen if q.startswith("UPDATE listings")]) == 1
 
 
 async def test_a_row_that_changed_meanwhile_keeps_no_old_vector(

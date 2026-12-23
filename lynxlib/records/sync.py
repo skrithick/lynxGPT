@@ -17,6 +17,7 @@ from lynxlib.db import Database
 from lynxlib.records.record import (
     InvalidRecord,
     RecordType,
+    RecordTypeError,
     diff_values,
     embed_hash_of,
     embeddable,
@@ -56,14 +57,17 @@ def _read_records(
     defaults: Mapping[str, str],
     now: datetime,
     res: SyncResult,
-) -> dict[str, dict[str, Any]]:
-    """The values to store by id, counting in `res` what is left out."""
+) -> tuple[dict[str, dict[str, Any]], bool]:
+    """The values to store by id, counting in `res` what is left out; and whether every record
+    could be read, so that those not among them are known to be missing."""
     found: dict[str, dict[str, Any]] = {}
     errors: list[Exception] = []
     for raw in records:
         try:
             values = normalized(kind, raw, defaults, now)
             why = kind.in_scope(values) if kind.in_scope else None
+        except RecordTypeError:
+            raise
         except Exception as exc:  # one odd record must not fail the others
             if isinstance(exc, InvalidRecord):
                 reason = exc.reason
@@ -79,17 +83,35 @@ def _read_records(
         else:
             found.setdefault(values["id"], values)
     if errors:
-        # With nothing left this is a fault in the record type, and every stored row would be
-        # counted as missing.
+        # With nothing left this is a fault in the record type.
         if not res.valid:
             raise errors[0]
         log.warning(
             "records.normalize_failed",
-            "Records could not be read",
+            "Records could not be read, so nothing is counted as missing",
             count=len(errors),
             error=repr(errors[0]),
         )
-    return found
+    return found, not errors
+
+
+async def _count_misses(
+    s: AsyncSession, kind: RecordType, site_id: int, seen: list[str], now: datetime, limit: int
+) -> list[str]:
+    """Count a miss for the site's active rows not seen; return the ids now removed."""
+    table = kind.table
+    misses = table.c.miss_count + 1
+    gone = await s.execute(
+        update(table)
+        .where(table.c.site_id == site_id, table.c.is_active, ~(table.c.id == _any(seen)))
+        .values(
+            miss_count=misses,
+            is_active=misses < limit,
+            removed_at=case((misses >= limit, literal(now, table.c.removed_at.type))),
+        )
+        .returning(table.c.id, table.c.is_active)
+    )
+    return [rid for rid, active in gone.all() if not active]
 
 
 async def _upsert(
@@ -114,7 +136,11 @@ async def sync(
     settings: RecordSettings,
     run_id: int | None = None,
 ) -> SyncResult:
-    """Apply one scrape of a site to the database in a single transaction."""
+    """Apply one scrape of a site to the database in a single transaction.
+
+    A stored row that no record names is counted as missed, unless a record could not be read
+    (`normalize_error`): it may have been that row's.
+    """
     res = SyncResult()
     table = kind.table
     async with db.session() as s, s.begin():
@@ -125,7 +151,7 @@ async def sync(
         if site is None:
             raise NotFound(f"site {site_id} not found")
         defaults = {"name": site.name, "slug": site.slug, "url": site.url}
-        found = _read_records(kind, records, defaults, now, res)
+        found, all_read = _read_records(kind, records, defaults, now, res)
 
         seen = list(found)
         stored = select(table.c.id, table.c.is_active, table.c.content_hash)
@@ -196,20 +222,9 @@ async def sync(
                 update(table).where(table.c.id == _any(same)).values(last_seen_at=now, miss_count=0)
             )
 
-        limit = settings.scrape_misses_to_remove
-        misses = table.c.miss_count + 1
-        gone = await s.execute(
-            update(table)
-            .where(table.c.site_id == site_id, table.c.is_active, ~(table.c.id == _any(seen)))
-            .values(
-                miss_count=misses,
-                is_active=misses < limit,
-                removed_at=case((misses >= limit, literal(now, table.c.removed_at.type))),
-            )
-            .returning(table.c.id, table.c.is_active)
-        )
-        for rid, active in gone.all():
-            if not active:
+        if all_read:
+            limit = settings.scrape_misses_to_remove
+            for rid in await _count_misses(s, kind, site_id, seen, now, limit):
                 res.removed += 1
                 note("removed", rid)
 

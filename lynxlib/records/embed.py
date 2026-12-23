@@ -45,9 +45,10 @@ async def _store(
     try:
         vectors = await llm.embed(texts, task="document")
     except LLMBudgetError as exc:
-        if len(rows) > 1:  # find the ones too large, and embed the rest
-            for row in rows:
-                await _store(db, llm, kind, [row], out)
+        if len(rows) > 1:  # halve until the ones too large are alone, and embed the rest
+            half = len(rows) // 2
+            await _store(db, llm, kind, rows[:half], out)
+            await _store(db, llm, kind, rows[half:], out)
         else:
             log.warning(
                 "embed.too_large",
@@ -67,17 +68,24 @@ async def _store(
         await lock_table(s, table)  # no sync changes the rows between this read and the writes
         query = embeddable(table).where(table.c.id == any_(ids)).with_for_update()
         current = {r["id"]: kind.embed_text(r) for r in (await s.execute(query)).mappings()}
-        for row, text, vector in zip(rows, texts, vectors, strict=True):
-            if current.get(row["id"]) != text:
-                continue  # changed or removed while its old text was being embedded
-            await s.execute(
+        # Not the rows that changed or went while their old text was being embedded.
+        writes = [
+            {"b_id": row["id"], "b_vector": vector, "b_hash": embed_hash_of(text)}
+            for row, text, vector in zip(rows, texts, vectors, strict=True)
+            if current.get(row["id"]) == text
+        ]
+        if writes:
+            statement = (
                 update(table)
-                .where(table.c.id == row["id"])
+                .where(table.c.id == bindparam("b_id"))
                 .values(
-                    embedding=vector, embed_hash=embed_hash_of(text), embedded_with=llm.embed_id
+                    embedding=bindparam("b_vector"),
+                    embed_hash=bindparam("b_hash"),
+                    embedded_with=llm.embed_id,
                 )
             )
-            out.embedded += 1
+            await s.execute(statement, writes)
+    out.embedded += len(writes)
 
 
 async def _embed_batches(
