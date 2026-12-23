@@ -14,7 +14,7 @@ CFG = @@CFG@@
 def _text(ctx: Context, node: Any, field: str, selector: str) -> Any:
     if field in CFG["many"]:
         return [t for t in (ctx.clean(e.get_text()) for e in node.select(selector)) if t]
-    el = node.select_one(selector)
+    el = node if selector == "." else node.select_one(selector)  # "." is the card
     return ctx.clean(el.get_text()) if el else None
 
 
@@ -88,8 +88,8 @@ def scrape(ctx: Context) -> list[dict[str, Any]]:
         soup = ctx.soup(text)
         out = []
         for card in soup.select(CFG["card_selector"]):
-            title_el = card.select_one(CFG["title_selector"])
-            link_el = card.select_one(CFG["url_selector"])
+            title_el = card if CFG["title_selector"] == "." else card.select_one(CFG["title_selector"])
+            link_el = card if CFG["url_selector"] == "." else card.select_one(CFG["url_selector"])
             title = ctx.clean(title_el.get_text()) if title_el else None
             link = ctx.abs_url(link_el.get("href"), url, soup=soup) if link_el else None
             if not title or not link:

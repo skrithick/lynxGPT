@@ -255,6 +255,18 @@ async def test_the_html_template_runs(tmp_path: Path, loopback: ScriptSite) -> N
     assert len(records) == 25
     assert {r["company"] for r in records} == {"Static Co"}
 
+    # "." is the card itself, as `find_cards` says it when the card is the title and the link
+    source = rendered(
+        "html",
+        url,
+        html={"card_selector": "li.card a", "title_selector": ".", "url_selector": "."},
+        pagination={"kind": "page_param", "param": "page"},
+    )
+    assert [r["title"] for r in await records_of(source, url, tmp_path)][:2] == [
+        "Item 1",
+        "Item 2",
+    ]
+
 
 @pytest.mark.browser
 @pytest.mark.skipif(bool(missing_browser()), reason="no browser")
@@ -263,7 +275,8 @@ async def test_the_browser_template_runs(tmp_path: Path, loopback: ScriptSite) -
     source = rendered(
         "browser",
         url,
-        html=CARDS,
+        # the card is the link
+        html={"card_selector": "li.card a", "title_selector": ".", "url_selector": "."},
         pagination={"kind": "load_more", "load_more_selector": "#more"},
     )
     records = await records_of(source, url, tmp_path)
