@@ -22,10 +22,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 # The tables that the migrations create.
 import lynxlib.llm.models
 import lynxlib.retrieval.models  # noqa: F401
+import nitt.models  # noqa: F401
 from lynxlib.core.log import JsonFormatter
 from lynxlib.db import Base, Database, normalize_url
 from lynxlib.db.settings import SUPABASE_HOSTS
 from lynxlib.deps import Settings
+from nitt.settings import NittSettings
 
 # Taken before any test module is imported: the other blocks' tables get their migration with the
 # first app that uses them. `engine` creates those too, for the tests that import them.
@@ -48,7 +50,9 @@ _REAL_DATABASE_URLS = _real_database_urls()
 os.environ["LYNX_ENV_FILE"] = os.devnull
 # Every block's own settings go too: a developer's model, budget or bucket must not change a
 # result, nor their key reach a test.
-for _name in [n for n in os.environ if n.lower() in Settings.model_fields]:
+for _name in [
+    n for n in os.environ if n.lower() in {*Settings.model_fields, *NittSettings.model_fields}
+]:
     del os.environ[_name]
 
 

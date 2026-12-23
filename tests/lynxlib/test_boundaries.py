@@ -75,6 +75,7 @@ def _refused(source: str, app: str) -> list[str]:
 
 
 def test_apps_import_only_the_library() -> None:
+    assert list((ROOT / "nitt").rglob("*.py")), "the NITT app is not where it is looked for"
     for app in APPS:
         for path in (ROOT / app).rglob("*.py"):
             assert _refused(path.read_text(encoding="utf-8"), app) == [], path
