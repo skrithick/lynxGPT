@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 from lynxlib.core.log import get_logger
 from lynxlib.documents.parsers import clean_text
 from lynxlib.fetch import Fetcher, FetchSettings, absolute_url
+from lynxlib.scripts import barrier
 from lynxlib.scripts.browser import Browser
 from lynxlib.scripts.settings import ScriptSettings
 
@@ -62,10 +63,12 @@ class Context:
         mode: Literal["headless", "headed"],
         settings: ScriptSettings,
     ) -> None:
+        if barrier.armed():  # a script has been loaded: it gets one context, and makes none
+            raise TypeError("Context is only for type hints; use the one passed to scrape()")
         self.site_url = site_url
-        self.allowed_domains = allowed_domains
+        self.allowed_domains = tuple(allowed_domains)
         self.mode = mode
-        self.settings = settings
+        self._settings = settings
         self.http = Fetcher(
             FetchSettings(
                 fetch_delay_s=settings.sdk_request_delay_s,
@@ -77,7 +80,7 @@ class Context:
             ),
             allowed_domains=allowed_domains,
         )
-        self._browser = Browser(mode, allowed_domains, settings)
+        self._browser = Browser(mode, self.allowed_domains, settings)
 
     def __enter__(self) -> Context:
         return self
@@ -184,7 +187,7 @@ class Context:
         start: int = 1,
         max_pages: int | None = None,
     ) -> list[dict[str, Any]]:
-        limit = max_pages if max_pages is not None else self.settings.sdk_max_pages
+        limit = max_pages if max_pages is not None else self._settings.sdk_max_pages
         out: list[dict[str, Any]] = []
         seen: set[str] = set()
         repeats = 0
@@ -229,7 +232,7 @@ class Context:
                     merged[k] = v
             return merged
 
-        n = workers or self.settings.sdk_detail_workers
+        n = workers or self._settings.sdk_detail_workers
         if n == 1:  # a browser page can't move between threads
             return [one(item) for item in items]
         with ThreadPoolExecutor(max_workers=max(1, n)) as pool:

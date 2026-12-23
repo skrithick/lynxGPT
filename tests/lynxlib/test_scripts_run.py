@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -13,10 +14,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from script_site import ScriptSite, serve, wait_gone, write_script
+from script_site import ScriptSite, descendants, serve, start_parent, wait_gone, write_script
 
 from lynxlib.core.errors import ConfigError
-from lynxlib.scripts import executor
+from lynxlib.scripts import child, executor, tree
 from lynxlib.scripts.executor import ExecResult, run_script
 from lynxlib.scripts.settings import ScriptSettings
 
@@ -112,7 +113,7 @@ def scrape(ctx):
 
 def test_many_stray_links_are_kept_for_validation_to_reject() -> None:
     records = [{"url": "http://elsewhere.invalid/"}, {"url": "http://127.0.0.1/a"}, {"url": "x"}]
-    assert executor.drop_stray_links(records, ["127.0.0.1"]) == records
+    assert child.drop_stray_links(records, ["127.0.0.1"]) == records
 
 
 @pytest.mark.parametrize(
@@ -310,3 +311,144 @@ async def test_a_missing_virtual_screen_is_a_config_error(
     monkeypatch.setattr(executor, "_screen", lambda *a: ["no-such-xvfb-run"])
     with pytest.raises(ConfigError, match="no-such-xvfb-run"):
         await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"), mode="headed")
+
+
+async def test_the_record_cap(tmp_path: Path) -> None:
+    result = await scrape(tmp_path, "def scrape(ctx):\n    return [{}] * 50_001\n")
+    assert (result.error_kind, result.records) == ("script_error", [])
+    assert "more than 50000 records" in (result.error or "")
+
+
+@pytest.mark.parametrize("claimed", ["timeout", "ok", "", 7, ["blocked"]])
+async def test_the_child_cannot_name_a_kind_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claimed: object
+) -> None:
+    error = {"kind": claimed, "message": "m"}
+    text = json.dumps({"records": [], "error": error})
+    stand_in(monkeypatch, f"import sys\nopen(sys.argv[1], 'w').write({text!r})\n")
+    result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"))
+    assert result.error_kind == "script_error"
+
+
+async def test_a_child_that_crashes_leaves_no_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pids = tmp_path / "pids"
+    stand_in(monkeypatch, hanging(pids, "os._exit(7)"))
+    result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"))
+    assert "exit 7" in (result.error or "")
+    assert wait_gone(read_pids(pids)) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="job objects are Windows'")
+async def test_taskkill_stops_the_tree_when_there_is_no_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pids = tmp_path / "pids"
+    monkeypatch.setattr(tree, "_new_container", lambda process: None)
+    stand_in(monkeypatch, hanging(pids))
+    result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"), timeout_s=3)
+    assert result.error_kind == "timeout"
+    assert wait_gone(read_pids(pids)) == []
+
+
+async def test_cancelling_several_scripts_leaves_the_loop_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spawned: list[subprocess.Popen[bytes]]
+) -> None:
+    real = tree.ProcessTree.kill
+
+    def slow(self: tree.ProcessTree) -> None:
+        time.sleep(1)  # as a busy machine would be
+        real(self)
+
+    monkeypatch.setattr(tree.ProcessTree, "kill", slow)
+    path = write_script(tmp_path, "def scrape(ctx):\n    return []\n")
+    files = [tmp_path / f"pids{n}" for n in range(3)]
+    tasks = []
+    for pids in files:
+        stand_in(monkeypatch, hanging(pids))
+        tasks.append(asyncio.create_task(run(path)))
+        async with asyncio.timeout(30):
+            while not (pids.exists() and len(pids.read_text().split()) == 2):  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
+    gaps: list[float] = []
+
+    async def tick() -> None:
+        last = time.monotonic()
+        while True:
+            await asyncio.sleep(0.02)
+            gaps.append(time.monotonic() - last)
+            last = time.monotonic()
+
+    ticking = asyncio.create_task(tick())
+    await asyncio.sleep(0.1)
+    for task in tasks:
+        task.cancel()
+    await asyncio.sleep(0.2)
+    for task in tasks:
+        task.cancel()  # again, while the first is still being dealt with
+    done = await asyncio.gather(*tasks, return_exceptions=True)
+    ticking.cancel()
+    assert all(isinstance(d, asyncio.CancelledError) for d in done), done
+    assert all(c.returncode is not None for c in spawned)  # reaped before it went on
+    assert len(gaps) > 20
+    assert max(gaps) < 0.5
+    assert wait_gone([p for f in files for p in read_pids(f)]) == []
+
+
+def looping(folder: Path, url: str) -> Path:
+    """A script that says it is running, by a request, and never ends."""
+    body = "def scrape(ctx):\n    ctx.http.get(ctx.site_url)\n    while True:\n        pass\n"
+    return write_script(folder, body)
+
+
+def wait_for_request(site: ScriptSite, proc: subprocess.Popen[bytes]) -> None:
+    deadline = time.monotonic() + 30
+    while "/static/items" not in site.requested:
+        assert proc.poll() is None
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+
+def test_the_child_ends_when_its_stdin_does(tmp_path: Path, site: ScriptSite) -> None:
+    url = f"{site.url}/static/items"
+    cmd = executor._command(
+        looping(tmp_path, url),
+        site_url=url,
+        allowed_domains=["127.0.0.1"],
+        mode="headless",
+        settings=FAST,
+        out=tmp_path / "out.json",
+    )
+    env = executor._child_env(FAST, str(tmp_path))
+    site.requested.clear()
+    proc = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE, env=env, cwd=tmp_path, start_new_session=True
+    )
+    try:
+        wait_for_request(site, proc)
+        below = list(descendants(proc.pid))  # on Windows the launcher starts the interpreter
+        assert proc.stdin
+        proc.stdin.close()  # all a parent that was killed leaves behind
+        assert wait_gone([proc.pid, *below]) == []
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_a_killed_parent_takes_the_script_with_it(tmp_path: Path, site: ScriptSite) -> None:
+    url = f"{site.url}/static/items"
+    site.requested.clear()
+    parent = start_parent(looping(tmp_path, url), url)
+    try:
+        assert parent.stdout
+        pid = int(parent.stdout.readline())
+        wait_for_request(site, parent)
+        below = list(descendants(pid))
+        assert below
+        os.kill(pid, signal.SIGTERM)  # on Windows, ends it at once
+        assert wait_gone(below) == []
+    finally:
+        parent.kill()
+        parent.wait()
+        parent.stdout.close()

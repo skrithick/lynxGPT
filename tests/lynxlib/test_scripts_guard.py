@@ -13,7 +13,7 @@ import pytest
 import lynxlib.scripts
 from lynxlib.core.errors import ConfigError
 from lynxlib.deps import Settings
-from lynxlib.scripts import Context, executor
+from lynxlib.scripts import Context, child
 from lynxlib.scripts.guard import (
     KIT_NAMES,
     GuardViolation,
@@ -56,6 +56,24 @@ VALID = {
     "docstring": '"""Module doc."""\nimport urllib.parse\nimport typing\n' + script(),
     "dunder_name": script("def scrape(ctx):\n    return [] if __name__ == '' else []\n"),
     "plain_format": script("def scrape(ctx):\n    return ['{0} of {n}'.format(1, n=2)]\n"),
+    "javascript": script(
+        "def scrape(ctx):\n    ctx.page.evaluate('() => { return window._x }')\n"
+        "    return ctx.page.evaluate('({a: this.__data, b: [x._y]})')\n"
+    ),
+    "own_path_argument": script(
+        "def get(path):\n    return path\n\ndef scrape(ctx):\n    return [get(path='x')]\n"
+    ),
+    "type_of_a_value": script("def scrape(ctx):\n    return [type(ctx).__name__]\n"),
+    "keyword_pattern": script(
+        "def scrape(ctx):\n    match ctx:\n        case object(mode='headless'):\n"
+        "            return []\n"
+    ),
+    "playwright": script(
+        "def scrape(ctx):\n    with ctx.page.expect_response('**/api') as caught:\n"
+        "        ctx.page.get_by_role('button').first.click()\n"
+        "    ctx.page.keyboard.press('End')\n"
+        "    return caught.value.json()\n"
+    ),
 }
 
 
@@ -181,6 +199,40 @@ def test_bad_meta(name: str) -> None:
     assert check_source("from lynxlib.scripts import Context\n" + BAD_META[name] + OK_BODY), name
 
 
+# Each of these passed the first guard and was run: code execution, files and other hosts.
+BYPASSES = {
+    "unpickle": ("ctx.settings.parse_raw(b'', proto='pickle', allow_pickle=True)", "settings"),
+    "lxml_parser": ("BeautifulSoup('<a/>', 'lxml').builder.default_parser(None)", "builder"),
+    "lxml_tree": ("ctx.soup('').getroottree().xinclude()", "getroottree"),
+    "class_maker": ("type('P', (), {'__match_args__': ('__globals__',)})", "one argument"),
+    "class_maker_unpacked": ("type(*ctx.allowed_domains)", "one argument"),
+    "positional_pattern": (
+        "match ctx:\n        case object(found):\n            pass",
+        "positional",
+    ),
+    "new_page": ("ctx.page.context.new_page()", "context"),
+    "own_route": ("ctx.page.route('**/*', print)", "route"),
+    "set_domains": ("ctx.allowed_domains = ['evil.example']", "assigning"),
+    "set_method": ("ctx.http.get = print", "assigning"),
+    "fulfill_unpacked": ("ctx.page.fulfill(**{'path': 'x'})", "fulfill"),
+    "unpacked": ("ctx.page.click('a', **{'timeout': 1})", "** arguments"),
+    "path_argument": ("ctx.page.content(path='x')", "argument not allowed: path"),
+    "har": ("ctx.page.new_context(record_har_path='x')", "new_context"),
+    "cdp": ("ctx.page.context.browser.new_browser_cdp_session()", "new_browser_cdp_session"),
+    "format_map": ("'{x}'.format_map(ctx)", "format_map"),
+    "nested_format": ("'{0:{1._x}}'.format(1, ctx)", "format string"),
+    "add_init_script": ("ctx.page.add_init_script('1')", "add_init_script"),
+    "expose": ("ctx.page.expose_function('f', print)", "expose_function"),
+}
+
+
+@pytest.mark.parametrize("name", list(BYPASSES))
+def test_bypasses_are_refused_by_name(name: str) -> None:
+    statement, said = BYPASSES[name]
+    violations = check_source(script("from bs4 import BeautifulSoup\n" + body(statement)))
+    assert any(said in v for v in violations), violations
+
+
 def test_meta_twice_syntax_errors_and_size() -> None:
     assert check_source(script(head=HEAD + f"META = {META}\n"))
     (message,) = check_source("def scrape(:\n")
@@ -210,7 +262,7 @@ def test_read_and_pin_meta() -> None:
 
 
 def load(source: str) -> Any:
-    return executor.load_script(source, "script.py")["scrape"]
+    return child.load_script(source, "script.py")["scrape"]
 
 
 def test_the_allowed_imports_work_when_loaded() -> None:
@@ -259,6 +311,32 @@ def test_loaded_scripts_lack_the_dangerous_names(expression: str) -> None:
         scrape(None)
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "type('P', (), {})",
+        "type(type(1))('P', (), {})",
+        "type(ctx)('https://b.test', ['b.test'], 'headless', None)",
+        "type(ctx.http)(ctx)",
+        "ctx.allowed_domains.append('b.test')",
+        "ctx.settings.parse_raw",
+    ],
+)
+def test_loaded_scripts_cannot_make_classes_or_widen_their_context(statement: str) -> None:
+    scrape = load(f"def scrape(ctx):\n    {statement}\n")
+    with pytest.raises((TypeError, AttributeError)):
+        scrape(context())
+
+
+def test_type_still_tells_values_apart() -> None:
+    scrape = load(
+        "def scrape(ctx):\n    assert isinstance('a', str) and type('a') is str\n"
+        "    try:\n        1 // 0\n    except Exception as e:\n"
+        "        return [type(e).__name__, type(ctx).__name__]\n"
+    )
+    assert scrape(context()) == ["ZeroDivisionError", "Context"]
+
+
 # --- the kit ---------------------------------------------------------------------------------
 
 
@@ -266,7 +344,10 @@ def test_the_guard_knows_the_kit_names() -> None:
     assert set(lynxlib.scripts.__all__) == KIT_NAMES
 
 
-@pytest.mark.parametrize("module", ["lynxlib.deps", "lynxlib.scripts", "lynxlib.scripts.executor"])
+@pytest.mark.parametrize(
+    "module",
+    ["lynxlib.deps", "lynxlib.scripts", "lynxlib.scripts.executor", "lynxlib.scripts.child"],
+)
 def test_importing_loads_no_playwright(module: str) -> None:
     code = f"import sys, {module}; sys.exit('playwright' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0

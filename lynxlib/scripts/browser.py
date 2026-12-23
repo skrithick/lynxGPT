@@ -6,23 +6,36 @@ Playwright is imported on first use, so scripts that only call APIs need no brow
 from __future__ import annotations
 
 import contextlib
+import os
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 from lynxlib.core.errors import ConfigError
 from lynxlib.fetch import BlockedError, FetchError, UnreachableError, host_of, is_allowed_host
+from lynxlib.scripts import barrier
 from lynxlib.scripts.settings import ScriptSettings
 
 if TYPE_CHECKING:
     from playwright.sync_api import Page, Playwright, Request, Route
 
 BLOCKED_RESOURCES = frozenset({"image", "media", "font"})
+# Anything else is not fetched at all: `file:` above all.
+SCHEMES = frozenset({"http", "https", "data", "blob", "about", "ws", "wss"})
 IDLE_CAP_MS = 3000
 CLICK_TIMEOUT_MS = 5000
 
 
+def _top_level(request: Request) -> bool:
+    try:
+        return request.frame.parent_frame is None
+    except Exception:  # a new window's first navigation has no frame yet
+        return True
+
+
 class Browser:
     def __init__(
-        self, mode: Literal["headless", "headed"], allowed: list[str], settings: ScriptSettings
+        self, mode: Literal["headless", "headed"], allowed: Sequence[str], settings: ScriptSettings
     ) -> None:
         self._mode = mode
         self._allowed = allowed
@@ -39,13 +52,15 @@ class Browser:
     def page(self) -> Page:
         if self._page is None:
             try:
+                import playwright
                 from playwright.sync_api import sync_playwright
             except ImportError as e:
                 raise ConfigError(
                     "a browser needs Playwright: run `uv sync --extra browser`, "
                     "then `uv run playwright install chromium`"
                 ) from e
-            self._pw = sync_playwright().start()
+            with barrier.starting_driver(os.path.join(*playwright.__path__, "driver")):
+                self._pw = sync_playwright().start()
             self._browser = self._pw.chromium.launch(
                 channel="chromium", headless=self._mode == "headless"
             )
@@ -55,18 +70,19 @@ class Browser:
                     "height": self._s.crawl_viewport_height,
                 }
             )
+            bctx.route("**/*", self._route)  # every page of the context, popups included
             page: Page = bctx.new_page()
             page.set_default_navigation_timeout(self._s.crawl_nav_timeout_s * 1000)
-            page.route("**/*", self._route)
             self._page = page
         return self._page
 
     def _route(self, route: Route, request: Request) -> None:
-        if request.resource_type in BLOCKED_RESOURCES:
+        scheme = urlsplit(request.url).scheme.lower()
+        if scheme not in SCHEMES or request.resource_type in BLOCKED_RESOURCES:
             route.abort()
         elif (
             request.is_navigation_request()
-            and request.frame.parent_frame is None
+            and _top_level(request)
             and not is_allowed_host(request.url, self._allowed)
         ):
             route.abort("blockedbyclient")

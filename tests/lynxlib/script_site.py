@@ -16,6 +16,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
+
+from lynxlib.scripts import executor
+
 PER_PAGE = 10
 
 HEAD = (
@@ -29,6 +33,56 @@ def write_script(folder: Path, body: str) -> Path:
     path = folder / "script.py"
     path.write_text(HEAD + body, encoding="utf-8")
     return path
+
+
+_UNGUARDED = (
+    "from lynxlib.scripts import child; child.ensure_safe = lambda source: None; child.main()"
+)
+
+
+def guard_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run scripts as if the static guard had let them through: the real child, unchecked."""
+    real = executor._command
+
+    def command(*args: Any, **kwargs: Any) -> list[str]:
+        cmd = real(*args, **kwargs)
+        at = cmd.index("-m")
+        return [*cmd[:at], "-c", _UNGUARDED, *cmd[at + 2 :]]
+
+    monkeypatch.setattr(executor, "_command", command)
+    monkeypatch.setattr(executor, "ensure_safe", lambda source: None)
+
+
+# A process that runs a script, to be killed; it first says which interpreter it is (on Windows
+# the venv's `python` is a launcher of another one).
+_PARENT = """
+import asyncio, os, sys
+from pathlib import Path
+from lynxlib.scripts.executor import run_script
+from lynxlib.scripts.settings import ScriptSettings
+
+print(os.getpid(), flush=True)
+asyncio.run(
+    run_script(
+        Path(sys.argv[1]),
+        site_url=sys.argv[2],
+        allowed_domains=["127.0.0.1"],
+        mode="headless",
+        settings=ScriptSettings(sdk_request_delay_s=0),
+        timeout_s=300,
+    )
+)
+"""
+
+
+def start_parent(script: Path, url: str) -> subprocess.Popen[bytes]:
+    # A killed parent cannot clear its script's folder away, so that goes beside the script.
+    temp = dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(script.parent))
+    return subprocess.Popen(
+        [sys.executable, "-c", _PARENT, str(script), url],
+        stdout=subprocess.PIPE,
+        env={**os.environ, **temp},
+    )
 
 
 def cards(start: int, end: int) -> str:

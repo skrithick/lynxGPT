@@ -1,7 +1,7 @@
 """Static AST guard for scraper scripts, many of them written by a model.
 
-A safety net against a careless or confused script, not a sandbox: what protects the secrets
-is that the child process is given none.
+The first of two barriers: names and attributes are checked before a script runs, against a
+list of what is allowed. The second is the audit hook of `barrier`, in the child.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from lynxlib.core.errors import LynxError
+from lynxlib.scripts.allowed import ALLOWED_ATTRS
 
 MAX_SOURCE_BYTES = 60_000
 KIT = "lynxlib.scripts"
@@ -39,47 +40,6 @@ FORBIDDEN_NAMES = frozenset(
         "memoryview",
     ]
 )
-FORBIDDEN_ATTRS = frozenset(
-    [
-        # frames, and the way from them to other globals
-        "f_back",
-        "f_builtins",
-        "f_code",
-        "f_globals",
-        "f_locals",
-        "f_trace",
-        "gi_frame",
-        "gi_code",
-        "cr_frame",
-        "ag_frame",
-        "tb_frame",
-        "tb_next",
-        # modules reached through other modules, and code run from strings
-        "api",  # `soup.css.api` is the soupsieve module
-        "builtins",
-        "importlib",
-        "modules",
-        "os",
-        "subprocess",
-        "sys",
-        "system",
-        "popen",
-        "ForwardRef",
-        "get_type_hints",
-        # a browser can start programs and move files
-        "browser_type",
-        "connect",
-        "connect_over_cdp",
-        "launch",
-        "launch_persistent_context",
-        "launch_server",
-        "new_cdp_session",
-        "save_as",
-        "set_files",
-        "set_input_files",
-    ]
-)
-_PUBLIC_UNDERSCORED = frozenset({"__name__", "_asdict", "_fields", "_replace"})  # namedtuples
 FORBIDDEN_NODES: tuple[type[ast.AST], ...] = (
     ast.ClassDef,
     ast.AsyncFunctionDef,
@@ -90,8 +50,10 @@ FORBIDDEN_NODES: tuple[type[ast.AST], ...] = (
     ast.Nonlocal,
 )
 META_KEYS = ("slug", "version", "sdk", "strategy", "allowed_domains")
-# `"{0._x}".format(...)` and `"{0[_x]}"` read attributes that no Attribute node shows.
-_FORMAT_PRIVATE = re.compile(r"\{[^{}]*[.\[]_")
+# `"{0._x}".format(...)` and `"{0[_x]}"` read attributes that no Attribute node shows. Only a
+# whole replacement field counts: `{ return window._x }` is JavaScript.
+_PART = r"(?:\.\w+|\[[^\]{}]*\])"
+_FORMAT_PRIVATE = re.compile(rf"\{{\w*{_PART}*?(?:\._\w*|\[_[^\]{{}}]*\]){_PART}*(?:![rsa])?[:}}]")
 _FILE_URL = re.compile(r"\s*(view-source:)?file:", re.IGNORECASE)
 
 
@@ -110,8 +72,10 @@ def _literal(node: ast.AST) -> tuple[bool, Any]:
         return False, None
 
 
-def _forbidden_attr(name: str) -> bool:
-    return name in FORBIDDEN_ATTRS or (name.startswith("_") and name not in _PUBLIC_UNDERSCORED)
+def _attribute(name: str, line: int) -> list[str]:
+    if name in ALLOWED_ATTRS:
+        return []
+    return [f"line {line}: attribute not allowed: {name}"]
 
 
 def _check_import(node: ast.Import | ast.ImportFrom, out: list[str]) -> None:
@@ -126,7 +90,7 @@ def _check_import(node: ast.Import | ast.ImportFrom, out: list[str]) -> None:
             if (
                 alias.name not in KIT_NAMES
                 if node.module == KIT
-                else alias.name == "*" or _forbidden_attr(alias.name)
+                else alias.name not in ALLOWED_ATTRS
             ):
                 out.append(f"line {node.lineno}: import not allowed: {node.module}.{alias.name}")
     out.extend(
@@ -163,25 +127,39 @@ def _check_node(node: ast.AST, out: list[str]) -> None:
         case ast.Name(id=name):
             if name in FORBIDDEN_NAMES or (name.startswith("__") and name != "__name__"):
                 out.append(f"line {line}: name not allowed: {name}")
-        case ast.Attribute(attr=name):
-            if _forbidden_attr(name):
-                out.append(f"line {line}: attribute not allowed: {name}")
-        case ast.MatchClass(kwd_attrs=names):  # reads attributes, given as plain strings
-            out.extend(
-                f"line {line}: attribute not allowed: {n}" for n in names if _forbidden_attr(n)
-            )
-        case ast.Call(func=func, keywords=keywords):
-            if not (isinstance(func, ast.Attribute) and func.attr == "_replace"):
-                out.extend(
-                    f"line {line}: argument not allowed: {k.arg}"
-                    for k in keywords
-                    if k.arg in ("path", "executable_path")  # files the browser reads or writes
-                )
+        case ast.Attribute(attr=name, ctx=use):
+            out.extend(_attribute(name, line))
+            if not isinstance(use, ast.Load):
+                out.append(f"line {line}: assigning to an attribute is not allowed: {name}")
+        case ast.MatchClass(patterns=positional, kwd_attrs=names):
+            if positional:  # reads whatever `__match_args__` of the class names
+                out.append(f"line {line}: positional class patterns are not allowed; use name=")
+            for name in names:  # attributes, given as plain strings
+                out.extend(_attribute(name, line))
+        case ast.Call():
+            _check_call(node, out)
         case ast.Constant(value=str(text)):
             if _FORMAT_PRIVATE.search(text):
                 out.append(f"line {line}: format string reaching a private attribute")
             if _FILE_URL.match(text):
                 out.append(f"line {line}: file URL not allowed")
+
+
+def _check_call(node: ast.Call, out: list[str]) -> None:
+    line, func = node.lineno, node.func
+    match func:
+        case ast.Name(id="type"):
+            if len(node.args) != 1 or node.keywords or isinstance(node.args[0], ast.Starred):
+                out.append(f"line {line}: type() takes one argument here; classes are not allowed")
+        case ast.Attribute(attr=method):
+            if any(k.arg is None for k in node.keywords):
+                out.append(f"line {line}: ** arguments are not allowed in a call of .{method}()")
+            if method != "_replace":
+                out.extend(
+                    f"line {line}: argument not allowed: {k.arg}"
+                    for k in node.keywords
+                    if k.arg in ("path", "executable_path")  # files a browser reads or writes
+                )
 
 
 def _check_meta(value: ast.AST, out: list[str]) -> None:

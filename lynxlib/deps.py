@@ -24,8 +24,8 @@ from lynxlib.llm.usage import DbUsageSink
 from lynxlib.records.settings import RecordSettings
 from lynxlib.registry.settings import RegistrySettings
 from lynxlib.retrieval.settings import RetrievalSettings
-from lynxlib.search.settings import SearchSettings
 from lynxlib.scripts.settings import ScriptSettings
+from lynxlib.search.settings import SearchSettings
 from lynxlib.storage.settings import StorageSettings
 from lynxlib.web.settings import WebSettings
 

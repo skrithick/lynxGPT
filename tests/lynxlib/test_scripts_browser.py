@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -12,7 +14,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from script_site import ScriptSite, descendants, serve, wait_gone, write_script
+from script_site import (
+    ScriptSite,
+    descendants,
+    guard_off,
+    serve,
+    start_parent,
+    wait_gone,
+    write_script,
+)
 
 from lynxlib.scripts import BlockedError, Context, FetchError, UnreachableError
 from lynxlib.scripts.executor import ExecResult, run_script
@@ -140,13 +150,15 @@ async def test_stopping_a_script_takes_its_browser_with_it(
     tmp_path: Path, site: ScriptSite, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     children: list[int] = []
+    folders: list[Path] = []
     real = subprocess.Popen
 
     class Recorded(real):  # type: ignore[type-arg,valid-type,misc]
         def __init__(self, args: Any, **kwargs: Any) -> None:
             super().__init__(args, **kwargs)
-            if "lynxlib.scripts.executor" in args:
+            if "lynxlib.scripts.child" in args:
                 children.append(self.pid)
+                folders.append(Path(kwargs["cwd"]))
 
     monkeypatch.setattr(subprocess, "Popen", Recorded)
     body = (
@@ -165,3 +177,84 @@ async def test_stopping_a_script_takes_its_browser_with_it(
     with pytest.raises(asyncio.CancelledError):
         await task
     assert wait_gone([children[0], *tree]) == []
+    assert not folders[0].exists()  # the browser's profile with it
+
+
+# The browser barriers without the guard: what a script that got past it would meet.
+
+
+@pytest.fixture
+def unguarded(monkeypatch: pytest.MonkeyPatch) -> None:
+    guard_off(monkeypatch)
+
+
+async def test_the_browser_reads_no_file_in_any_page(
+    tmp_path: Path, site: ScriptSite, unguarded: None
+) -> None:
+    fake = tmp_path / "fake.txt"
+    fake.write_text("FAKE-CONTENT", encoding="utf-8")
+    body = f"""
+def scrape(ctx):
+    ctx.goto(ctx.site_url)
+    found = []
+    for url in [{fake.as_uri()!r}, "view-source:" + {fake.as_uri()!r}]:
+        for page in [ctx.page, ctx.page.context.new_page()]:
+            try:
+                page.goto(url)
+                found.append({{"title": page.content()}})
+            except Exception as e:
+                found.append({{"title": "refused"}})
+    other = ctx.page.context.new_page()
+    try:
+        other.goto("http://evil.example/")
+    except Exception as e:
+        found.append({{"title": str(e)}})
+    return found
+"""
+    result = await run(tmp_path, body, f"{site.url}/frames/")
+    assert result.error_kind is None, result.error
+    assert [r["title"] for r in result.records[:4]] == ["refused"] * 4
+    assert "ERR_BLOCKED_BY_CLIENT" in result.records[4]["title"]
+
+
+FULFILL = "ctx.page.route('**/*', lambda r: r.fulfill(path=FILE))\n    ctx.goto(ctx.site_url)"
+SCREENSHOT = "ctx.goto(ctx.site_url)\n    ctx.page.screenshot(path=FILE)"
+
+
+@pytest.mark.parametrize("statement", [FULFILL, SCREENSHOT], ids=["read", "write"])
+async def test_playwright_reading_or_writing_a_file_for_a_script_is_refused(
+    tmp_path: Path, site: ScriptSite, unguarded: None, statement: str
+) -> None:
+    fake = tmp_path / "fake.png"
+    fake.write_text("FAKE-CONTENT", encoding="utf-8")
+    body = f"def scrape(ctx):\n    {statement.replace('FILE', repr(str(fake)))}\n    return []\n"
+    result = await run(tmp_path, body, f"{site.url}/frames/")
+    assert result.error_kind == "guard_violation", result
+    assert "refused at run time" in (result.error or "")
+    assert fake.read_text(encoding="utf-8") == "FAKE-CONTENT"
+
+
+def test_a_killed_parent_takes_the_browser_with_it(tmp_path: Path, site: ScriptSite) -> None:
+    body = (
+        "def scrape(ctx):\n    ctx.goto(ctx.site_url)\n    ctx.http.get(ctx.site_url)\n"
+        "    while True:\n        pass\n"
+    )
+    path = write_script(tmp_path, body)
+    site.requested.clear()
+    parent = start_parent(path, f"{site.url}/frames/")
+    try:
+        assert parent.stdout
+        pid = int(parent.stdout.readline())
+        deadline = time.monotonic() + 60
+        while site.requested.count("/frames/") < 2:
+            assert parent.poll() is None
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        tree = descendants(pid)
+        assert any("chrom" in name.lower() for name in tree.values()), tree
+        os.kill(pid, signal.SIGTERM)
+        assert wait_gone(list(tree)) == []
+    finally:
+        parent.kill()
+        parent.wait()
+        parent.stdout.close()
