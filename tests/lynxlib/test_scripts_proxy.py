@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+import gc
+import socket
+import threading
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -30,6 +34,8 @@ NOT_PUBLIC = [
     "224.0.0.1",
     "239.255.255.250",
     "240.0.0.1",
+    "168.63.129.16",  # Azure's host service
+    "::ffff:168.63.129.16",
     "255.255.255.255",
     "::",
     "::1",
@@ -366,3 +372,190 @@ async def test_a_run_closes_its_proxy(
         await task
     with pytest.raises(OSError):
         await asyncio.open_connection("127.0.0.1", ports[0])
+
+
+@pytest.fixture
+def stuck_dns(monkeypatch: pytest.MonkeyPatch) -> Iterator[threading.Event]:
+    """Lookups of `*.slow.test` hang until the event is set, then fail."""
+    release = threading.Event()
+    real = socket.getaddrinfo
+
+    def getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if str(host).endswith(".slow.test"):
+            release.wait(30)
+            raise socket.gaierror("late failure")
+        return real("127.0.0.1" if host == "quick.test" else host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    yield release
+    release.set()
+
+
+async def ask_for_slow_names(running: Proxy) -> list[asyncio.StreamWriter]:
+    """More lookups than the loop's default executor has threads."""
+    writers = [(await send(running, connect(f"n{i}.slow.test:443")))[1] for i in range(40)]
+    await asyncio.sleep(0.5)
+    return writers
+
+
+async def test_stuck_lookups_hold_up_nobody_else(stuck_dns: threading.Event) -> None:
+    async with upstream([OK]) as site, Proxy([], []) as slow:
+        writers = await ask_for_slow_names(slow)
+        async with asyncio.timeout(2):
+            await asyncio.to_thread(lambda: None)  # the app's threads
+            async with Proxy(["quick.test"], ["quick.test"]) as other:  # another script
+                answer = await ask(other, get(f"http://quick.test:{site.port}/"))
+        assert answer.endswith(b"hi")
+        stuck_dns.set()
+        for writer in writers:
+            writer.close()
+
+
+async def test_leaving_waits_for_no_lookup_and_its_late_failure_is_silent(
+    stuck_dns: threading.Event, caplog: pytest.LogCaptureFixture
+) -> None:
+    unhandled: list[dict[str, Any]] = []
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _, context: unhandled.append(context))
+    async with Proxy([], []) as running:
+        writers = await ask_for_slow_names(running)
+        started = time.monotonic()
+    assert time.monotonic() - started < 2
+    stuck_dns.set()
+    await asyncio.sleep(0.5)
+    gc.collect()
+    await asyncio.sleep(0)
+    assert unhandled == []
+    assert [r for r in caplog.records if r.levelname in ("ERROR", "WARNING")] == []
+    for writer in writers:
+        writer.close()
+
+
+@pytest.fixture
+def upstream_sockets(monkeypatch: pytest.MonkeyPatch) -> list[socket.socket]:
+    """The sockets of the connections the proxy opens (not of the tests' own to it)."""
+    opened: list[socket.socket] = []
+    real = asyncio.open_connection
+
+    async def open_connection(*args: Any, **kwargs: Any) -> Any:
+        reader, writer = await real(*args, **kwargs)
+        if "limit" in kwargs:
+            opened.append(writer.get_extra_info("socket"))
+        return reader, writer
+
+    monkeypatch.setattr(asyncio, "open_connection", open_connection)
+    return opened
+
+
+@asynccontextmanager
+async def deaf_upstream() -> AsyncIterator[int]:
+    """Answers a request at once and reads none of its body."""
+    held: list[asyncio.StreamWriter] = []
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        held.append(writer)
+        await reader.readuntil(b"\r\n\r\n")
+        writer.transport.pause_reading()
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        writer.write_eof()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    try:
+        yield server.sockets[0].getsockname()[1]
+    finally:
+        for writer in held:
+            writer.transport.abort()
+        server.close()
+
+
+async def post_unread(running: Proxy, port: int) -> None:
+    size = 9_000_000
+    reader, writer = await asyncio.open_connection("127.0.0.1", running.port)
+    writer.write(
+        f"POST http://127.0.0.1:{port}/ HTTP/1.1\r\nContent-Length: {size}\r\n\r\n".encode()
+    )
+    writer.write(b"x" * size)
+    async with asyncio.timeout(10):
+        await reader.readuntil(b"\r\n\r\n")
+    writer.transport.abort()
+
+
+async def test_no_connection_outlives_the_proxy(upstream_sockets: list[socket.socket]) -> None:
+    async with deaf_upstream() as port:
+        async with Proxy(["127.0.0.1"], ["127.0.0.1"]) as running:
+            for _ in range(10):
+                await post_unread(running, port)
+        await asyncio.sleep(0.5)
+        assert len(upstream_sockets) == 10
+        assert [s for s in upstream_sockets if s.fileno() != -1] == []
+
+
+async def test_a_server_that_reads_nothing_is_dropped_in_time(
+    upstream_sockets: list[socket.socket],
+) -> None:
+    async with (
+        deaf_upstream() as port,
+        Proxy(["127.0.0.1"], ["127.0.0.1"], idle_timeout_s=0.3) as running,
+    ):
+        for _ in range(10):
+            await post_unread(running, port)
+        await asyncio.sleep(1.5)
+        assert [s for s in upstream_sockets if s.fileno() != -1] == []
+
+
+async def test_a_slow_reader_gets_the_whole_response() -> None:
+    body = b"y" * 5_000_000
+    head = f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode()
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(head + body)
+        writer.close()  # a server that closes at once
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with server, Proxy(["127.0.0.1"], ["127.0.0.1"]) as running:
+        reader, writer = await send(running, get(f"http://127.0.0.1:{port}/"))
+        got = b""
+        async with asyncio.timeout(30):
+            while data := await reader.read(200_000):
+                got += data
+                await asyncio.sleep(0.02)
+        writer.close()
+    assert got.partition(b"\r\n\r\n")[2] == body
+
+
+@pytest.mark.parametrize("interim", [b"", b"HTTP/1.1 100 Continue\n\n"])
+async def test_a_response_head_with_bare_line_feeds_is_taken(interim: bytes) -> None:
+    old = interim + b"HTTP/1.0 200 OK\nConnection: keep-alive\nContent-Type: a/b\n\nhi\n\nyo"
+    async with upstream([old]) as site, Proxy(["127.0.0.1"], ["127.0.0.1"]) as running:
+        answer = await ask(running, get(f"http://127.0.0.1:{site.port}/"))
+    final = answer.removeprefix(b"HTTP/1.1 100 Continue\r\n\r\n")
+    assert final == (b"HTTP/1.0 200 OK\r\nContent-Type: a/b\r\nConnection: close\r\n\r\nhi\n\nyo")
+
+
+async def test_a_response_head_of_many_lines_is_bounded() -> None:
+    head = b"HTTP/1.1 200 OK\r\n" + b"X: y\r\n" * (proxy.HEAD_LIMIT // 6) + b"\r\n"
+    async with upstream([head]) as site, Proxy(["127.0.0.1"], ["127.0.0.1"]) as running:
+        assert await ask(running, get(f"http://127.0.0.1:{site.port}/")) == b""
+
+
+async def test_connections_beyond_the_cap_wait_their_turn(
+    monkeypatch: pytest.MonkeyPatch, upstream_sockets: list[socket.socket]
+) -> None:
+    monkeypatch.setattr(proxy, "MAX_CONNECTIONS", 4, raising=False)
+    monkeypatch.setattr(proxy, "MAX_WAITING", 16, raising=False)
+    async with upstream() as site, Proxy(["127.0.0.1"], ["127.0.0.1"]) as running:
+        clients = [await send(running, connect(f"127.0.0.1:{site.port}")) for _ in range(20)]
+        await asyncio.sleep(0.5)
+        assert len(upstream_sockets) == 4  # the others hold none yet
+        assert await ask(running, connect(f"127.0.0.1:{site.port}")) == b""  # too many to wait
+
+        async def served(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 200 ")
+            assert len([s for s in upstream_sockets if s.fileno() != -1]) <= 4
+            writer.close()
+
+        async with asyncio.timeout(20):
+            await asyncio.gather(*(served(*client) for client in clients))
+        assert len(upstream_sockets) == 20

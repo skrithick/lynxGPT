@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import socket
 from collections.abc import Awaitable, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from types import TracebackType
 from typing import Self
 from urllib.parse import urlsplit
@@ -24,6 +25,9 @@ HEAD_LIMIT = 256 * 1024  # of a request's head and of a response's, as Chromium'
 WEB_PORTS = frozenset({80, 443})  # any other only on the allowed domains
 CONNECT_TIMEOUT_S = 15.0
 IDLE_TIMEOUT_S = 120.0  # without a byte either way; a slow page keeps sending some
+MAX_CONNECTIONS = 64  # served at a time; each may hold a socket to a server
+MAX_WAITING = 512  # for a turn, or yet to ask; more are dropped
+LOOKUP_THREADS = 8  # a proxy's own: slow name servers delay its script and nothing else
 _HOP_HEADERS = frozenset(
     {b"connection", b"expect", b"keep-alive", b"proxy-authorization", b"proxy-connection"}
 )
@@ -41,9 +45,16 @@ Resolver = Callable[[str, int], Awaitable[list[str]]]
 _Pair = tuple[asyncio.StreamReader, asyncio.StreamWriter]
 
 
-async def _resolve(host: str, port: int) -> list[str]:
-    found = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    return [str(info[4][0]) for info in found]
+async def _response_head(reader: asyncio.StreamReader) -> bytes:
+    """A response head with CRLF line ends; old servers send bare LF."""
+    lines: list[bytes] = []
+    size = 0
+    while line := (await reader.readuntil(b"\n")).rstrip(b"\r\n"):
+        size += len(line) + 2
+        if size > HEAD_LIMIT:
+            raise ValueError("response head too long")
+        lines.append(line)
+    return b"\r\n".join([*lines, b"", b""])
 
 
 def _with_headers(head: bytes, connection: bytes) -> bytes:
@@ -61,21 +72,23 @@ class Proxy:
         allowed_domains: Sequence[str],
         private_hosts: Sequence[str],
         *,
-        resolve: Resolver = _resolve,
+        resolve: Resolver | None = None,
         connect_timeout_s: float = CONNECT_TIMEOUT_S,
         idle_timeout_s: float = IDLE_TIMEOUT_S,
     ) -> None:
         self._allowed = tuple(allowed_domains)
         self._private = tuple(private_hosts)
-        self._resolve = resolve
+        self._resolve = resolve or self._look_up
         self._connect_s = connect_timeout_s
         self._idle_s = idle_timeout_s
         self._tasks: set[asyncio.Task[None]] = set()
         self._writers: set[asyncio.StreamWriter] = set()
+        self._slots = asyncio.Semaphore(MAX_CONNECTIONS)
         self._closed = False
         self.port = 0
 
     async def __aenter__(self) -> Self:
+        self._lookups = ThreadPoolExecutor(LOOKUP_THREADS, thread_name_prefix="lynx-dns")
         self._server = await asyncio.start_server(self._accept, "127.0.0.1", 0, limit=HEAD_LIMIT)
         self.port = self._server.sockets[0].getsockname()[1]
         return self
@@ -88,14 +101,25 @@ class Proxy:
     ) -> None:
         self._closed = True
         self._server.close()
-        for writer in self._writers:
+        # A lookup that hangs is left to end by itself, unread.
+        self._lookups.shutdown(wait=False, cancel_futures=True)
+        writers = list(self._writers)
+        for writer in writers:
             writer.transport.abort()
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+        # until the sockets are closed, not only told to
+        await asyncio.gather(*(w.wait_closed() for w in writers), return_exceptions=True)
+
+    async def _look_up(self, host: str, port: int) -> list[str]:
+        found = await asyncio.get_running_loop().run_in_executor(
+            self._lookups, socket.getaddrinfo, host, port, 0, socket.SOCK_STREAM
+        )
+        return [str(info[4][0]) for info in found]
 
     def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        if self._closed:
+        if self._closed or len(self._tasks) >= MAX_CONNECTIONS + MAX_WAITING:
             writer.transport.abort()
             return
         self._writers.add(writer)
@@ -104,21 +128,47 @@ class Proxy:
         task.add_done_callback(self._tasks.discard)
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writers = [writer]  # and the one to the server, once there is one
+        turn = False
         try:
             async with asyncio.timeout(self._idle_s):
                 head = await reader.readuntil(b"\r\n\r\n")
-            await self._forward(head, reader, writer)
+            # Only now, so that a connection opened ahead of its request takes no turn.
+            async with asyncio.timeout(self._idle_s):
+                turn = await self._slots.acquire()
+            if not reader.at_eof():  # it may have given up while waiting
+                await self._forward(head, reader, writer, writers)
         except _FAILURES as e:  # the browser sees the connection close: unreachable
             log.debug("proxy.dropped", "Connection dropped", error=repr(e))
         finally:
-            self._drop(writer)
+            try:
+                await self._close(writers)
+            finally:
+                if turn:
+                    self._slots.release()
 
-    def _drop(self, writer: asyncio.StreamWriter) -> None:
-        writer.close()
-        self._writers.discard(writer)
+    async def _close(self, writers: list[asyncio.StreamWriter]) -> None:
+        """Close them, letting what is written be read, and abort what is not read in time.
+        Until then they stay known, so that leaving the proxy finds them."""
+        for writer in writers:
+            writer.close()
+        try:
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(self._idle_s):
+                    for writer in writers:
+                        with contextlib.suppress(OSError):
+                            await writer.wait_closed()
+        finally:
+            for writer in writers:
+                writer.transport.abort()
+                self._writers.discard(writer)
 
     async def _forward(
-        self, head: bytes, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        self,
+        head: bytes,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        writers: list[asyncio.StreamWriter],
     ) -> None:
         line, _, headers = head.partition(b"\r\n")
         method, target, version = line.split(b" ")
@@ -140,18 +190,16 @@ class Proxy:
                 await writer.drain()
             return
         self._writers.add(up_writer)
-        try:
-            if tunnel:
-                writer.write(_TUNNEL_OPEN)
-                await self._relay((reader, up_writer), (up_reader, writer))
-                return
-            upgrade = any(h.lower().startswith(b"upgrade:") for h in headers.split(b"\r\n"))
-            path = b"/" + b"".join(target.split(b"/", 3)[3:])
-            request = b" ".join([method, path, version]) + b"\r\n" + headers
-            up_writer.write(_with_headers(request, b"Upgrade" if upgrade else b"close"))
-            await self._relay((reader, up_writer), (up_reader, writer), answer=True)
-        finally:
-            self._drop(up_writer)
+        writers.append(up_writer)
+        if tunnel:
+            writer.write(_TUNNEL_OPEN)
+            await self._relay((reader, up_writer), (up_reader, writer))
+            return
+        upgrade = any(h.lower().startswith(b"upgrade:") for h in headers.split(b"\r\n"))
+        path = b"/" + b"".join(target.split(b"/", 3)[3:])
+        request = b" ".join([method, path, version]) + b"\r\n" + headers
+        up_writer.write(_with_headers(request, b"Upgrade" if upgrade else b"close"))
+        await self._relay((reader, up_writer), (up_reader, writer), answer=True)
 
     async def _open(self, host: str, port: int) -> _Pair:
         """A connection to `host`, at an address checked here; OSError when there is none."""
@@ -186,7 +234,7 @@ class Proxy:
 
         async def answered(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             while True:
-                head = await reader.readuntil(b"\r\n\r\n")
+                head = await _response_head(reader)
                 status = head.split(b" ", 2)[1:2]
                 if status == [b"101"] or not status or not status[0].startswith(b"1"):
                     break

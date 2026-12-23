@@ -10,6 +10,8 @@ from lynxlib.fetch.urls import is_allowed_host
 _CARRIER_NAT = ip_network("100.64.0.0/10")
 _NAT64 = ip_network("64:ff9b::/96")  # an IPv4 address in the last 32 bits
 _LOCAL_NAT64 = ip_network("64:ff9b:1::/48")
+# Public by its range, but a cloud's own: Azure answers at it from inside a machine.
+_HOST_SERVICES = frozenset({IPv4Address("168.63.129.16")})
 
 
 def is_public(address: str) -> bool:
@@ -25,7 +27,9 @@ def is_public(address: str) -> bool:
             ip = IPv4Address(int(ip) & 0xFFFFFFFF)
         else:
             ip = ip.ipv4_mapped or ip.sixtofour or ip
-    return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip in _CARRIER_NAT)
+    if ip.is_multicast or ip.is_reserved or ip in _CARRIER_NAT or ip in _HOST_SERVICES:
+        return False
+    return ip.is_global
 
 
 def _name(host: str) -> str:

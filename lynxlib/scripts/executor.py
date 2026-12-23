@@ -60,6 +60,7 @@ MAX_RESULT_BYTES = 20_000_000  # parsing costs the parent many times its size
 FOLDER_PREFIX = "lynx-exec-"
 STALE_S = 86_400  # a run keeps its folder's time fresh, so an older one was left behind
 _POLL_S = 0.05
+EXIT_S = 1.0  # for a child that has left its result to end by itself
 
 
 @dataclass
@@ -206,6 +207,13 @@ def _watch(
                 break
             with contextlib.suppress(OSError):
                 os.utime(folder)  # in use
+            stop.wait(_POLL_S)
+        # A child on its way out is not cut off, so its own exit code is seen. The real one
+        # waits to be killed, and is after this moment; `stop` ends it at once.
+        leave_by = time.monotonic() + EXIT_S
+        while out.exists() and child.poll() is None and not stop.is_set():
+            if time.monotonic() >= leave_by:
+                break
             stop.wait(_POLL_S)
         exit_code = child.poll()
     finally:
