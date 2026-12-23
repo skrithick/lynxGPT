@@ -22,6 +22,7 @@ from lynxlib.llm.usage import DbUsageSink
 from lynxlib.records.settings import RecordSettings
 from lynxlib.registry.settings import RegistrySettings
 from lynxlib.retrieval.settings import RetrievalSettings
+from lynxlib.search.settings import SearchSettings
 from lynxlib.storage.settings import StorageSettings
 from lynxlib.web.settings import WebSettings
 
@@ -40,6 +41,7 @@ class Settings(
     CrawlSettings,
     AccountSettings,
     RegistrySettings,
+    SearchSettings,  # before RecordSettings, which it extends
     RecordSettings,
 ):
     """Every block's settings; an app adds its own by subclassing."""

@@ -8,17 +8,42 @@ from decimal import Decimal
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import DateTime, Index, Numeric, Text
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy import DDL, Boolean, Computed, DateTime, Index, Numeric, Text, event, select
+from sqlalchemy.dialects.postgresql import ARRAY, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from lynxlib.db import Base
 from lynxlib.documents.parsers import clean_list, clean_text, parse_posted, parse_salary
 from lynxlib.records.mixins import ChangeMixin, RecordMixin
 from lynxlib.records.record import InvalidRecord, RecordType, content_hash, record_id
+from lynxlib.registry.models import Site
+from lynxlib.search.filters import (
+    FilterDef,
+    FilterSet,
+    at_least,
+    contains,
+    equals,
+    has_all,
+    letters_contains,
+    since,
+)
+from lynxlib.search.queries import SearchType
 
 _FIELDS = ("title", "url", "company", "location", "salary_text", "posted_date",
            "description", "skills", "extra")  # fmt: skip
+
+# What the text search looks at, weighted. A generated column may only call an IMMUTABLE function.
+_TSV_FUNCTION = """
+CREATE OR REPLACE FUNCTION listing_tsv(
+    title text, company text, location text, skills text[], description text
+) RETURNS tsvector LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+    SELECT setweight(to_tsvector('english', coalesce(title, '')), 'A')
+        || setweight(to_tsvector('english', coalesce(company, '')), 'B')
+        || setweight(to_tsvector('english', coalesce(array_to_string(skills, ' '), '')), 'B')
+        || setweight(to_tsvector('english', coalesce(location, '')), 'C')
+        || setweight(to_tsvector('english', left(coalesce(description, ''), 20000)), 'D')
+$$
+"""
 
 
 class Listing(RecordMixin, Base):
@@ -36,6 +61,17 @@ class Listing(RecordMixin, Base):
     posted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     description: Mapped[str | None] = mapped_column(Text)
     skills: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")
+    # Filled by the tests of search; `normalize` leaves them empty.
+    job_type: Mapped[str | None] = mapped_column(Text)
+    remote: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    country: Mapped[str | None] = mapped_column(Text)
+    search_vector: Mapped[Any] = mapped_column(
+        TSVECTOR,
+        Computed("listing_tsv(title, company, location, skills, description)", persisted=True),
+    )
+
+
+event.listen(Listing.__table__, "before_create", DDL(_TSV_FUNCTION))
 
 
 class ListingChange(ChangeMixin, Base):
@@ -103,4 +139,45 @@ LISTINGS = RecordType(
     fill_once=("posted_date", "posted_at"),
     normalize=normalize,
     embed_text=embed_text,
+)
+
+
+def _site_id(slug: str) -> Any:
+    return select(Site.id).where(Site.slug == slug).scalar_subquery()
+
+
+FILTERS = FilterSet(
+    (
+        FilterDef("company", "str", "Company name contains this text", contains(Listing.company)),
+        FilterDef("location", "str", "Location contains this text", contains(Listing.location)),
+        FilterDef("job_type", "str", "Employment type", letters_contains(Listing.job_type)),
+        FilterDef("skills_all", "str_list", "Must list all of these", has_all(Listing.skills)),
+        FilterDef("remote", "bool", "Only remote or only on-site", equals(Listing.remote)),
+        FilterDef("country", "str", "Two-letter country code", equals(Listing.country, str.upper)),
+        FilterDef(
+            "min_salary",
+            "int",
+            "The top salary is at least this",
+            at_least(Listing.salary_max, Listing.salary_min),
+        ),
+        FilterDef(
+            "posted_after",
+            "date",
+            "Posted on or after this ISO date (YYYY-MM-DD)",
+            since(Listing.posted_at, Listing.first_seen_at),
+        ),
+        FilterDef("site", "str", "Site slug", equals(Listing.site_id, _site_id)),
+    )
+)
+
+SEARCH = SearchType(
+    kind=LISTINGS,
+    filters=FILTERS,
+    summary=("company", "location", "url", "salary_text", "posted_at", "remote"),
+    newest=("posted_at", "first_seen_at"),
+    title="title",
+    vector="search_vector",
+    fuzzy=("company",),
+    synonyms=(("intern", "interns", "internship", "internships"),),
+    body="description",
 )
