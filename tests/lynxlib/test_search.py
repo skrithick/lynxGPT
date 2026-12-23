@@ -399,14 +399,28 @@ async def test_exclusions_and_hyphenated_words(db: Database, clock: FixedClock) 
         ("java", "Platform Engineer", "A developer writing java"),
     ):
         await add_listing(db, sid, record_id, title, clock.now(), description=description)
-    for query in (
-        "developer -java",
-        "developer - - java",
-        "developer -- java",
-        "developer -!-java",
-    ):
-        assert await ids(db, query) == ["py"], query
+    assert await ids(db, "developer -java") == ["py"]
     assert await ids(db, "full-stack") == ["py"]
+
+
+@pytest.mark.parametrize("dash", [" - ", " -- ", " - - ", " -!-", "--", " \u2013 - ", " -"])
+async def test_dashes_that_exclude_nothing_are_spaces(
+    db: Database, clock: FixedClock, dash: str
+) -> None:
+    sid = await add_site(db, "solo")
+    await add_listing(db, sid, "n1", "Engineer Backend", clock.now(), description="remote")
+    query = f"engineer{dash}backend" if dash != " -" else "engineer backend -"
+    assert await ids(db, query) == ["n1"]
+
+
+async def test_an_exclusion_is_not_undone_by_looser_matching(
+    db: Database, clock: FixedClock
+) -> None:
+    sid = await add_site(db, "solo")
+    await add_listing(db, sid, "j", "Java Developer", clock.now(), description="writes java")
+    await add_listing(db, sid, "p", "Python Developer", clock.now(), description="writes python")
+    assert await ids(db, "developer -java") == ["p"]
+    assert await ids(db, "cobol wizard -java") == []
 
 
 async def test_a_search_of_only_stop_words_still_runs(db: Database, world: dict[str, int]) -> None:

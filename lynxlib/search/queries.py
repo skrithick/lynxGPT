@@ -49,9 +49,11 @@ Sort = Literal["relevance", "newest"]
 
 MAX_QUERY_CHARS = 1000
 _PLAIN_WORD = re.compile(r"[^\W_]+")
-# Each "-" excludes what follows, and `websearch_to_tsquery` gives up on some thirty in a row. It
+# Dashes that are punctuation: a run of them, or one with no word after it. Each "-" of a run
+# would exclude what follows, and `websearch_to_tsquery` gives up on some thirty in a row. It
 # skips these characters between them: white space, U+180E and the marks ! & ( ) < |.
-_DASHES = re.compile(r"-(?:[\s\u180e!&()<|]*-)+")
+_DASHES = re.compile(r"-(?:[\s\u180e!&()<|]*-)+|(?<!\w)-(?=\s|$)")
+_EXCLUSION = re.compile(r"(?<!\w)-\S")
 # PostgreSQL's english.stop: words that text search drops, so no synonym group may hold one.
 STOP_WORDS = frozenset(
     """i me my myself we our ours ourselves you your yours yourself yourselves he him his himself
@@ -259,10 +261,12 @@ async def keyword_search(
     """Full-text and trigram search; an empty query lists the newest records.
 
     Needs the `pg_trgm` extension. When no record has all the words of a phrase, those with any
-    of them are found instead. `total` counts every match, but is 0 on a page past the last.
+    of them are found instead. A search that excludes a word ("-word") gets neither that nor the
+    loose matching, which would bring the word back. `total` counts every match, but is 0 on a
+    page past the last.
     """
-    q = _DASHES.sub(lambda run: "-" + run[0].replace("-", ""), _check_query(query))
-    q = _one_word_each(st, q)
+    q = _one_word_each(st, _DASHES.sub(" ", _check_query(query)).strip())
+    excluding = _EXCLUSION.search(q) is not None
     for name, value in (("limit", limit), ("offset", offset), ("snippet_chars", snippet_chars)):
         _check_count(name, value)
     table = st.table
@@ -272,8 +276,11 @@ async def keyword_search(
     base = _select(st, filters, exclude_ids, total, *_extra(st, snippet_chars))
 
     def matching(words: ColumnElement[Any]) -> Select[Any]:
+        full_text = vector.bool_op("@@")(words)
+        if excluding:
+            return base.where(full_text)
         loose = [table.c[n].bool_op("%")(q) for n in st.fuzzy]
-        return base.where(or_(vector.bool_op("@@")(words), title.bool_op("%>")(q), *loose))
+        return base.where(or_(full_text, title.bool_op("%>")(q), *loose))
 
     async def run(statement: Select[Any], score: ColumnElement[Any] | None = None) -> SearchPage:
         order = [newest, table.c.id]
@@ -297,7 +304,7 @@ async def keyword_search(
         + func.similarity(shown, q, type_=Float)
     )
     page = await run(matching(every_word), score)
-    if page.items or " " not in q:
+    if page.items or excluding or " " not in q:
         return page
     if offset:  # past the last page of what has every word, or nothing has
         async with db.read() as s:
