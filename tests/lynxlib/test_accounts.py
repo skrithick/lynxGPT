@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
@@ -11,7 +13,8 @@ import pytest
 from fakeredis import aioredis
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import Delete, delete, func, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from lynxlib.accounts import passwords
 from lynxlib.accounts.guards import (
@@ -266,6 +269,94 @@ async def test_a_session_ended_while_being_cached_stays_ended(
     assert await accounts.authenticate(token) is None
 
 
+async def test_a_cached_session_does_not_outlive_the_session(
+    accounts: Accounts, cache: Cache, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token, _ = await accounts.register("c@example.com", PW)
+    write = cache.set_json
+    ttls: list[float] = []
+
+    async def record(key: str, value: Any, ttl_s: float) -> None:
+        ttls.append(ttl_s)
+        await write(key, value, ttl_s)
+
+    monkeypatch.setattr(cache, "set_json", record)
+    clock.advance(days=30, seconds=-100)
+    assert await accounts.authenticate(token) is not None
+    assert ttls == [100]
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_an_unconfirmed_cache_entry_is_dropped(
+    accounts: Accounts, cache: Cache, monkeypatch: pytest.MonkeyPatch, cancelled: bool
+) -> None:
+    token, _ = await accounts.register("c@example.com", PW)
+    read = accounts._session_row
+    reads: list[str] = []
+    reading_again = asyncio.Event()
+
+    async def fail_the_second(h: str, now: Any) -> Any:
+        reads.append(h)
+        if len(reads) == 1:
+            return await read(h, now)
+        reading_again.set()
+        if cancelled:
+            await asyncio.Event().wait()
+        raise ConnectionResetError
+
+    monkeypatch.setattr(accounts, "_session_row", fail_the_second)
+    task = asyncio.create_task(accounts.authenticate(token))
+    await reading_again.wait()
+    if cancelled:
+        task.cancel()
+    with pytest.raises(asyncio.CancelledError if cancelled else ConnectionResetError):
+        await task
+    assert await cache.get_json(cache.key("auth", reads[0])) is None
+
+
+async def test_a_login_during_deletion_leaves_no_cached_session(
+    engine: AsyncEngine,
+    db_url: str,
+    cache: Cache,
+    clock: FixedClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Needs two real connections, so what it writes is committed, and removed at the end.
+    db = Database.from_settings(settings(), url=db_url)
+    accounts = Accounts(db, cache, clock, settings())
+    email = f"{uuid.uuid4().hex}@example.com"
+    execute = AsyncSession.execute
+    logins: list[asyncio.Task[str]] = []
+
+    async def log_in() -> str:
+        token, _ = await accounts.login(email, PW)
+        assert await accounts.authenticate(token) is not None  # cached
+        return token
+
+    async def log_in_before_the_delete(
+        self: AsyncSession, statement: Any, *args: Any, **kwargs: Any
+    ) -> Any:
+        if isinstance(statement, Delete) and not logins:
+            logins.append(asyncio.create_task(log_in()))
+            await asyncio.wait(logins, timeout=1)  # it has to wait for the deletion
+        return await execute(self, statement, *args, **kwargs)
+
+    try:
+        _, user = await accounts.register(email, PW)
+        monkeypatch.setattr(AsyncSession, "execute", log_in_before_the_delete)
+        await accounts.delete_account(user.id, PW)
+        try:
+            token = await logins[0]
+        except Unauthorized:
+            return
+        assert await accounts.authenticate(token) is None
+    finally:
+        monkeypatch.undo()
+        async with db.session() as s, s.begin():
+            await s.execute(delete(User).where(User.email == email))
+        await db.dispose()
+
+
 # --- logins ---------------------------------------------------------------------------------
 
 
@@ -344,6 +435,27 @@ async def test_only_failed_logins_count_against_an_account(
         assert 1 <= refused.value.retry_after <= WINDOW
     assert (await cache.counters())["rate_limited:login_fail"] == 2
     await fail_logins(accounts, "other@x.com", 1)  # another account is not held back
+
+
+async def test_wrong_current_passwords_count_against_the_account(
+    db: Database, cache: Cache, clock: FixedClock
+) -> None:
+    accounts = Accounts(db, cache, clock, settings(rate_auth_per_email=3))
+    token, user = await accounts.register("victim@x.com", PW)
+    for _ in range(4):
+        await accounts.change_password(user.id, PW, PW, token)  # right ones never count
+    with pytest.raises(Unauthorized):
+        await accounts.change_password(user.id, "wrong password", NEW_PW, token)
+    with pytest.raises(Unauthorized):
+        await accounts.delete_account(user.id, "wrong password")
+    await fail_logins(accounts, "victim@x.com", 1)
+    with pytest.raises(TooManyRequests):
+        await accounts.change_password(user.id, PW, NEW_PW, token)
+    with pytest.raises(TooManyRequests):
+        await accounts.delete_account(user.id, PW)
+    with pytest.raises(TooManyRequests):
+        await accounts.login("victim@x.com", PW)
+    assert await count(db, User) == 1
 
 
 async def test_the_account_limit_can_be_turned_off(

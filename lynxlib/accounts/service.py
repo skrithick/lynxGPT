@@ -110,22 +110,7 @@ class Accounts:
         return token, AuthUser(uid, e, {})
 
     async def login(self, email: str, password: str) -> tuple[str, AuthUser]:
-        """A new session for the right password; refused after too many wrong ones.
-
-        The per-account limit is here, not in a route guard, so that no app can leave it out.
-        It stops password guessing spread over many IPs. Only failures count, so the owner can
-        still sign in while someone else guesses, until the failures reach the limit.
-        """
-        limit, window = self._settings.rate_auth_per_email, self._settings.rate_auth_window_s
-        who = _email_key(email)
-        if limit > 0:
-            failed, retry_after = await self._cache.used("login_fail", who, window)
-            if failed >= limit:
-                await self._cache.count("rate_limited:login_fail")
-                raise TooManyRequests(
-                    f"Too many failed logins for this account. Try again in {retry_after} seconds.",
-                    retry_after=retry_after,
-                )
+        """A new session for the right password; refused after too many wrong ones."""
         row = await self._by_email(email)
         # An unknown email is checked too, so the time taken does not tell which emails exist.
         stored = (
@@ -133,8 +118,7 @@ class Accounts:
             if row is not None
             else await asyncio.to_thread(dummy_hash, self._settings.scrypt_n)
         )
-        if not await _verify(password, stored) or row is None:
-            await self._cache.hit("login_fail", who, limit, window)
+        if not await self._try_password(email, password, stored) or row is None:
             raise Unauthorized(_BAD_LOGIN)
         async with self._db.session() as s, s.begin():
             # A password change since the check above has already ended the account's sessions,
@@ -172,21 +156,22 @@ class Accounts:
         if row is not None and use_cache:
             await self._cache.count("cache_miss:auth")
             ttl = min(ttl_s, (row.expires_at - now).total_seconds())
-            await self._cache.set_json(
-                key,
-                {
-                    "id": row.id,
-                    "email": row.email,
-                    "profile": row.profile,
-                    "is_admin": row.is_admin,
-                    "expires_at": row.expires_at.isoformat(),
-                },
-                ttl,
-            )
+            entry = {
+                "id": row.id,
+                "email": row.email,
+                "profile": row.profile,
+                "is_admin": row.is_admin,
+                "expires_at": row.expires_at.isoformat(),
+            }
             # A change made between the read and the write dropped the entry before it existed,
             # and would be hidden until the TTL ends. Reading again catches it: a later change
-            # drops the entry that is there now.
-            latest = await self._session_row(h, now)
+            # drops the entry that is there now. An entry that could not be checked goes too.
+            try:
+                await self._cache.set_json(key, entry, ttl)
+                latest = await self._session_row(h, now)
+            except BaseException:  # cancellation included
+                await self._cache.delete(key)
+                raise
             if latest != row:
                 await self._cache.delete(key)
                 row = latest
@@ -210,8 +195,7 @@ class Accounts:
 
     async def change_password(self, user_id: int, current: str, new: str, keep_token: str) -> None:
         """Set a new password and revoke every session except the caller's."""
-        if not await _verify(current, await self._password_hash(user_id)):
-            raise Unauthorized("current password is incorrect")
+        await self._require_password(user_id, current, "current password is incorrect")
         check_password(new)
         pw = await self._hash(new)
         async with self._db.session() as s, s.begin():
@@ -228,9 +212,11 @@ class Accounts:
         await self._forget_tokens(hashes)
 
     async def delete_account(self, user_id: int, password: str) -> None:
-        if not await _verify(password, await self._password_hash(user_id)):
-            raise Unauthorized("password is incorrect")
+        await self._require_password(user_id, password, "password is incorrect")
         async with self._db.session() as s, s.begin():
+            # Holds off a login until the account is gone, so that none can add a session
+            # that is missing from the list below and so stays cached.
+            await s.execute(select(User.id).where(User.id == user_id).with_for_update())
             ended = await s.scalars(
                 select(UserSession.token_hash).where(UserSession.user_id == user_id)
             )
@@ -287,10 +273,37 @@ class Accounts:
     async def _hash(self, password: str) -> str:
         return await asyncio.to_thread(hash_password, password, self._settings.scrypt_n)
 
-    async def _password_hash(self, user_id: int) -> str:
+    async def _try_password(self, email: str, password: str, stored: str) -> bool:
+        """Whether the password matches; refused after too many wrong ones for the account.
+
+        The limit is here, not in a route guard, so that no app can leave it out. It stops
+        password guessing spread over many IPs. Only wrong passwords count, so the owner can
+        still get in while someone else guesses, until the failures reach the limit.
+        """
+        limit, window = self._settings.rate_auth_per_email, self._settings.rate_auth_window_s
+        who = _email_key(email)
+        if limit > 0:
+            failed, retry_after = await self._cache.used("login_fail", who, window)
+            if failed >= limit:
+                await self._cache.count("rate_limited:login_fail")
+                raise TooManyRequests(
+                    "Too many wrong passwords for this account. "
+                    f"Try again in {retry_after} seconds.",
+                    retry_after=retry_after,
+                )
+        if await _verify(password, stored):
+            return True
+        await self._cache.hit("login_fail", who, limit, window)
+        return False
+
+    async def _require_password(self, user_id: int, password: str, refusal: str) -> None:
+        """For a signed-in user confirming a change with their current password."""
         async with self._db.read() as s:
-            stored = await s.scalar(select(User.password_hash).where(User.id == user_id))
-        return stored or ""
+            row = (
+                await s.execute(select(User.email, User.password_hash).where(User.id == user_id))
+            ).first()
+        if row is None or not await self._try_password(row.email, password, row.password_hash):
+            raise Unauthorized(refusal)
 
     async def _new_session(self, s: AsyncSession, user_id: int) -> str:
         token = secrets.token_urlsafe(32)

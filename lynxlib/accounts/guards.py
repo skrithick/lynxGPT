@@ -49,8 +49,8 @@ AdminUser = Annotated[AuthUser, Depends(require_admin)]
 
 
 async def limit_auth(request: Request, deps: DepsDep) -> None:
-    """Login and register attempts per client IP. Failed logins per account are limited by
-    `Accounts.login` itself."""
+    """Login and register attempts per client IP. Wrong passwords per account are limited by
+    `Accounts` itself."""
     s = deps.settings
     await enforce(
         deps, "auth_ip", client_ip(request, deps), s.rate_auth_per_ip, s.rate_auth_window_s
