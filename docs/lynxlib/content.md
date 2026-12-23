@@ -94,8 +94,11 @@ async def text_of(
 
 ## `lynxlib.storage`
 
-`FileStore(settings)` is one bucket of any S3-compatible service: `put`, `list_keys`, `delete`,
-`ensure_bucket`. All async. There is no method to read a file back yet.
+`FileStore(settings)` is one bucket of any S3-compatible service: `put`, `get`, `list_keys`,
+`delete`, `ensure_bucket`. All async.
+
+- `get(key)` returns the whole object as bytes, in memory, or None if there is no such object. Any
+  other failure raises `StorageError`.
 
 ## `lynxlib.retrieval`
 
@@ -150,7 +153,10 @@ async def ask(deps: Deps, question: str) -> Answer:
   they share cached answers.
 - A follow-up costs one extra small call, to rewrite it. The caller passes the history; the server
   keeps none.
-- Run one writing command per corpus at a time.
+- Run one writing command per corpus at a time: wrap it in `db.exclusive` (see
+  [foundations](foundations.md)).
+- `await corpus.reindex()` rebuilds the vector index, for after many chunks were replaced or
+  removed. All corpora share the index: searches and writes of every one wait while it runs.
 
 ## Known limits
 

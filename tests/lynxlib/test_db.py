@@ -10,7 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from conftest import MaskedUrl, NetworkBlocked, is_real_database, same_database
-from lynxlib.core.errors import ConfigError
+from lynxlib.core.errors import ConfigError, Conflict
 from lynxlib.db import Database, DbSettings, normalize_url
 from lynxlib.db import engine as engine_module
 
@@ -234,3 +234,125 @@ def test_a_failed_statement_does_not_show_its_values() -> None:
     url = "postgresql://u:p@localhost/x"
     db = Database.from_settings(DbSettings(_env_file=None, database_url=url))
     assert db.engine is not None and db.engine.sync_engine.hide_parameters
+
+
+# --- one holder at a time -------------------------------------------------------------------------
+
+
+@pytest.fixture
+async def other_process(db_url: str) -> AsyncIterator[Database]:
+    """A second `Database`, as another process would have."""
+    async for database in _pooled(db_url, 2):
+        yield database
+
+
+async def _is_free(db: Database, name: str) -> bool:
+    try:
+        async with db.exclusive(name):
+            return True
+    except Conflict:
+        return False
+
+
+async def test_a_held_name_is_refused_at_once(
+    pooled_five: Database, other_process: Database
+) -> None:
+    async with pooled_five.exclusive("x"):
+        for db in (pooled_five, other_process):
+            with pytest.raises(Conflict, match=r"^x is already running$"):
+                async with db.exclusive("x"):
+                    pass
+        async with other_process.exclusive("y"):
+            pass
+    assert await _is_free(other_process, "x")
+
+
+async def test_the_name_is_free_again_after_an_exception(
+    pooled: Database, other_process: Database
+) -> None:
+    with pytest.raises(ValueError, match="boom"):
+        async with pooled.exclusive("x"):
+            raise ValueError("boom")
+    assert await _is_free(other_process, "x")
+
+
+async def test_the_name_is_free_again_after_cancellation(
+    pooled: Database, other_process: Database
+) -> None:
+    held = asyncio.Event()
+
+    async def work() -> None:
+        async with pooled.exclusive("x"):
+            held.set()
+            await asyncio.sleep(60)
+
+    task = asyncio.create_task(work())
+    waiting = asyncio.create_task(held.wait())
+    await asyncio.wait({task, waiting}, return_when=asyncio.FIRST_COMPLETED)
+    if task.done():
+        waiting.cancel()
+        task.result()  # it never got the lock: show why
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await _is_free(other_process, "x")
+    assert pooled.engine is not None
+    assert pooled.engine.pool.checkedout() == 0  # type: ignore[attr-defined]
+
+
+async def test_the_lock_outlives_the_idle_timeout_and_leaves_it_as_it_was(
+    pooled: Database, other_process: Database
+) -> None:
+    async with pooled.session() as s, s.begin():
+        await s.execute(text("SET idle_in_transaction_session_timeout = '100ms'"))
+    async with pooled.exclusive("x"):
+        await asyncio.sleep(0.4)
+        assert not await _is_free(other_process, "x")
+    async with pooled.read() as s:  # the pool's only connection: the one that held the lock
+        assert await s.scalar(text("SHOW idle_in_transaction_session_timeout")) == "100ms"
+
+
+async def _kill_lock_holder(killer: AsyncEngine) -> None:
+    holders = text(
+        "SELECT pg_terminate_backend(pid, 5000) FROM pg_locks WHERE locktype = 'advisory'"
+        " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+    )
+    async with killer.connect() as c:
+        assert (await c.execute(holders)).scalars().all() == [True]
+
+
+async def test_a_lost_lock_connection_does_not_hide_the_error_of_the_work(
+    pooled: Database, engine: AsyncEngine
+) -> None:
+    async def work() -> None:
+        async with pooled.exclusive("x"):
+            await _kill_lock_holder(engine)
+            raise ValueError("boom")
+
+    with pytest.raises(ValueError, match="boom"):
+        await work()
+    assert pooled.engine is not None
+    assert pooled.engine.pool.checkedout() == 0  # type: ignore[attr-defined]
+    assert await _is_free(pooled, "x")
+
+
+async def test_work_that_finished_is_not_failed_by_a_lost_lock_connection(
+    pooled: Database, engine: AsyncEngine
+) -> None:
+    async with pooled.exclusive("x"):
+        await _kill_lock_holder(engine)
+    assert await _is_free(pooled, "x")
+
+
+async def test_exclusive_on_a_shared_connection(db: Database) -> None:
+    async with db.exclusive("x"):
+        with pytest.raises(Conflict, match="x is already running"):
+            async with db.exclusive("x"):
+                pass
+        async with db.exclusive("y"):
+            pass
+        assert not await _is_free(db, "x")  # the refusal above did not free it
+    with pytest.raises(ValueError, match="boom"):
+        async with db.exclusive("x"):
+            raise ValueError("boom")
+    assert await _is_free(db, "x")

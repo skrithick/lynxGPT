@@ -276,6 +276,13 @@ class Corpus:
         async with self._db.read() as s:
             return await s.scalar(query) or 0
 
+    async def reindex(self) -> None:
+        """Rebuild the vector index, which all corpora share. Searches wait while it runs."""
+        async with self._db.session() as s, s.begin():
+            # Building takes longer than a hosted database allows one statement.
+            await s.execute(text("SET LOCAL statement_timeout = 0"))
+            await s.execute(text("REINDEX INDEX chunk_embedding_idx"))
+
     async def reembed(self, *, batch: int = 50) -> int:
         """Embed again the stored text whose vector is from another model; return how many.
 

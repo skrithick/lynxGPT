@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import subprocess
 import sys
 import threading
@@ -13,7 +14,7 @@ from typing import Any
 
 import boto3
 import pytest
-from botocore.exceptions import ClientError, EndpointConnectionError
+from botocore.exceptions import ClientError, EndpointConnectionError, ResponseStreamingError
 
 from lynxlib.core.errors import ConfigError, LynxError
 from lynxlib.storage import FileStore, StorageError, StorageSettings
@@ -345,3 +346,84 @@ async def test_a_rejected_key_is_a_storage_error(server: tuple[str, type[_Handle
 def test_importing_does_not_load_boto3(module: str) -> None:
     check = f"import sys, {module}; sys.exit(bool({{'boto3', 'botocore'}} & set(sys.modules)))"
     assert subprocess.run([sys.executable, "-c", check], check=False).returncode == 0
+
+
+# --- reading back ---------------------------------------------------------------------------------
+
+
+class FakeBucket(FakeS3):
+    """Keeps what is put, and answers for a missing key as S3 does."""
+
+    def __init__(self, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.objects: dict[str, bytes] = {}
+
+    def put_object(self, **kw: Any) -> None:
+        super().put_object(**kw)
+        self.objects[kw["Key"]] = kw["Body"]
+
+    def get_object(self, **kw: Any) -> dict[str, Any]:
+        self._call("get_object", kw)
+        if kw["Key"] not in self.objects:
+            raise client_error("NoSuchKey")
+        return {"Body": io.BytesIO(self.objects[kw["Key"]])}
+
+
+async def test_get_returns_what_put_stored() -> None:
+    files = store(FakeBucket())
+    await files.put("pages/a.html", "<p>\u00e9</p>")
+    await files.put("pages/empty", b"")
+    assert await files.get("pages/a.html") == "<p>\u00e9</p>".encode()
+    assert await files.get("pages/empty") == b""
+
+
+async def test_get_of_a_missing_object_is_none() -> None:
+    assert await store(FakeBucket()).get("nothing") is None
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (client_error("AccessDenied"), "AccessDenied"),
+        (client_error("NoSuchBucket"), "NoSuchBucket"),
+        (client_error("404"), "404"),  # a wrong endpoint, not a missing object
+        (EndpointConnectionError(endpoint_url="http://127.0.0.1:9"), "EndpointConnectionError"),
+    ],
+)
+async def test_a_failed_get_is_a_storage_error(error: Exception, code: str) -> None:
+    with pytest.raises(StorageError) as caught:
+        await store(FakeBucket(failing={"get_object": error})).get("a.html")
+    assert caught.value.__cause__ is error
+    assert all(part in caught.value.message for part in ("get", "a.html", code))
+
+
+async def test_a_body_that_breaks_off_is_a_storage_error() -> None:
+    class Broken(io.BytesIO):
+        def read(self, *args: Any) -> bytes:
+            raise ResponseStreamingError(error="reset")
+
+    class Cut(FakeS3):
+        def get_object(self, **kw: Any) -> dict[str, Any]:
+            return {"Body": Broken()}
+
+    with pytest.raises(StorageError, match="ResponseStreamingError"):
+        await store(Cut()).get("a")
+
+
+async def test_the_real_client_reads_an_object_and_knows_a_missing_one(
+    server: tuple[str, type[_Handler]],
+) -> None:
+    url, handler = server
+
+    def do_get(self: _Handler) -> None:
+        found = self.path.endswith("/there")
+        reply = b"%PDF" if found else b"<Error><Code>NoSuchKey</Code><Message>no</Message></Error>"
+        self.send_response(200 if found else 404)
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+
+    handler.do_GET = do_get  # type: ignore[attr-defined]
+    files = FileStore(settings(storage_endpoint=url))
+    assert await files.get("there") == b"%PDF"
+    assert await files.get("gone") is None

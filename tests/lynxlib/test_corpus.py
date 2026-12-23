@@ -517,6 +517,46 @@ async def test_version_counts_two_writers(pooled: Database) -> None:
             await s.execute(delete(CorpusVersion).where(CorpusVersion.name == name))
 
 
+# --- rebuilding the index -------------------------------------------------------------------------
+
+
+async def _index_file(db: Database) -> int:
+    async with db.read() as s:
+        query = "SELECT pg_relation_filenode('chunk_embedding_idx')"
+        return int(str(await s.scalar(text(query))))
+
+
+async def test_search_works_after_the_index_is_rebuilt(db: Database, app_tables: None) -> None:
+    corpus = make(db, articles=ARTICLES)
+    await add(db, article(1), article(2))
+    await add(db, row(1, "alpha"), row(2, "beta"))
+    before = await _index_file(db)
+    await corpus.reindex()
+    assert await _index_file(db) != before
+    assert [h.item_id for h in await corpus.search("beta", top_k=1)] == [2]
+
+
+async def test_reindex_is_not_cut_off_by_the_statement_timeout(db: Database) -> None:
+    rng = random.Random(1)
+    await add(
+        db, *(row(i, f"c{i}", vector=[rng.random() for _ in range(EMBED_DIM)]) for i in range(1000))
+    )
+    async with db.session() as s, s.begin():
+        await s.execute(text("SET LOCAL statement_timeout = '50ms'"))
+    await make(db).reindex()
+
+
+async def test_reindex_leaves_no_setting_behind(pooled: Database) -> None:
+    async def timeout() -> str:
+        async with pooled.read() as s:
+            return str(await s.scalar(text("SHOW statement_timeout")))
+
+    async with pooled.session() as s, s.begin():
+        await s.execute(text("SET statement_timeout = '37s'"))
+    await make(pooled).reindex()
+    assert await timeout() == "37s"
+
+
 # --- settings and migrations ----------------------------------------------------------------------
 
 

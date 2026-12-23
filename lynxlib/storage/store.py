@@ -55,6 +55,19 @@ class FileStore:
             ),
         )
 
+    async def get(self, key: str) -> bytes | None:
+        """The whole object, or None if there is none under `key`."""
+
+        def read(s3: Any) -> bytes | None:
+            try:
+                return bytes(s3.get_object(Bucket=self._bucket, Key=key)["Body"].read())
+            except Exception as exc:
+                if _error_code(exc) == "NoSuchKey":
+                    return None
+                raise
+
+        return await asyncio.to_thread(self._call, "get", key, read)
+
     async def list_keys(self, prefix: str = "") -> list[str]:
         def every_page(s3: Any) -> list[str]:
             pages = s3.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix)

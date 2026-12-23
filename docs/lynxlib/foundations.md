@@ -69,6 +69,12 @@ async def names(db: Database) -> list[str]:
 ```
 
 - `db.session()` without `s.begin()` or a commit saves nothing.
+- `async with db.exclusive("myapp crawl"):` lets one holder at a time run, across all processes of
+  the database. A second one gets `Conflict` ("myapp crawl is already running") at once; it does not
+  wait. Use it around a whole writing command, with a name that starts with the app's. It takes one
+  pooled connection for the whole block, and a process that dies lets go. If that connection drops
+  partway, the lock is gone: the block carries on and only logs `db.lock_lost` when it ends. With
+  `Database.for_connection` (tests) the name is held within that object only.
 - `await db.background(coro)` starts a write nobody waits for; closing the database waits for it.
 - A pasted Postgres URL works as is (`normalize_url`). Supabase always gets TLS, and its transaction
   pooler (port 6543) is refused, because it breaks advisory locks: use the session pooler, port 5432.

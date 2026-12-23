@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Coroutine
+from collections.abc import AsyncIterator, Coroutine
+from contextlib import asynccontextmanager
 from typing import Any
 
 from sqlalchemy import event, text
@@ -17,7 +18,11 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from lynxlib.core.errors import Conflict
+from lynxlib.core.log import get_logger
 from lynxlib.db.settings import DbSettings
+
+log = get_logger("db")
 
 # A ping is three round trips and a request checks out twice, so at a hosted database's latency
 # pinging every checkout costs over a second per request. Only a connection left idle gets one.
@@ -42,6 +47,16 @@ def _ping_when_idle(engine: AsyncEngine) -> None:
             raise DisconnectionError(str(exc)) from exc  # the pool retries on a new connection
 
 
+async def _release(conn: AsyncConnection) -> None:
+    """End the lock's transaction, which frees the lock, and give the connection back."""
+    try:
+        await conn.rollback()
+    except Exception as exc:  # the connection is gone, and the lock with it
+        log.warning("db.lock_lost", "A lock's connection was lost", error=type(exc).__name__)
+        await conn.invalidate()
+    await conn.close()
+
+
 class Database:
     def __init__(
         self,
@@ -53,6 +68,7 @@ class Database:
         self._read = read
         self.engine = engine
         self._pending: set[asyncio.Task[Any]] = set()
+        self._held: set[str] = set()  # `exclusive` names, where there is no engine
 
     @classmethod
     def from_settings(cls, s: DbSettings, url: str | None = None) -> Database:
@@ -88,6 +104,37 @@ class Database:
     def read(self) -> AsyncSession:
         """Autocommit session for reads: no BEGIN/COMMIT round trips."""
         return self._read()
+
+    @asynccontextmanager
+    async def exclusive(self, name: str) -> AsyncIterator[None]:
+        """Hold `name` for the block, against every process that uses this database.
+
+        Raises `Conflict` at once if it is held. It takes one pooled connection until the block
+        ends. A database made by `for_connection` has only one connection, so there the name is
+        held against users of this object alone.
+        """
+        busy = f"{name} is already running"
+        if self.engine is None:
+            if name in self._held:
+                raise Conflict(busy)
+            self._held.add(name)
+            try:
+                yield
+            finally:
+                self._held.discard(name)
+            return
+        conn = await self.engine.connect()
+        try:
+            # The one transaction that stays open during slow work: the lock has to last as long
+            # as that work, and a transaction's lock, unlike a session's, holds through a pooler
+            # and frees itself if the process dies. It writes nothing. SET LOCAL ends with it.
+            await conn.execute(text("SET LOCAL idle_in_transaction_session_timeout = 0"))
+            lock = text("SELECT pg_try_advisory_xact_lock(hashtextextended(:name, 0))")
+            if not await conn.scalar(lock, {"name": name}):
+                raise Conflict(busy)
+            yield
+        finally:
+            await asyncio.shield(_release(conn))  # a second cancellation must not stop this
 
     async def background(self, work: Coroutine[Any, Any, Any]) -> asyncio.Task[Any] | None:
         """Start a write nobody should wait for; `dispose` waits for it instead.
