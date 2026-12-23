@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -44,6 +45,14 @@ class SiteEntry(BaseModel):
             raise ValueError("must be an absolute http(s) URL")
         return v.strip()
 
+    # After `_http_url`, so that it sees a URL with its surrounding space already removed.
+    @field_validator("name", "url")
+    @classmethod
+    def _printable(cls, v: str) -> str:
+        if any(unicodedata.category(c) == "Cc" for c in v):
+            raise ValueError("must not contain control characters")
+        return v
+
     @property
     def slug(self) -> str:
         return slugify(self.name)
@@ -56,7 +65,9 @@ def _read_yaml(path: Path) -> Any:
         raise UsageError(f"cannot read {path}: {exc}") from exc
     try:
         return yaml.safe_load(text)
-    # Not only `YAMLError`: a bad date, a bad tagged value or deep nesting raise built-in errors.
+    except yaml.YAMLError as exc:  # its message gives the line and column
+        raise UsageError(f"{path} is not valid YAML: {exc}") from exc
+    # A bad date, a bad tagged value or deep nesting raise built-in errors, some with no message.
     except Exception as exc:
         raise UsageError(f"{path} is not valid YAML: {exc!r}") from exc
 

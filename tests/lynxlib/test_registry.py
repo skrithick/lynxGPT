@@ -124,6 +124,27 @@ def test_invalid_files_are_refused(tmp_path: Path, body: str, fragment: str) -> 
     assert fragment in e.value.message
 
 
+def test_a_syntax_error_says_where_it_is(tmp_path: Path) -> None:
+    body = "sites:\n  - name: Acme\n    url: 'https://acme.com'\n   bad: [\n"
+    with pytest.raises(UsageError, match=r"line 4, column 4"):
+        load_sites_file(write(tmp_path, body))
+
+
+@pytest.mark.parametrize(
+    ("item", "where"),
+    [
+        ('{name: "A\\0", url: "https://a.com"}', "sites[0].name"),
+        ('{name: "A\\nB", url: "https://a.com"}', "sites[0].name"),
+        ('{name: A, url: "https://a.com/\\0"}', "sites[0].url"),
+        ('{name: A, url: "https://a.com/x\\ty"}', "sites[0].url"),
+    ],
+)
+def test_control_characters_are_refused(tmp_path: Path, item: str, where: str) -> None:
+    with pytest.raises(UsageError) as e:
+        load_sites_file(write(tmp_path, f"sites: [{item}]"))
+    assert f"{where}: Value error, must not contain control characters" in e.value.message
+
+
 @pytest.mark.parametrize("case", ["missing", "a_folder", "not_utf8"])
 def test_unreadable_files_are_refused(tmp_path: Path, case: str) -> None:
     path = {"missing": tmp_path / "nope.yaml", "a_folder": tmp_path}.get(case)
@@ -193,6 +214,20 @@ async def test_only_a_new_url_sends_a_site_back_to_be_crawled(
     moved = [entry("Acme", "https://acme.com/list?level=entry", 2)]
     await sync_sites(db, moved, default_interval=24, now=clock.now())
     assert (await site(db)).status == "pending"
+
+
+@pytest.mark.parametrize("status", ["needs_review", "disabled"])
+async def test_sync_leaves_the_state_of_a_site_alone(
+    db: Database, clock: FixedClock, status: str
+) -> None:
+    await sync_sites(db, [entry("Acme")], default_interval=24, now=clock.now())
+    async with db.session() as s, s.begin():
+        row = await find_site(s, "acme")
+        row.status, row.last_good_count = status, 40
+    for entries in ([entry("Acme")], [entry("ACME", interval_hours=2)]):
+        await sync_sites(db, entries, default_interval=24, now=clock.now())
+        found = await site(db)
+        assert (found.status, found.last_good_count) == (status, 40)
 
 
 async def test_sync_of_no_entries(db: Database, clock: FixedClock) -> None:
@@ -336,7 +371,10 @@ async def test_two_syncs_at_once(pooled: tuple[Database, str], clock: FixedClock
         rows = await sync_sites(db, order, default_interval=24, now=clock.now())
         return [r.action for r in rows]
 
-    queued = text("SELECT count(*) FROM pg_locks WHERE NOT granted")
+    queued = text(
+        "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database "
+        "WHERE NOT l.granted AND d.datname = current_database()"
+    )
     async with db.session() as blocker:
         # Holds back inserts but not reads, so that both syncs are under way before either writes.
         await blocker.execute(text("LOCK TABLE sites IN EXCLUSIVE MODE"))
