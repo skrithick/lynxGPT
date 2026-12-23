@@ -8,6 +8,7 @@ from typing import Self
 
 from pydantic import field_validator
 
+from lynxlib.accounts.settings import AccountSettings
 from lynxlib.cache import Cache, CacheSettings
 from lynxlib.core.clock import Clock, SystemClock
 from lynxlib.core.log import configure_logging, get_logger
@@ -35,6 +36,7 @@ class Settings(
     StorageSettings,
     RetrievalSettings,
     CrawlSettings,
+    AccountSettings,
 ):
     """Every block's settings; an app adds its own by subclassing."""
 
