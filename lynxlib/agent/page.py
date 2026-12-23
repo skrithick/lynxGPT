@@ -7,6 +7,7 @@ What a page says is data: it is cut to size here and nothing in it is run.
 from __future__ import annotations
 
 import contextlib
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -142,6 +143,51 @@ _VIEW_JS = """([chars, count]) => {
     .replace(/[ \\t]+/g, ' ').replace(/\\s*\\n\\s*/g, '\\n').trim().slice(0, chars);
   return {found, info, text};
 }"""
+
+
+# Words of controls that send something or sign someone in; "Apply filters" only narrows a list.
+_UNSAFE_WORDS = re.compile(
+    r"\b(apply(?!\s*(?:filters?|search)\b)|sign[\s-]?(?:in|up|on)|log[\s-]?(?:in|on)|register"
+    r"|submit|create (?:an )?account|send (?:my |your )?application)",
+    re.I,
+)
+# What a click or the Enter key on an element would reach: its kind and its words.
+_CONTROL_JS = """(element, enter) => {
+  const el = element.closest('button,input,select,textarea,a,label,[role=button]') || element;
+  const form = enter ? element.form || element.closest('form') : null;
+  const root = form || el;
+  const nodes = [root, ...root.querySelectorAll('input,button,img,[aria-label]')];
+  const secret = nodes.some(n => n.tagName === 'INPUT' && (n.type === 'password'
+    || n.type === 'file'));
+  const submits = n => (n.tagName === 'INPUT' && (n.type === 'submit' || n.type === 'image'))
+    || (n.tagName === 'BUTTON' && n.type === 'submit' && !!n.form);
+  const pressed = n => n.tagName === 'BUTTON'
+    || (n.tagName === 'INPUT' && ['button', 'submit', 'reset'].includes(n.type));
+  const spoken = form ? nodes.filter(submits) : nodes;
+  const words = spoken.map(n => [n.tagName === 'FORM' ? '' : n.innerText,
+    pressed(n) ? n.value : '', n.getAttribute('aria-label'), n.getAttribute('title'),
+    n.getAttribute('alt')].filter(Boolean).join(' ')).join(' ');
+  return {secret, words: words.replace(/\\s+/g, ' '), submit: !form && nodes.some(submits),
+    post: !!form && (form.getAttribute('method') || '').toLowerCase() === 'post'};
+}"""
+
+
+async def unsafe_control(handle: ElementHandle, *, enter: bool = False) -> str | None:
+    """Why `handle` must not be clicked, or with `enter` have Enter pressed in it; None if it may.
+
+    Refused are submit, sign-in and apply controls, password and file fields, and Enter in a form
+    that posts, holds such a field or is sent by such a control.
+    """
+    found: dict[str, Any] = await handle.evaluate(_CONTROL_JS, enter)
+    if found["secret"]:
+        return "it is a password or file field, or its form has one"
+    if found["submit"]:
+        return "it submits a form"
+    if found["post"]:
+        return "Enter would send a form"
+    if word := _UNSAFE_WORDS.search(found["words"]):
+        return f"it is a '{word.group(0)}' control"
+    return None
 
 
 @dataclass

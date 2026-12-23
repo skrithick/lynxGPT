@@ -10,6 +10,8 @@
     /captcha/   nearly empty, with a visible CAPTCHA frame
     /blocked/   403 and a challenge unless the browser is a headed Chrome
     /jsfill/    an empty shell that fills itself after a moment
+    /traps/     controls an explorer must not use, and links that lead elsewhere
+    /long/      a very long page
     /redirect?u=URL   302 to URL ; /attack?u=URL frames and fetches URL
 
 Every listing has a detail page, /<section>/items/<n>, that shows its title. `TOTAL` listings.
@@ -167,6 +169,22 @@ class _Handler(BaseHTTPRequestHandler):
                 "<div id='root'></div><script>setTimeout(()=>{document.getElementById('root')"
                 f".innerHTML={json.dumps('<ul>' + _cards('jsfill', 1) + '</ul>')}}},800)</script>"
             )
+        elif path == "/traps/":
+            away = f"http://localhost:{port}/board/"
+            self._send(
+                _page(
+                    "<button onclick=\"fetch('/applied')\">Apply now</button>"
+                    "<form method='post'><input name='user' placeholder='Name'>"
+                    "<input type='password' placeholder='Secret'><button>Go</button></form>"
+                    f"<a href='/redirect?u={away}'>Moved page</a>"
+                    f"<a href='{away}' target='_blank'>Partner page</a>"
+                    "<a href='/cards/' target='_blank'>Our cards</a>"
+                )
+            )
+        elif path == "/long/":
+            words = "<p>" + "many more words here " * 3000 + "</p>"
+            links = "".join(f"<a href='/long/?n={n}'>Entry number {n}</a> " for n in range(500))
+            self._send(_page(links + words))
         elif path == "/redirect":
             self.send_response(302)
             self.send_header("Location", query["u"])
