@@ -11,6 +11,7 @@ from pydantic import field_validator
 from lynxlib.cache import Cache, CacheSettings
 from lynxlib.core.clock import Clock, SystemClock
 from lynxlib.core.log import configure_logging, get_logger
+from lynxlib.crawl.settings import CrawlSettings
 from lynxlib.db import Database
 from lynxlib.db.settings import DbSettings
 from lynxlib.documents.settings import DocumentSettings
@@ -33,6 +34,7 @@ class Settings(
     DocumentSettings,
     StorageSettings,
     RetrievalSettings,
+    CrawlSettings,
 ):
     """Every block's settings; an app adds its own by subclassing."""
 
