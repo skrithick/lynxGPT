@@ -72,8 +72,9 @@ async def results(
 - `semantic_search` needs embedded rows, and raises `SemanticUnavailable` when it cannot work: fall back
   to keyword search.
 - `get_record` gives one row with its latest changes; `recent_changes` is the feed over all.
-- `search_tools(st, settings, noun="listing", ...)` offers the same to a model. Limits that the user
-  must not escape go in `forced_filters`, not in the prompt.
+- `search_tools(st, settings, noun="listing", ...)` offers the same to a model. `forced_filters`
+  binds both searches whatever the model asks for, but `get_<noun>` and `recent_changes` still reach
+  every record: it is a preference, not access control.
 
 ## `lynxlib.chat`
 

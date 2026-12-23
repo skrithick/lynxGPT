@@ -4,6 +4,15 @@ LynxGPT is a platform for students of NIT Trichy: answers from scraped institute
 updates and job tracking. This file is context for AI coding tools. Read it first, then only the
 page of `docs/lynxlib/` that covers what you are working on.
 
+**`docs/guidelines.md` is binding. Read it before you write or change any code here.**
+
+| Page | Read it when |
+| --- | --- |
+| [guidelines](docs/guidelines.md) | always: how apps use the library, and how to extend it |
+| [architecture](docs/architecture.md) | adding an app, a route, a table or `server.py` |
+| [NITT plan](docs/nitt.md) | working on the NITT app |
+| [Jobs API](docs/jobs-api.md) | working on the Jobs app's routes |
+
 ## State of the repository
 
 - `lynxlib/`: the shared library. Complete, and all there is so far.
@@ -12,14 +21,14 @@ page of `docs/lynxlib/` that covers what you are working on.
   one port under `/api/nitt` and `/api/jobs`. They do not exist yet. Do not assume they do.
 - There is no frontend, no Docker and no admin dashboard here. Do not add them unasked.
 
-## Rules
+## Rules in short
 
 1. Apps import `lynxlib`. `lynxlib` never imports an app, and the apps never import each other.
 2. Nothing in `lynxlib` knows what it is used for. An app passes in its tables, fields, prompts,
    site rules and wording. The words "nitt", "job" and "notice" may not even occur in it
    (`tests/lynxlib/test_boundaries.py` checks). Say "record", "item", "page" or "listing".
-3. Before writing a helper in an app, look at the table below: it probably exists. If two apps
-   would need it, it belongs in the library, in neutral terms.
+3. Apps are built only from `lynxlib`. If it lacks something, extend the library in neutral terms,
+   without changing what existing calls do, and update its docs in the same commit.
 4. Only `lynxlib/llm/client.py` talks to a model provider. Everything else takes an `LLMClient`.
 5. No database transaction or connection is held during a network call, a model call or a script.
    Do the slow work first, then write in one short transaction.

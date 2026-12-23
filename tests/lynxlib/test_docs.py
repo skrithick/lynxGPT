@@ -13,7 +13,11 @@ from lynxlib.deps import Settings
 
 ROOT = Path(__file__).resolve().parents[2]
 ENTRY = ROOT / "AGENTS.md"
-PAGES = [ENTRY, *sorted((ROOT / "docs" / "lynxlib").glob("*.md"))]
+PAGES = [
+    ENTRY,
+    *sorted((ROOT / "docs").glob("*.md")),
+    *sorted((ROOT / "docs/lynxlib").glob("*.md")),
+]
 _CODE = re.compile(r"^```python\n(.*?)^```$", re.MULTILINE | re.DOTALL)
 _LINK = re.compile(r"\]\(([^)#]+)\)")
 _FILE = re.compile(r"`((?:lynxlib|tests|migrations)/[\w./]+)`")
