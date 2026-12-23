@@ -26,7 +26,7 @@ def notice_links(html: str) -> list[str]:
         items = heading.find_next_sibling("ul")
         for a in items.find_all("a", href=True) if items else []:
             url = absolute_url(SITE_URL, str(a["href"]))  # relative to the site, not the list
-            if url and url.startswith(("http://", "https://")) and not url.endswith("/"):
+            if url and url.lower().startswith(("http://", "https://")) and not url.endswith("/"):
                 links.append(url)
     return list(dict.fromkeys(links))
 

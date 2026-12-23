@@ -22,6 +22,7 @@ LISTING = """
     <li><a href="http://[broken">broken</a></li>
     <li><a href="">empty</a></li>
     <li><a href="relative.html">relative</a></li>
+    <li><a href="HTTP://example.org/shout.pdf">capitals</a></li>
   </ul>
   <h3>June</h3><p>Older</p><ul><li><a href="/home/n/4.html">four</a></li></ul>
   <h3>May</h3>
@@ -35,6 +36,7 @@ def test_notice_links_of_a_list() -> None:
         "https://www.nitt.edu/home/n/2.html",
         "http://example.org/three.pdf",
         "https://www.nitt.edu/relative.html",  # against the site, not the list, as before
+        "HTTP://example.org/shout.pdf",
         "https://www.nitt.edu/home/n/4.html",
     ]
 

@@ -6,6 +6,8 @@ from __future__ import annotations
 from lynxlib.crawl import CrawlRules, classify
 
 SITE_URL = "https://www.nitt.edu"
+# Where notices and their files may be fetched from, subdomains included. A crawl stays narrower.
+SITE_DOMAINS = ("nitt.edu",)
 NOTICES_URL = f"{SITE_URL}/home/academics/notices/"
 PREVIOUS_NOTICES_URL = f"{NOTICES_URL}previous_notices/"
 CONTENT = "div.inner-content"  # the main content of a page, without menus and footers

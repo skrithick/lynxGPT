@@ -12,11 +12,12 @@ from lynxlib.core.clock import FixedClock
 from lynxlib.db import Database
 from lynxlib.deps import Deps, Settings, build_deps
 from lynxlib.documents import Converter
-from lynxlib.fetch import Fetcher, FetchError
+from lynxlib.fetch import Fetcher, FetchError, is_allowed_host
 from lynxlib.llm.fake import FakeLLM
 from lynxlib.storage import FileStore
 from nitt.app import Nitt
 from nitt.models import Notice, SitePage
+from nitt.rules import RULES, SITE_DOMAINS
 from nitt.settings import NittSettings
 
 NOW = datetime(2026, 12, 23, 6, 0, tzinfo=UTC)
@@ -39,7 +40,7 @@ async def test_building_it_connects_to_nothing() -> None:
         assert app.corpus.name == "nitt"
 
 
-async def test_the_default_fetcher_stays_on_the_site() -> None:
+async def test_the_default_fetcher_stays_on_the_institute_domain() -> None:
     async with build_deps(Settings(database_url=UNREACHABLE)) as deps:
         app = Nitt(deps)
         with app.fetcher() as fetcher, app.fetcher() as another:
@@ -49,6 +50,11 @@ async def test_the_default_fetcher_stays_on_the_site() -> None:
             for url in ("https://example.org/", "https://nitt.edu.example.org/a.pdf"):
                 with pytest.raises(FetchError, match="domain not allowed"):
                     fetcher.get(url)
+            # Asked of the fetcher's own list: a request that is let through would need a network.
+            assert fetcher._allowed == list(SITE_DOMAINS)
+            for host in ("www.nitt.edu", "nitt.edu", "library.nitt.edu"):
+                assert is_allowed_host(f"https://{host}/a.pdf", fetcher._allowed), host
+        assert RULES.allowed_domains == ("www.nitt.edu",)  # the crawl stays narrower
         first, second = app.converter(), app.converter()
         assert isinstance(first, Converter)
         assert first is not second

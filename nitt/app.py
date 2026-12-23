@@ -10,7 +10,7 @@ from lynxlib.fetch import Fetcher
 from lynxlib.retrieval import Corpus, Source
 from lynxlib.storage import FileStore
 from nitt.models import Notice, SitePage
-from nitt.rules import RULES
+from nitt.rules import SITE_DOMAINS
 from nitt.settings import NittSettings
 
 
@@ -43,12 +43,10 @@ class Nitt:
         self._converter = converter
 
     def fetcher(self) -> Fetcher:
-        """A new client for the institute's site only. The caller closes it."""
+        """A new client for the institute's domain only. The caller closes it."""
         if self._fetcher:
             return self._fetcher()
-        return Fetcher(
-            self.deps.settings, allowed_domains=RULES.allowed_domains, delay_s=0.1, per_host=6
-        )
+        return Fetcher(self.deps.settings, allowed_domains=SITE_DOMAINS, delay_s=0.1, per_host=6)
 
     def converter(self) -> Converter:
         """A new one for each run, as `Converter` asks. The caller closes it."""
