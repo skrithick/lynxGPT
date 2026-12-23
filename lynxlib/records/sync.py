@@ -231,7 +231,9 @@ async def sync(
         if changes:
             stamp = {"scrape_run_id": run_id, "site_id": site_id, "created_at": now}
             await s.execute(insert(kind.change_model), [{**c, **stamp} for c in changes])
-        site.last_good_count = res.valid
+        # Records that could not be read say nothing about how many the site has.
+        floor = 0 if all_read else site.last_good_count or 0
+        site.last_good_count = max(res.valid, floor)
         site.last_run_at = now
         site.next_run_at = now + timedelta(hours=site.scrape_interval_hours)
         site.unreachable_streak = 0

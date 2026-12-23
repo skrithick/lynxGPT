@@ -393,6 +393,23 @@ async def test_a_record_that_cannot_be_read_is_never_counted_as_missing(
     assert [r.miss_count for r in await listings(db)] == [1, 0, 2]
 
 
+async def test_a_partly_read_scrape_does_not_lower_the_last_good_count(
+    db: Database, clock: FixedClock
+) -> None:
+    sid = await make_site(db)
+    await run(db, sid, [rec(i) for i in range(3)], clock)
+    broken = replace(LISTINGS, normalize=_fails_on_item_1)
+
+    async def last_good(records: list[Any]) -> int | None:
+        await sync(db, broken, sid, records, now=clock.now(), settings=SETTINGS)
+        async with db.read() as s:
+            return await s.scalar(select(Site.last_good_count).where(Site.id == sid))
+
+    assert await last_good([rec(0), rec(1)]) == 3
+    assert await last_good([rec(1), *(rec(i) for i in range(2, 7))]) == 5  # it may still rise
+    assert await last_good([rec(0)]) == 1  # all read, so the fall is real
+
+
 async def test_a_scope_rule_that_breaks_counts_no_misses(db: Database, clock: FixedClock) -> None:
     sid = await make_site(db)
     await run(db, sid, [rec(1), rec(2)], clock)
