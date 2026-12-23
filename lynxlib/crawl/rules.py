@@ -119,8 +119,11 @@ def _split(url: str) -> SplitResult | None:
     return parts
 
 
-def _is_pdf(path: str, content_type: str) -> bool:
-    return "application/pdf" in content_type.lower() or path.lower().endswith(".pdf")
+def is_pdf(url: str, content_type: str) -> bool:
+    """By the content type, or a path ending in ".pdf"."""
+    parts = _split(url)
+    path = parts.path.lower() if parts else ""
+    return "application/pdf" in content_type.lower() or path.endswith(".pdf")
 
 
 def normalize(rules: CrawlRules, url: str) -> str:
@@ -182,7 +185,7 @@ def classify(
     parts = _split(url)
     if parts is None or status >= 400:
         return "skip", ""
-    if _is_pdf(parts.path, content_type):
+    if is_pdf(url, content_type):
         name = unquote(parts.path.rsplit("/", 1)[-1])
         label: Relevance | None = None
         if _matches(rules.pdf_skip_names, name):
@@ -206,7 +209,7 @@ def fill_prompt(rules: CrawlRules, *, url: str, content_type: str, body_text: st
         return None
     parts = _split(url)
     path = parts.path if parts else ""
-    if _is_pdf(path, content_type):
+    if is_pdf(url, content_type):
         title = storable(title_from_url(url))
         name = storable(unquote(path.rsplit("/", 1)[-1]))
         preview = f"[PDF document — binary content, filename: {name}]"

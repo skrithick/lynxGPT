@@ -21,7 +21,7 @@ _SECRET_KEYS = frozenset({"password", "secret", "api_key", "authorization", "tok
 _ctx: ContextVar[dict[str, Any]] = ContextVar("lynx_log_ctx", default={})  # noqa: B039
 
 
-def _scrub(text: str) -> str:
+def scrub(text: str) -> str:
     return _CREDENTIALS.sub("***@", text)
 
 
@@ -35,7 +35,7 @@ def _clean(key: str, value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         items = [_clean(key, v) for v in value[:20]]
         return [*items, f"…(+{len(value) - 20})"] if len(value) > 20 else items
-    text = _scrub(str(value))  # before any cut, which could drop the "@" and keep the password
+    text = scrub(str(value))  # before any cut, which could drop the "@" and keep the password
     if len(text) > MAX_VALUE_CHARS:
         return f"{text[:MAX_VALUE_CHARS]}…(+{len(text) - MAX_VALUE_CHARS})"
     return text
@@ -103,7 +103,7 @@ class JsonFormatter(logging.Formatter):
             payload.setdefault(k, _clean(k, v))
         if record.exc_info and record.exc_info[1] is not None:
             payload["exc"] = _clean("exc", repr(record.exc_info[1]))
-            trace = _scrub("".join(traceback.format_exception(record.exc_info[1])))
+            trace = scrub("".join(traceback.format_exception(record.exc_info[1])))
             if len(trace) > MAX_TRACE_CHARS:  # the end says what went wrong and where
                 trace = f"…{trace[-MAX_TRACE_CHARS:]}"
             payload["trace"] = trace
