@@ -40,10 +40,11 @@ def _passage(group: Sequence[Hit]) -> str:
     parts = [group[0].text]
     for previous, hit in pairwise(group):
         lines = hit.text.split("\n")
-        # Titles are stored with their whitespace collapsed. An item with none opens its chunks
-        # with a heading or with body text, and only a heading may be dropped.
+        # Titles are stored with their whitespace collapsed, maybe after a prefix of the app's. An
+        # item with none opens its chunks with a heading or with body text, and only a heading
+        # may be dropped.
         title = " ".join((hit.title or "").split())
-        if title and lines[0] == opening == title:
+        if title and lines[0] == opening and opening.endswith(title):
             del lines[0]
         if hit.headings and hit.headings == previous.headings and lines[:1] == [hit.headings]:
             del lines[0]

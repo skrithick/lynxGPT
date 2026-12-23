@@ -180,6 +180,16 @@ def test_a_title_is_recognised_as_it_was_stored() -> None:
     assert build_context([group]) == "[1] Exam dates\na\nb"
 
 
+def test_a_prefixed_title_is_sent_once() -> None:
+    top = "Circular, issued 07 May 2026: Fee details"
+    group = [
+        hit(1, f"{top}\nFees\na", title="Fee details", headings="Fees"),
+        hit(1, f"{top}\nFees\nb", title="Fee details", headings="Fees", index=1),
+        hit(1, f"{top}\nDates\nc", title="Fee details", headings="Dates", index=2),
+    ]
+    assert build_context([group]) == f"[1] {top}\nFees\na\nb\nDates\nc"
+
+
 def test_without_a_title_a_heading_returned_to_is_kept() -> None:
     group = [
         hit(1, "A\na", title="", headings="A"),
