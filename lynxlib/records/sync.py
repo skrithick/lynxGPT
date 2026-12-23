@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -135,15 +136,19 @@ async def sync(
     now: datetime,
     settings: RecordSettings,
     run_id: int | None = None,
+    within: Callable[[AsyncSession, SyncResult], AbstractAsyncContextManager[None]] | None = None,
 ) -> SyncResult:
     """Apply one scrape of a site to the database in a single transaction.
 
     A stored row that no record names is counted as missed, unless a record could not be read
     (`normalize_error`): it may have been that row's.
+
+    `within` is entered inside the transaction before anything is written, and left after the
+    last write, with the counts filled in; raising from it undoes the sync.
     """
     res = SyncResult()
     table = kind.table
-    async with db.session() as s, s.begin():
+    async with db.session() as s, s.begin(), within(s, res) if within else nullcontext():
         # Ids are global (a URL's hash): two sites listing the same URL must not classify it at
         # the same time, or both would record "added". Syncs are short, so they take turns.
         await lock_table(s, table)

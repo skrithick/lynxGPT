@@ -429,7 +429,9 @@ async def test_a_server_that_cannot_run_scripts_does_not_blame_the_site(
     with pytest.raises(ConfigError):
         await rt.run_site("acme")
     assert [(r.status, r.reason_code) for r in await rows(db, ScrapeRun)] == [("failed", "error")]
-    assert (await site_row(db)).status == "active" and await rows(db, ReviewItem) == []
+    site = await site_row(db)
+    assert (site.status, site.next_run_at) == ("active", None)  # still due
+    assert await rows(db, ReviewItem) == []
 
 
 async def test_unreachable_needs_a_streak_before_review(
@@ -561,7 +563,7 @@ async def test_a_sync_that_fails_closes_the_run(
         await rt.run_site("acme")
     [run] = await rows(db, ScrapeRun)
     assert (run.status, run.reason_code) == ("failed", "error")
-    assert run.error is not None and len(run.error) <= 500
+    assert run.error is not None and len(run.error) <= 2000
     site = await site_row(db)
     assert site.next_run_at == clock.now() + timedelta(hours=site.scrape_interval_hours)
 
@@ -585,6 +587,117 @@ async def test_a_row_left_running_by_a_dead_process(
         assert old.finished_at == clock.now()
 
 
+# --- a result that comes too late -------------------------------------------------------------
+
+STALE_S = 2 * S.scrape_timeout_s + S.scrape_retry_delay_s + 901
+
+
+@pytest.mark.parametrize("late", [ok(2), fail("script_error")], ids=["good", "failed"])
+async def test_the_late_result_of_a_run_taken_over_is_refused(
+    db: Database, llm: FakeLLM, clock: FixedClock, late: ExecResult
+) -> None:
+    await add_site(db)
+    newer, _ = runtime(db, llm, clock, Stub(ok(5)))
+    stalled = Stub(late)
+    seen: list[Any] = []
+
+    async def stalls(script: Path, **kw: Any) -> ExecResult:
+        if not seen:
+            clock.advance(seconds=STALE_S)
+            assert (await newer.run_site("acme")).status == "succeeded"
+            seen.extend([await snapshot(db), (await site_row(db)).next_run_at])
+        return await stalled(script, **kw)
+
+    out = await runtime(db, llm, clock, stalls)[0].run_site("acme")
+    assert (out.status, out.reason, out.sync, out.needs_review) == (
+        "discarded", "run_closed", None, False,
+    )  # fmt: skip
+    assert [await snapshot(db), (await site_row(db)).next_run_at] == seen
+    site = await site_row(db)
+    assert (site.status, site.last_good_count) == ("active", 5)
+    assert await rows(db, ReviewItem) == []
+    assert [(r.status, r.reason_code) for r in await rows(db, ScrapeRun)] == [
+        ("failed", "interrupted"),
+        ("succeeded", None),
+    ]
+
+
+@pytest.mark.parametrize("change", ["voided", "replaced"])
+@pytest.mark.parametrize("result", [ok(2), fail("script_error")], ids=["good", "failed"])
+async def test_a_version_voided_or_replaced_while_it_runs_changes_nothing(
+    db: Database, llm: FakeLLM, clock: FixedClock, change: str, result: ExecResult
+) -> None:
+    sid = await add_site(db)
+    await add_version(db, sid, 2 if change == "replaced" else 0, "retired", SCRIPT)
+    await seed(db, sid, 3, clock)
+    before = await snapshot(db)
+    stub = Stub(result)
+
+    async def meanwhile(script: Path, **kw: Any) -> ExecResult:
+        if not stub.calls:
+            if change == "voided":
+                await void_version(db, "acme", 1, by="me", now=clock.now())
+            else:
+                await activate_version(db, "acme", 2, by="me", now=clock.now())
+        return await stub(script, **kw)
+
+    out = await runtime(db, llm, clock, meanwhile)[0].run_site("acme")
+    assert (out.status, out.reason, out.needs_review) == ("discarded", "version_changed", False)
+    assert await snapshot(db) == before
+    [run] = await rows(db, ScrapeRun)
+    assert (run.status, run.reason_code) == ("voided", "version_changed")
+    assert run.error is not None and "version" in run.error
+    reasons = [i.reason for i in await list_open_items(db)]
+    assert reasons == (["version_voided"] if change == "voided" else [])
+    site = await site_row(db)
+    assert site.next_run_at == clock.now() + timedelta(hours=site.scrape_interval_hours)  # seed's
+    assert site.unreachable_streak == 0
+
+
+LEAKY = "GET http://user:hunter2@example.com/ failed \x00 "
+
+
+@pytest.mark.parametrize("how", ["script", "crash", "guard"])
+async def test_error_texts_are_scrubbed_and_cut(
+    db: Database, llm: FakeLLM, clock: FixedClock, how: str
+) -> None:
+    text_ = LEAKY + "x" * 5000
+    source = SCRIPT
+    if how == "guard":
+        source = f"import a{'b' * 5000}\n" + SCRIPT
+    await add_site(db, source=source)
+    result: ExecResult | BaseException = ExecResult([], "script_error", text_, 1, "")
+    if how == "crash":
+        result = RuntimeError(text_)
+    out = await runtime(db, llm, clock, Stub(result))[0].run_site("acme")
+    assert out.status == "voided"
+    [run] = await rows(db, ScrapeRun)
+    [item] = await rows(db, ReviewItem)
+    for stored in (run.error, item.detail):
+        assert stored is not None and len(stored) == 2000
+        assert "hunter2" not in stored and "\x00" not in stored
+
+
+@pytest.mark.parametrize("case", ["disabled", "needs_review", "no_script", "no_version"])
+async def test_a_stale_row_is_closed_also_when_the_site_is_not_run(
+    db: Database, llm: FakeLLM, clock: FixedClock, case: str
+) -> None:
+    sid = await add_site(
+        db,
+        status=case if case in ("disabled", "needs_review") else "active",
+        source=None if case == "no_script" else SCRIPT,
+        versioned=case != "no_version",
+    )
+    async with db.session() as s, s.begin():
+        s.add(ScrapeRun(site_id=sid, status="running", started_at=clock.now()))
+    clock.advance(seconds=STALE_S)
+    out = await runtime(db, llm, clock, Stub(ok(1)))[0].run_site("acme")
+    assert out.status == "skipped"
+    assert [(r.status, r.reason_code) for r in await rows(db, ScrapeRun)] == [
+        ("failed", "interrupted")
+    ]
+
+
 # --- several runs at once: real connections that really commit -------------------------------
 
 
@@ -603,6 +716,133 @@ async def statuses(db: Database, site_id: int) -> list[str]:
     async with db.read() as s:
         query = select(ScrapeRun.status).where(ScrapeRun.site_id == site_id)
         return list((await s.execute(query)).scalars())
+
+
+async def lock_waiters(db: Database, n: int = 1) -> None:
+    """Return once `n` statements are waiting for a lock."""
+    queued = text(
+        "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
+        "WHERE NOT l.granted AND a.datname = current_database()"
+    )
+    async with asyncio.timeout(10), db.read() as s:
+        while await s.scalar(queued) < n:  # noqa: ASYNC110 (Postgres gives no event)
+            await asyncio.sleep(0.02)
+
+
+async def test_closing_a_stale_row_waits_for_the_run_that_is_saving(
+    pooled: tuple[Database, str], llm: FakeLLM, clock: FixedClock
+) -> None:
+    db, prefix = pooled
+    slug = f"{prefix}-a"
+    sid = await add_site(db, slug)
+    async with db.session() as blocker:
+        await blocker.execute(text("LOCK TABLE listings IN EXCLUSIVE MODE"))
+        first = asyncio.create_task(runtime(db, llm, clock, Stub(ok(2)))[0].run_site(slug))
+        await lock_waiters(db)
+        clock.advance(seconds=STALE_S)
+        second = asyncio.create_task(runtime(db, llm, clock, Stub(ok(2)))[0].run_site(slug))
+        await lock_waiters(db, 2)
+        await blocker.commit()
+    assert [o.status for o in await asyncio.gather(first, second)] == ["succeeded"] * 2
+    async with db.read() as s:
+        query = select(ScrapeRun.status, ScrapeRun.reason_code).where(ScrapeRun.site_id == sid)
+        assert list(await s.execute(query)) == [("succeeded", None)] * 2
+
+
+async def cancel_while_blocked(db: Database, task: asyncio.Task[Any], lock: Any) -> None:
+    """Cancel `task` twice while `lock`, taken by the caller, holds back what it is writing."""
+    await lock_waiters(db)
+    for _ in range(2):
+        task.cancel()
+        await asyncio.sleep(0.05)
+    assert not task.done()
+    await lock.commit()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def outcome_rows(db: Database, site_id: int) -> list[Any]:
+    async with db.read() as s:
+        query = select(ScrapeRun.status, ScrapeRun.reason_code)
+        return list(await s.execute(query.where(ScrapeRun.site_id == site_id)))
+
+
+async def test_a_cancellation_while_records_are_saved_lets_the_save_finish(
+    pooled: tuple[Database, str], llm: FakeLLM, clock: FixedClock
+) -> None:
+    db, prefix = pooled
+    sid = await add_site(db, f"{prefix}-a")
+    async with db.session() as blocker:
+        await blocker.execute(text("LOCK TABLE listings IN EXCLUSIVE MODE"))
+        rt, _ = runtime(db, llm, clock, Stub(ok(2)))
+        task = asyncio.create_task(rt.run_site(f"{prefix}-a"))
+        await cancel_while_blocked(db, task, blocker)
+    assert await outcome_rows(db, sid) == [("succeeded", None)]
+    async with db.read() as s:
+        query = select(func.count()).select_from(Listing).where(Listing.site_id == sid)
+        assert await s.scalar(query) == 2
+
+
+async def test_a_cancellation_while_a_run_is_voided_lets_it_finish(
+    pooled: tuple[Database, str], llm: FakeLLM, clock: FixedClock
+) -> None:
+    db, prefix = pooled
+    sid = await add_site(db, f"{prefix}-a")
+    stub = Stub(fail("script_error"))
+    async with db.session() as blocker:
+
+        async def holds_the_site(script: Path, **kw: Any) -> ExecResult:
+            if not stub.calls:
+                await blocker.execute(select(Site.id).where(Site.id == sid).with_for_update())
+            return await stub(script, **kw)
+
+        rt, _ = runtime(db, llm, clock, holds_the_site)
+        task = asyncio.create_task(rt.run_site(f"{prefix}-a"))
+        await cancel_while_blocked(db, task, blocker)
+    assert await outcome_rows(db, sid) == [("voided", "script_error")]
+    async with db.read() as s:
+        query = select(ReviewItem.status).where(ReviewItem.site_id == sid)
+        assert list(await s.scalars(query)) == ["open"]
+
+
+async def test_a_cancellation_while_a_failed_run_is_closed_lets_it_close(
+    pooled: tuple[Database, str], llm: FakeLLM, clock: FixedClock
+) -> None:
+    db, prefix = pooled
+    sid = await add_site(db, f"{prefix}-a")
+    async with db.session() as blocker:
+
+        async def holds_the_row(script: Path, **kw: Any) -> ExecResult:
+            query = select(ScrapeRun.id).where(ScrapeRun.site_id == sid).with_for_update()
+            await blocker.execute(query)
+            raise ConfigError("cannot run scripts")
+
+        rt, _ = runtime(db, llm, clock, holds_the_row)
+        task = asyncio.create_task(rt.run_site(f"{prefix}-a"))
+        await cancel_while_blocked(db, task, blocker)
+    assert await outcome_rows(db, sid) == [("failed", "error")]
+
+
+async def test_a_save_that_fails_during_a_cancellation_is_logged(
+    pooled: tuple[Database, str],
+    llm: FakeLLM,
+    clock: FixedClock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def too_long_for_its_column(raw: Any, defaults: Any, now: datetime) -> dict[str, Any]:
+        return {**normalize(raw, defaults, now), "salary_min": 10**20}
+
+    db, prefix = pooled
+    sid = await add_site(db, f"{prefix}-a")
+    kind = replace(LISTINGS, normalize=too_long_for_its_column)
+    async with db.session() as blocker:
+        await blocker.execute(text("LOCK TABLE listings IN EXCLUSIVE MODE"))
+        rt, _ = runtime(db, llm, clock, Stub(ok(2)), kind=kind)
+        task = asyncio.create_task(rt.run_site(f"{prefix}-a"))
+        await cancel_while_blocked(db, task, blocker)
+    assert await outcome_rows(db, sid) == [("failed", "cancelled")]
+    [logged] = [r for r in caplog.records if getattr(r, "lynx", ("", ""))[1] == "scrape.lost_error"]
+    assert logged.exc_info is not None
 
 
 async def test_run_many_is_bounded_and_deduped(

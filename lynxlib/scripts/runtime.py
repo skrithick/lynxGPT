@@ -2,7 +2,9 @@
 
 A site is claimed by its `running` row, so no database connection is held while its script runs
 and no other process starts it. Every row that is claimed is closed again; one left by a process
-that died is closed by a later run, once no live run could be that old.
+that died is closed by a later run, once no live run could be that old. That age is computed from
+the closer's timeouts, so all processes need the same ones. A result is saved only while its row
+is still `running` and its version still accepted.
 """
 
 from __future__ import annotations
@@ -11,13 +13,16 @@ import asyncio
 import contextlib
 import hashlib
 import tempfile
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import Update, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from lynxlib.core.clock import Clock
 from lynxlib.core.errors import ConfigError
@@ -42,7 +47,7 @@ Executor = Callable[..., Awaitable[ExecResult]]
 ATTEMPTS = 2
 # Past the script's own time limits, for starting and ending processes and for the sync.
 STALE_MARGIN_S = 900
-_ERROR_CHARS = 500
+_ERROR_CHARS = 2000
 
 
 @dataclass(frozen=True)
@@ -56,7 +61,8 @@ class Verdict:
 @dataclass(frozen=True)
 class RunOutcome:
     site_slug: str
-    status: str  # succeeded | voided | skipped | failed
+    # `discarded`: the script ran, but its result came too late to be used.
+    status: str  # succeeded | voided | discarded | skipped | failed
     reason: str | None = None
     run_id: int | None = None
     sync: SyncResult | None = None
@@ -109,8 +115,44 @@ class _Claim:
     source: str
 
 
-def _short(text: str) -> str:
+class _Refused(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _error_text(text: str) -> str:
+    """An error as it is stored: without passwords, fit for the database, and not too long."""
     return storable(scrub(text))[:_ERROR_CHARS]
+
+
+def _open_row(run_id: int) -> Update:
+    """An update of the run's row, which matches nothing once the row is closed."""
+    return update(ScrapeRun).where(ScrapeRun.id == run_id, ScrapeRun.status == "running")
+
+
+async def _lock_if_running(s: AsyncSession, run_id: int) -> bool:
+    """Lock the run's row, so that it is not closed as stale before this transaction ends."""
+    query = select(ScrapeRun.status).where(ScrapeRun.id == run_id)
+    return await s.scalar(query.with_for_update(key_share=True)) == "running"
+
+
+async def _still_accepted(s: AsyncSession, claim: _Claim) -> bool:
+    """Only true to the end of the transaction for a caller that has locked the site's row."""
+    query = select(ScraperVersion.status).where(ScraperVersion.id == claim.version.id)
+    return await s.scalar(query) == "accepted"
+
+
+async def _close_as_replaced(s: AsyncSession, run_id: int, now: datetime, counts: Any) -> None:
+    await s.execute(
+        _open_row(run_id).values(
+            status="voided",
+            reason_code="version_changed",
+            error="the script's version was voided or replaced while it ran",
+            finished_at=now,
+            **counts,
+        )
+    )
 
 
 def _record_settings(settings: object) -> RecordSettings:
@@ -127,8 +169,8 @@ async def _to_the_end[T](task: asyncio.Future[T]) -> T:
         while not task.done():
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.wait([task])
-        if not task.cancelled():
-            task.exception()  # seen, if it failed
+        if not task.cancelled() and (failure := task.exception()):
+            log.error("scrape.lost_error", "Failed while being cancelled", exc_info=failure)
         raise
 
 
@@ -181,7 +223,7 @@ class ScrapeRuntime:
                     return await self.run_site(slug, trigger=trigger)
                 except Exception as exc:
                     log.error("scrape.run_failed", "Run failed", exc_info=exc, site=slug)
-                    return RunOutcome(slug, "failed", _short(repr(exc)))
+                    return RunOutcome(slug, "failed", _error_text(repr(exc)))
 
         return list(await asyncio.gather(*(one(s) for s in dict.fromkeys(slugs))))
 
@@ -214,7 +256,26 @@ class ScrapeRuntime:
             # Held only for this short transaction: of two claims, one sees the other's row.
             lock = func.hashtext(f"lynxlib.scripts.run:{slug}")
             await s.execute(select(func.pg_advisory_xact_lock(lock)))
-            site = await s.scalar(select(Site).where(Site.slug == slug))
+            site_id = await s.scalar(select(Site.id).where(Site.slug == slug))
+            if site_id is None:
+                return "not_found"
+            running = (ScrapeRun.site_id == site_id) & (ScrapeRun.status == "running")
+            # Waits for a run that is saving its result, and then leaves its row alone.
+            await s.execute(
+                update(ScrapeRun)
+                .where(
+                    running,
+                    ScrapeRun.started_at < now - timedelta(seconds=allowed + STALE_MARGIN_S),
+                )
+                .values(
+                    status="failed",
+                    reason_code="interrupted",
+                    error="the process running it ended without closing the run",
+                    finished_at=now,
+                )
+            )
+            # Read after that wait, which may have been for a sync that changed the site.
+            site = await s.scalar(select(Site).where(Site.id == site_id))
             if site is None:
                 return "not_found"
             if site.status != "active":
@@ -229,20 +290,6 @@ class ScrapeRuntime:
                 return "no_scraper"
             if not version.source:
                 return "script_missing"
-            running = (ScrapeRun.site_id == site.id) & (ScrapeRun.status == "running")
-            await s.execute(
-                update(ScrapeRun)
-                .where(
-                    running,
-                    ScrapeRun.started_at < now - timedelta(seconds=allowed + STALE_MARGIN_S),
-                )
-                .values(
-                    status="failed",
-                    reason_code="interrupted",
-                    error="the process running it ended without closing the run",
-                    finished_at=now,
-                )
-            )
             if await s.scalar(select(ScrapeRun.id).where(running).limit(1)) is not None:
                 return "already_running"
             run = ScrapeRun(
@@ -257,25 +304,25 @@ class ScrapeRuntime:
             return _Claim(run.id, site, version, version.source)
 
     async def _abandon(self, claim: _Claim, exc: BaseException) -> None:
-        """Close the row of a run that did not finish. A failed one waits for its next turn; a
-        cancelled one stays due."""
+        """Close the row of a run that did not finish. A failed one waits for its next turn; one
+        that was cancelled, or that this server could not run, stays due."""
         cancelled = isinstance(exc, asyncio.CancelledError)
+        stays_due = cancelled or isinstance(exc, ConfigError)
 
         async def close() -> None:
             now = self._clock.now()
             async with self._db.session() as s, s.begin():
                 closed = await s.scalar(
-                    update(ScrapeRun)
-                    .where(ScrapeRun.id == claim.run_id, ScrapeRun.status == "running")
+                    _open_row(claim.run_id)
                     .values(
                         status="failed",
                         reason_code="cancelled" if cancelled else "error",
-                        error="the run was cancelled" if cancelled else _short(repr(exc)),
+                        error="the run was cancelled" if cancelled else _error_text(repr(exc)),
                         finished_at=now,
                     )
                     .returning(ScrapeRun.id)
                 )
-                if closed is not None and not cancelled:
+                if closed is not None and not stays_due:
                     nxt = now + timedelta(hours=claim.site.scrape_interval_hours)
                     await s.execute(
                         update(Site).where(Site.id == claim.site.id).values(next_run_at=nxt)
@@ -361,40 +408,73 @@ class ScrapeRuntime:
                 log.error("scrape.embed_failed", "Records were not embedded", exc_info=exc)
         return outcome
 
+    @asynccontextmanager
+    async def _while_wanted(
+        self, claim: _Claim, counts: dict[str, int], s: AsyncSession, done: SyncResult
+    ) -> AsyncIterator[None]:
+        """Around the writes of a sync: they are kept only if the run is still wanted, and its
+        row says `succeeded` exactly when they are."""
+        if not await _lock_if_running(s, claim.run_id):
+            raise _Refused("run_closed")
+        yield
+        # The sync holds the site's row by now, which whoever changes a version locks first.
+        if not await _still_accepted(s, claim):
+            raise _Refused("version_changed")
+        await s.execute(
+            _open_row(claim.run_id).values(
+                status="succeeded",
+                added=done.added,
+                updated=done.updated,
+                removed=done.removed,
+                reactivated=done.reactivated,
+                finished_at=self._clock.now(),
+                **counts,
+            )
+        )
+
     async def _save(self, claim: _Claim, result: ExecResult, counts: dict[str, int]) -> RunOutcome:
         # `now` is read here, not when the run began: it stamps `first_seen_at`, and whoever
         # looks for new records allows only a short time between that stamp and the commit.
-        done = await sync(
-            self._db,
-            self._kind,
-            claim.site.id,
-            result.records,
-            now=self._clock.now(),
-            settings=self._record_settings,
-            run_id=claim.run_id,
-        )
-        changed = {
-            "added": done.added,
-            "updated": done.updated,
-            "removed": done.removed,
-            "reactivated": done.reactivated,
-        }
-        async with self._db.session() as s, s.begin():
-            await s.execute(
-                update(ScrapeRun)
-                .where(ScrapeRun.id == claim.run_id)
-                .values(status="succeeded", finished_at=self._clock.now(), **changed, **counts)
+        try:
+            done = await sync(
+                self._db,
+                self._kind,
+                claim.site.id,
+                result.records,
+                now=self._clock.now(),
+                settings=self._record_settings,
+                run_id=claim.run_id,
+                within=partial(self._while_wanted, claim, counts),
             )
+        except _Refused as refused:
+            return await self._discard(claim, refused.reason, counts)
         log.info(
             "scrape.succeeded",
             "Run succeeded",
+            added=done.added,
+            updated=done.updated,
+            removed=done.removed,
+            reactivated=done.reactivated,
             attempts=counts["attempts"],
             out_of_scope=done.out_of_scope,
-            **changed,
         )
         return RunOutcome(
             claim.site.slug, "succeeded", None, claim.run_id, done, counts["attempts"]
         )
+
+    async def _discard(self, claim: _Claim, reason: str, counts: dict[str, int]) -> RunOutcome:
+        """Nothing of the run is used: close its row, unless that is done already."""
+        if reason == "version_changed":
+            async with self._db.session() as s, s.begin():
+                if await _lock_if_running(s, claim.run_id):
+                    await _close_as_replaced(s, claim.run_id, self._clock.now(), counts)
+                else:
+                    reason = "run_closed"
+        return self._discarded(claim, reason, counts["attempts"])
+
+    def _discarded(self, claim: _Claim, reason: str, attempts: int) -> RunOutcome:
+        log.warning("scrape.discarded", f"Result discarded: {reason}", reason=reason)
+        return RunOutcome(claim.site.slug, "discarded", reason, claim.run_id, None, attempts)
 
     async def _void(
         self, claim: _Claim, reason: str, error: str | None, counts: dict[str, int]
@@ -402,14 +482,20 @@ class ScrapeRuntime:
         """Record a run that is not trusted. No record is written."""
         site = claim.site
         now = self._clock.now()
-        error = None if error is None else storable(error)
+        error = None if error is None else _error_text(error)
         threshold = self._settings.scrape_unreachable_streak
         review = True
         async with self._db.session() as s, s.begin():
+            if not await _lock_if_running(s, claim.run_id):
+                return self._discarded(claim, "run_closed", counts["attempts"])
+            await s.execute(select(Site.id).where(Site.id == site.id).with_for_update())
+            if not await _still_accepted(s, claim):
+                await _close_as_replaced(s, claim.run_id, now, counts)
+                return self._discarded(claim, "version_changed", counts["attempts"])
             await s.execute(
-                update(ScrapeRun)
-                .where(ScrapeRun.id == claim.run_id)
-                .values(status="voided", reason_code=reason, error=error, finished_at=now, **counts)
+                _open_row(claim.run_id).values(
+                    status="voided", reason_code=reason, error=error, finished_at=now, **counts
+                )
             )
             nxt = now + timedelta(hours=site.scrape_interval_hours)
             await s.execute(update(Site).where(Site.id == site.id).values(next_run_at=nxt))
@@ -430,7 +516,7 @@ class ScrapeRuntime:
                     threshold=threshold,
                 )
             if review:
-                await mark_needs_review(s, site.id, reason, (error or reason)[:2000], now)
+                await mark_needs_review(s, site.id, reason, error or reason, now)
         log.warning(
             "scrape.voided",
             f"Run voided: {reason}; no record was written",
