@@ -13,7 +13,7 @@ import test_corpus as vectors
 
 from lynxlib.cache import Cache
 from lynxlib.core.clock import FixedClock
-from lynxlib.core.errors import LLMQuotaError, UsageError
+from lynxlib.core.errors import LLMBudgetError, LLMCallError, LLMQuotaError, UsageError
 from lynxlib.db import Database
 from lynxlib.llm import LLMResponse, Purpose
 from lynxlib.llm.fake import FakeCall, FakeLLM
@@ -374,7 +374,9 @@ async def test_first_question_makes_no_rewrite_call(db: Database, app_tables: No
     assert bench.searched() == ["and for them?"]
 
 
-@pytest.mark.parametrize("reply", [LLMQuotaError("quota"), "  "])
+@pytest.mark.parametrize(
+    "reply", [LLMQuotaError("quota"), "  ", LLMResponse(text="fees of", finish_reason="length")]
+)
 async def test_failed_rewrite_falls_back_to_the_question(
     db: Database, app_tables: None, reply: Any
 ) -> None:
@@ -385,7 +387,9 @@ async def test_failed_rewrite_falls_back_to_the_question(
     assert bench.searched() == ["and for PG?"]
 
 
-@pytest.mark.parametrize("reply", [LLMQuotaError("quota"), "  "])
+@pytest.mark.parametrize(
+    "reply", [LLMQuotaError("quota"), "  ", LLMResponse(text="fees of", finish_reason="length")]
+)
 async def test_an_answer_after_a_failed_rewrite_is_not_cached(
     db: Database, app_tables: None, reply: Any
 ) -> None:
@@ -639,3 +643,71 @@ async def test_answers_are_kept_for_the_configured_time(db: Database, app_tables
     assert (await bench.answerer.ask(QUESTION)).text == "old [1]"
     now[0] = 61
     assert (await bench.answerer.ask(QUESTION)).text == "new [1]"
+
+
+# --- limits ---------------------------------------------------------------------------------------
+
+
+def small_budget() -> FakeLLM:
+    return vectors.make_llm(llm_budget_chat=500)
+
+
+def long_hit(item_id: int) -> Hit:
+    return hit(item_id, f"{item_id} " + "a" * 600)  # about 200 tokens
+
+
+async def test_the_lowest_ranked_hits_are_dropped_to_fit_the_budget(
+    db: Database, app_tables: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    bench = Bench(db, extra=[long_hit(i) for i in (1, 2, 3, 4)], llm=small_budget())
+    bench.llm.push("b [3]. a [2].")
+    result = await bench.answerer.ask(QUESTION)
+    assert "[2] 2 a" in bench.sent()
+    assert "[3]" not in bench.sent()
+    # Passage 3 was not in the prompt that was answered.
+    assert result.text == "b [3]. a [1]."
+    assert titles(list(result.sources)) == ["T2"]
+    [dropped] = [r for r in caplog.records if "do not fit" in r.getMessage()]
+    assert "2" in str(dropped.__dict__)
+
+
+async def test_one_hit_over_the_budget_is_an_error(db: Database, app_tables: None) -> None:
+    bench = Bench(db, extra=[hit(1, "a" * 6000), hit(2)], llm=small_budget())
+    with pytest.raises(LLMBudgetError):
+        await bench.answerer.ask(QUESTION)
+    assert bench.calls() == []
+
+
+async def test_search_uses_the_answerers_own_limits(db: Database, app_tables: None) -> None:
+    bench = Bench(db)  # the corpus keeps the defaults
+    await vectors.add(db, vectors.article(1), vectors.article(2), vectors.article(3))
+    await vectors.add(
+        db,
+        vectors.row(1, "alpha beta"),
+        vectors.row(2, "alpha beta gamma"),
+        vectors.row(3, "quite unrelated words"),
+    )
+    for limits, expected in (
+        ({"rag_top_k": 1}, "[1] alpha beta\n\nQuestion"),
+        ({"rag_max_distance": 2.0}, "[3] quite unrelated words\n\nQuestion"),
+    ):
+        answerer = Answerer(
+            bench.corpus,
+            bench.llm,
+            Cache(),
+            bench.clock,
+            prompt=PROMPT,
+            settings=RetrievalSettings(_env_file=None, **limits),
+        )
+        bench.llm.push("a [1]")
+        await answerer.ask("alpha beta")
+        assert expected in bench.sent()
+
+
+@pytest.mark.parametrize("reply", ["", " \n "])
+async def test_an_empty_reply_is_an_error(db: Database, app_tables: None, reply: str) -> None:
+    bench = Bench(db, extra=[hit(1)])
+    bench.llm.push(reply, "a [1]")
+    with pytest.raises(LLMCallError, match="empty"):
+        await bench.answerer.ask(QUESTION)
+    assert (await bench.answerer.ask(QUESTION)).text == "a [1]"

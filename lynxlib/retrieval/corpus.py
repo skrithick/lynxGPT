@@ -15,13 +15,16 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
-from lynxlib.core.errors import ConfigError, UsageError
+from lynxlib.core.errors import ConfigError, LLMBudgetError, UsageError
+from lynxlib.core.log import get_logger
 from lynxlib.db import Database
 from lynxlib.llm import LLMClient
 from lynxlib.llm.types import EmbedTask
 from lynxlib.retrieval.chunk import TextChunk, chunk_text
 from lynxlib.retrieval.models import EMBED_DIM, Chunk, CorpusVersion
 from lynxlib.retrieval.settings import RetrievalSettings
+
+log = get_logger("retrieval")
 
 
 @dataclass(frozen=True)
@@ -66,7 +69,9 @@ class Corpus:
     """The chunks of the items in `sources`.
 
     Writes go into the caller's transaction and raise the corpus's version. Raising it locks the
-    version row first, so writers of one corpus take turns until they commit.
+    version row first, so writers of one corpus take turns until they commit. Only that row is
+    taken in turns: an app that writes rows of its own alongside must run one writing command at
+    a time.
     """
 
     def __init__(
@@ -275,6 +280,7 @@ class Corpus:
         """Embed again the stored text whose vector is from another model; return how many.
 
         Each batch is committed on its own, so a run that stops partway resumes where it ended.
+        Text too large for the embedding budget is logged and keeps its old vector.
         """
         model = self._llm.embed_id
         stale = select(Chunk.id, Chunk.content).where(
@@ -288,10 +294,17 @@ class Corpus:
                 rows = (await s.execute(query)).all()
             if not rows:
                 return done
-            vectors = await self._vectors([r.content for r in rows])
+            try:
+                vectors = await self._vectors([r.content for r in rows])
+                embedded = list(zip(rows, vectors, strict=True))
+            except LLMBudgetError:
+                embedded = await self._vectors_that_fit(rows)
+            last = rows[-1].id
+            if not embedded:
+                continue
             async with self._db.session() as s, s.begin():
                 await self._raise_version(s)
-                for row, vector in zip(rows, vectors, strict=True):
+                for row, vector in embedded:
                     # Not if the row was replaced or edited while its old text was being embedded.
                     changed = await s.execute(
                         update(Chunk)
@@ -300,4 +313,20 @@ class Corpus:
                         .returning(Chunk.id)
                     )
                     done += len(changed.all())
-            last = rows[-1].id
+
+    async def _vectors_that_fit(self, rows: Sequence[Any]) -> list[tuple[Any, list[float]]]:
+        """Each row with its vector, embedded one by one; those over the budget are left out."""
+        embedded = []
+        for row in rows:
+            try:
+                [vector] = await self._vectors([row.content])
+            except LLMBudgetError as exc:
+                log.warning(
+                    "retrieval.reembed_skipped",
+                    "A stored chunk is too large to embed",
+                    chunk_id=row.id,
+                    error=exc.message,
+                )
+            else:
+                embedded.append((row, vector))
+        return embedded

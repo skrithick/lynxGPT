@@ -11,6 +11,7 @@ from datetime import date
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -432,6 +433,22 @@ async def test_reembed_resumes_after_a_failure(db: Database) -> None:
     assert await make(db, llm).reembed(batch=2) == 0
 
 
+async def test_reembed_passes_over_text_too_large_to_embed(
+    db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    await add(db, row(1, "small", model=None), row(2, "large " * 100, model=None))
+    await add(db, row(3, "little", model=None))
+    llm = make_llm(llm_budget_embedding=50)
+    corpus = make(db, llm)
+    assert await corpus.reembed() == 2
+    current = "gemini-embedding-001/768"
+    assert await _models(db) == [current, None, current]
+    assert any("too large" in r.getMessage() for r in caplog.records)
+    version = await corpus.version()
+    assert await corpus.reembed() == 0
+    assert await corpus.version() == version  # nothing was written
+
+
 async def test_reembed_does_not_give_changed_text_a_stale_vector(db: Database) -> None:
     await add(db, row(1, "before", model=None), row(2, "kept", model=None))
 
@@ -507,6 +524,23 @@ def test_retrieval_settings_are_part_of_the_app_settings() -> None:
     s = Settings(_env_file=None)
     assert (s.chunk_max_tokens, s.rag_top_k, s.rag_max_distance) == (512, 8, 0.7)
     assert (s.rag_temperature, s.rag_max_output_tokens, s.answer_cache_ttl_s) == (0.2, 1024, 86_400)
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("chunk_max_tokens", 0),
+        ("rag_top_k", 0),
+        ("rag_max_distance", -0.1),
+        ("rag_max_distance", 2.1),
+        ("rag_temperature", -0.1),
+        ("rag_max_output_tokens", 0),
+        ("answer_cache_ttl_s", -1),
+    ],
+)
+def test_unusable_retrieval_settings_are_refused(name: str, value: float) -> None:
+    with pytest.raises(ValidationError, match=name):
+        RetrievalSettings(_env_file=None, **{name: value})
 
 
 GEESE_CHUNK = (

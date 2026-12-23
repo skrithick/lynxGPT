@@ -10,8 +10,9 @@ from datetime import UTC, date, tzinfo
 
 from lynxlib.cache import Cache
 from lynxlib.core.clock import Clock
-from lynxlib.core.errors import LynxError, UsageError
-from lynxlib.llm import LLMClient, Message, Purpose
+from lynxlib.core.errors import LLMBudgetError, LLMCallError, LynxError, UsageError
+from lynxlib.core.log import get_logger
+from lynxlib.llm import LLMClient, LLMResponse, Message, Purpose
 from lynxlib.retrieval.citations import (
     Citation,
     build_context,
@@ -22,6 +23,8 @@ from lynxlib.retrieval.citations import (
 from lynxlib.retrieval.corpus import Corpus, Hit
 from lynxlib.retrieval.history import Turn, compact_history, needs_rewrite
 from lynxlib.retrieval.settings import RetrievalSettings
+
+log = get_logger("retrieval")
 
 _REWRITE_MAX_TOKENS = 60
 
@@ -104,21 +107,9 @@ class Answerer:
         hits = await self._find(question, question if query is None else query)
         if not hits:
             return Answer(self._prompt.no_answer, ())
-        groups = group_by_source(hits)
-        conversation = f"Earlier in this conversation:\n{earlier}\n\n" if earlier else ""
-        reply = await self._llm.generate(
-            [
-                Message("system", self._prompt.system),
-                Message(
-                    "user",
-                    f"Today is {today:%d %B %Y}.\n\n{conversation}"
-                    f"Context:\n{build_context(groups)}\n\nQuestion: {question}",
-                ),
-            ],
-            purpose=Purpose.CHAT,
-            temperature=self._settings.rag_temperature,
-            max_output_tokens=self._settings.rag_max_output_tokens,
-        )
+        reply, groups = await self._generate(question, earlier, today, hits)
+        if not reply.text.strip():
+            raise LLMCallError("the model returned an empty answer")
         # Each passage is described by its best hit.
         sources = [Citation(g[0].source, g[0].title or "Unknown", g[0].url) for g in groups]
         text, cited = keep_cited(reply.text, sources)
@@ -137,6 +128,42 @@ class Answerer:
                 key, asdict(answer), self._settings.answer_cache_ttl_s, local=True
             )
         return answer
+
+    async def _generate(
+        self, question: str, earlier: str, today: date, hits: list[Hit]
+    ) -> tuple[LLMResponse, list[list[Hit]]]:
+        """The model's reply, and the passages it was given. Where they are too much for the
+        chat budget, the lowest-ranked hits are left out."""
+        conversation = f"Earlier in this conversation:\n{earlier}\n\n" if earlier else ""
+        kept = len(hits)
+        while True:
+            groups = group_by_source(hits[:kept])
+            try:
+                reply = await self._llm.generate(
+                    [
+                        Message("system", self._prompt.system),
+                        Message(
+                            "user",
+                            f"Today is {today:%d %B %Y}.\n\n{conversation}"
+                            f"Context:\n{build_context(groups)}\n\nQuestion: {question}",
+                        ),
+                    ],
+                    purpose=Purpose.CHAT,
+                    temperature=self._settings.rag_temperature,
+                    max_output_tokens=self._settings.rag_max_output_tokens,
+                )
+            except LLMBudgetError:  # raised before anything is sent
+                if kept == 1:
+                    raise
+                kept -= 1
+                continue
+            if kept < len(hits):
+                log.warning(
+                    "retrieval.hits_dropped",
+                    "Passages that do not fit the chat budget were left out",
+                    dropped=len(hits) - kept,
+                )
+            return reply, groups
 
     def _key(self, question: str, earlier: str, version: int, today: date) -> str:
         # Settings are named one by one: the app's settings object also holds its secrets.
@@ -159,7 +186,12 @@ class Answerer:
     async def _find(self, question: str, query: str) -> list[Hit]:
         """The extra hits, then what a search finds, each chunk once."""
         extra = await self._extra_hits(question) if self._extra_hits else []
-        found = await self._corpus.search(query)
+        # The limits in the cache key, so that the two cannot differ.
+        found = await self._corpus.search(
+            query,
+            top_k=self._settings.rag_top_k,
+            max_distance=self._settings.rag_max_distance,
+        )
         unique: dict[tuple[str, int, int], Hit] = {}
         for hit in [*extra, *found]:
             unique.setdefault((hit.source, hit.item_id, hit.chunk_index), hit)
@@ -181,5 +213,7 @@ class Answerer:
                 max_output_tokens=_REWRITE_MAX_TOKENS,
             )
         except LynxError:
+            return None
+        if reply.finish_reason == "length":  # half a query
             return None
         return " ".join(reply.text.split()) or None
