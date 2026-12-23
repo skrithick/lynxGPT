@@ -11,6 +11,7 @@ from pydantic import field_validator
 from lynxlib.accounts.settings import AccountSettings
 from lynxlib.alerts.settings import AlertSettings
 from lynxlib.cache import Cache, CacheSettings
+from lynxlib.chat.settings import ChatSettings
 from lynxlib.core.clock import Clock, SystemClock
 from lynxlib.core.log import configure_logging, get_logger
 from lynxlib.crawl.settings import CrawlSettings
@@ -33,6 +34,7 @@ log = get_logger("deps")
 class Settings(
     DbSettings,
     CacheSettings,
+    ChatSettings,  # before LLMSettings, which it extends
     LLMSettings,
     WebSettings,
     FetchSettings,

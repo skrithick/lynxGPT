@@ -1,0 +1,230 @@
+"""Running a model's tool calls, and searching and picking: one call to a model writes the
+searches, a second picks which of the records they return to show, and says why."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from itertools import chain, zip_longest
+from typing import Any
+
+from pydantic_core import to_jsonable_python
+
+from lynxlib.cache import Cache
+from lynxlib.core.errors import LynxError
+from lynxlib.core.log import get_logger
+from lynxlib.documents.text import storable
+from lynxlib.llm import LLMClient, Message, Purpose, ToolCall, ToolSpec
+from lynxlib.llm.tools import Tool, ToolResult
+from lynxlib.search.queries import SearchType
+
+log = get_logger("chat")
+
+MAX_PARALLEL_CALLS = 3
+_SHOW = ToolSpec(
+    "show",
+    "Show the best matching candidates to the user, most relevant first.",
+    {
+        "type": "object",
+        "properties": {
+            "refs": {"type": "array", "items": {"type": "integer"}},
+            "explanation": {
+                "type": "string",
+                "description": "One or two sentences on why these fit",
+            },
+        },
+        "required": ["refs", "explanation"],
+    },
+)
+
+
+def _error(message: str) -> ToolResult:
+    content = json.dumps({"error": message}, separators=(",", ":"), ensure_ascii=False)
+    return ToolResult(content, error=message)
+
+
+async def run_tools(
+    calls: Sequence[ToolCall], tools: Sequence[Tool], *, together: bool = True
+) -> list[ToolResult]:
+    """Run one response's tool calls; every call gets a result, in call order. Never raises.
+
+    `together=False` runs them one after another, for tools that share one database connection.
+    """
+    by_name = {t.spec.name: t for t in tools}
+
+    async def run(call: ToolCall) -> ToolResult:
+        tool = by_name.get(call.name)
+        if tool is None:
+            return _error(f"unknown tool '{call.name}'")
+        arguments: object = call.arguments  # a model can send anything
+        if not isinstance(arguments, Mapping):
+            return _error("arguments must be an object")
+        try:
+            return await tool.run(call.arguments)
+        except Exception as exc:
+            log.error("tool.failed", "Tool crashed", tool=call.name, error=repr(exc))
+            return _error("the tool failed; try a different query")
+
+    todo = calls[:MAX_PARALLEL_CALLS]
+    if together:
+        results = list(await asyncio.gather(*(run(c) for c in todo)))
+    else:
+        results = [await run(c) for c in todo]
+    extra = _error(f"at most {MAX_PARALLEL_CALLS} tool calls run per response")
+    return results + [extra] * (len(calls) - len(todo))
+
+
+# --- search and pick ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PickPrompts:
+    """The app's wording."""
+
+    search: str  # how to write the searches for a request: several, in one response
+    pick: str  # which candidates to show; it asks for the `show` tool with their refs
+    no_result: str = "I could not find matching results."
+    closest: str = "No exact fit, so these are the closest matches."
+
+
+@dataclass(slots=True)
+class PickResult:
+    items: list[dict[str, Any]]  # the records as the search returns them, as JSON values
+    has_more: bool
+    explanation: str
+
+
+def _candidates(st: SearchType, items: Sequence[Mapping[str, Any]]) -> str:
+    """Numbered instead of the long ids: less to read and write, and refs can't be mistyped."""
+    names = [n for n in dict.fromkeys((st.title, *st.summary)) if n != "id"]
+    out = []
+    for ref, item in enumerate(items, 1):
+        shown = {n: item[n].date() if isinstance(item[n], datetime) else item[n] for n in names}
+        if st.body is not None:
+            shown["snippet"] = " ".join((item.get("snippet") or "").split())
+        out.append({"ref": ref, **shown})
+    return json.dumps(out, separators=(",", ":"), default=str, ensure_ascii=False)
+
+
+def _picked(refs: Sequence[Any], ids: Sequence[str]) -> list[str]:
+    out = [
+        ids[int(r) - 1]
+        for r in refs
+        if isinstance(r, int | float) and not isinstance(r, bool) and 1 <= r <= len(ids)
+    ]
+    return list(dict.fromkeys(out))
+
+
+async def _search_and_pick(
+    llm: LLMClient,
+    prompts: PickPrompts,
+    st: SearchType,
+    searches: Sequence[Tool],
+    query: str,
+    limit: int,
+    together: bool,
+) -> tuple[PickResult, bool]:
+    """The result, and whether it came about without a failure."""
+    first = await llm.generate(
+        [Message("system", prompts.search), Message("user", query)],
+        purpose=Purpose.CHAT,
+        tools=[t.spec for t in searches],
+    )
+    if not first.tool_calls:
+        text = storable(first.text).strip() or prompts.no_result
+        return PickResult([], False, text), False
+    results = await run_tools(first.tool_calls, searches, together=together)
+    sound = not any(r.error for r in results[:MAX_PARALLEL_CALLS])
+    # alternate between the searches, so the top of each comes first if the model picks nothing
+    ranked = chain.from_iterable(zip_longest(*(r.items for r in results)))
+    seen = {item["id"]: item for item in ranked if item is not None}
+    if not seen:
+        return PickResult([], False, prompts.no_result), sound
+
+    ids = list(seen)
+    shown: list[str] = []
+    explanation = ""
+    picked = False  # the model chose, be it nothing
+    try:
+        listed = _candidates(st, list(seen.values()))
+        pick = await llm.generate(
+            [
+                Message("system", prompts.pick),
+                Message("user", f"Request: {query}\n\nCandidates: {listed}"),
+            ],
+            purpose=Purpose.CHAT,
+            tools=(_SHOW,),
+        )
+    except LynxError as exc:  # the searches worked, so still show what they found
+        log.warning("pick.failed", "Could not rank the results", error=exc.message)
+    else:
+        show = next((c for c in pick.tool_calls if c.name == _SHOW.name), None)
+        args = show.arguments if show is not None else None
+        if isinstance(args, Mapping) and isinstance(refs := args.get("refs"), list):
+            shown = _picked(refs, ids)
+            picked = bool(shown) or not refs
+            explanation = storable(str(args.get("explanation") or "")).strip()
+    if not shown:
+        shown, explanation = ids, prompts.closest
+    shown = shown[:limit]
+    most = max(r.total for r in results)
+    items = [{k: v for k, v in seen[i].items() if k != "snippet"} for i in shown]
+    result = PickResult(to_jsonable_python(items), max(len(seen), most) > len(shown), explanation)
+    return result, sound and picked
+
+
+async def search_and_pick(
+    llm: LLMClient,
+    cache: Cache,
+    *,
+    prompts: PickPrompts,
+    search_type: SearchType,
+    search_tools: Callable[..., Sequence[Tool]],
+    query: str,
+    forced_filters: Mapping[str, Any] | None = None,
+    exclude_ids: Sequence[str] = (),
+    limit: int,
+    ttl_s: float,
+    together: bool = True,
+) -> PickResult:
+    """Search for `query` and pick at most `limit` of what the searches return.
+
+    `search_tools` is `lynxlib.search.tools.search_tools` with everything but `forced_filters`
+    and `exclude_ids` bound, for `search_type`; the searching model is offered those of its tools
+    that take a `query`. `forced_filters` go onto every search and `exclude_ids` are left out.
+
+    The answer is cached for `ttl_s` seconds, unless a search or the pick failed, or the model
+    made no search. `together` is as for `run_tools`.
+    """
+    llm.ensure_ready()
+    query = storable(query)
+    excluded = sorted(set(exclude_ids))
+    made = search_tools(forced_filters=forced_filters, exclude_ids=excluded)
+    searches = [t for t in made if "query" in t.spec.parameters["properties"]]
+    made_from = [
+        " ".join(query.lower().split()),
+        search_type.table.name,
+        search_type.filters.parse(forced_filters or {}),
+        excluded,
+        limit,
+        llm.model_name,
+        llm.embed_id,
+        asdict(prompts),
+        [asdict(t.spec) for t in searches],
+    ]
+    digest = hashlib.sha256(json.dumps(made_from, sort_keys=True, default=str).encode())
+    key = cache.key("pick", digest.hexdigest())
+    if ttl_s > 0 and (stored := await cache.get_json(key)) is not None:
+        await cache.count("cache_hit:pick")
+        return PickResult(**stored)
+    result, keep = await _search_and_pick(
+        llm, prompts, search_type, searches, query, limit, together
+    )
+    await cache.count("cache_miss:pick")
+    if keep:
+        await cache.set_json(key, asdict(result), ttl_s, local=True)
+    return result
