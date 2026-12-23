@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
@@ -83,9 +85,14 @@ class Bench:
         self.clock = FixedClock()
         self.asked_extra: list[str] = []
         self.extra = extra
+        # Run once during the next `ask`, after it has read the version and the day.
+        self.meanwhile: Callable[[], Awaitable[None]] | None = None
 
         async def extra_hits(question: str) -> list[Hit]:
             self.asked_extra.append(question)
+            if self.meanwhile:
+                once, self.meanwhile = self.meanwhile, None
+                await once()
             return list(self.extra or [])
 
         self.answerer = Answerer(
@@ -160,6 +167,28 @@ def test_without_a_title_the_heading_is_dropped_once() -> None:
     assert build_context([group]) == "[1] Fees\na\nFees\nb"
 
 
+def test_body_text_that_two_chunks_open_with_is_kept() -> None:
+    group = [hit(1, "Yes\na", title=""), hit(1, "Yes\nb", title="", index=1)]
+    assert build_context([group]) == "[1] Yes\na\nYes\nb"
+    titled = [hit(1, "Yes\na", title="T"), hit(1, "Yes\nb", title="T", index=1)]
+    assert build_context([titled]) == "[1] Yes\na\nYes\nb"
+
+
+def test_a_title_is_recognised_as_it_was_stored() -> None:
+    title = " Exam\n  dates "
+    group = [hit(1, "Exam dates\na", title=title), hit(1, "Exam dates\nb", title=title, index=1)]
+    assert build_context([group]) == "[1] Exam dates\na\nb"
+
+
+def test_without_a_title_a_heading_returned_to_is_kept() -> None:
+    group = [
+        hit(1, "A\na", title="", headings="A"),
+        hit(1, "B\nb", title="", headings="B", index=1),
+        hit(1, "A\nc", title="", headings="A", index=2),
+    ]
+    assert build_context([group]) == "[1] A\na\nB\nb\nA\nc"
+
+
 def test_a_passage_with_nothing_left_is_left_out() -> None:
     group = [
         hit(1, "T\nFees", title="T"),
@@ -179,6 +208,18 @@ def test_grouped_citations_are_split_and_deduplicated() -> None:
     answer, sources = keep_cited("See [4, 2, 4].", SOURCES)
     assert answer == "See [1][2]."
     assert titles(sources) == ["T4", "T2"]
+
+
+def test_a_group_with_an_unknown_number_keeps_only_the_known_ones() -> None:
+    answer, sources = keep_cited("x [2]. y [1, 9].", SOURCES[:2])
+    assert answer == "x [1]. y [2]."
+    assert titles(sources) == ["T2", "T1"]
+
+
+def test_a_group_with_no_known_number_is_left_as_written() -> None:
+    answer, sources = keep_cited("In [2024, 2025] see [9] and [2].", SOURCES)
+    assert answer == "In [2024, 2025] see [9] and [1]."
+    assert titles(sources) == ["T2"]
 
 
 def test_links_and_non_source_numbers_are_left_alone() -> None:
@@ -476,16 +517,12 @@ async def test_content_changed_while_answering_is_not_served_as_new(
     db: Database, app_tables: None
 ) -> None:
     bench = Bench(db, extra=[hit(1)])
-    extra_hits = bench.answerer._extra_hits
-    assert extra_hits is not None
 
-    async def changing(question: str) -> list[Hit]:
+    async def change() -> None:
         async with db.session() as s, s.begin():
             await bench.corpus.replace(s, "articles", 1, [])
-        bench.answerer._extra_hits = extra_hits
-        return await extra_hits(question)
 
-    bench.answerer._extra_hits = changing
+    bench.meanwhile = change
     bench.llm.push("old [1]", "new [1]")
     assert (await bench.answerer.ask(QUESTION)).text == "old [1]"
     assert (await bench.answerer.ask(QUESTION)).text == "new [1]"
@@ -510,16 +547,53 @@ async def test_the_day_follows_the_time_zone(db: Database, app_tables: None) -> 
     assert (await local.answerer.ask(QUESTION)).text == "sixth [1]"
 
 
-@pytest.mark.parametrize(
-    "reply", ["The passages don't say.", LLMResponse(text="cut [1]", finish_reason="length")]
-)
-async def test_uncited_and_cut_off_answers_are_not_cached(
-    db: Database, app_tables: None, reply: str | LLMResponse
+async def test_midnight_during_an_ask_leaves_prompt_and_key_on_one_day(
+    db: Database, app_tables: None
 ) -> None:
     bench = Bench(db, extra=[hit(1)])
+    before_midnight = datetime(2026, 1, 5, 23, 59, tzinfo=UTC)
+    bench.clock.set(before_midnight)
+
+    async def pass_midnight() -> None:
+        bench.clock.advance(minutes=2)
+
+    bench.meanwhile = pass_midnight
+    bench.llm.push("fifth [1]", "sixth [1]")
+    assert (await bench.answerer.ask(QUESTION)).text == "fifth [1]"
+    assert bench.sent().startswith("Today is 05 January 2026.")
+    assert (await bench.answerer.ask(QUESTION)).text == "sixth [1]"
+    bench.clock.set(before_midnight)
+    assert (await bench.answerer.ask(QUESTION)).text == "fifth [1]"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "The passages don't say.",
+        LLMResponse(text="cut [1]", finish_reason="length"),
+        LLMResponse(text="stopped [1]", finish_reason="content_filter"),
+        "x [1]. y [9].",
+        "x [2]. y [1, 9].",
+        "x [1], rules of [2024].",
+    ],
+)
+async def test_weak_answers_are_not_cached(
+    db: Database, app_tables: None, reply: str | LLMResponse
+) -> None:
+    bench = Bench(db, extra=[hit(1), hit(2)])
     bench.llm.push(reply, "full [1]")
     await bench.answerer.ask(QUESTION)
     assert (await bench.answerer.ask(QUESTION)).text == "full [1]"
+
+
+async def test_an_answer_with_no_finish_reason_is_cached(db: Database, app_tables: None) -> None:
+    class Silent(FakeLLM):
+        async def _generate(self, *args: Any, **kwargs: Any) -> LLMResponse:
+            return replace(await super()._generate(*args, **kwargs), finish_reason="")
+
+    bench = Bench(db, extra=[hit(1)], llm=Silent(["a [1]"]))
+    first = await bench.answerer.ask(QUESTION)
+    assert await bench.answerer.ask(QUESTION) == first
 
 
 @pytest.mark.parametrize(

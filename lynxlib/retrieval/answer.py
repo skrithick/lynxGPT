@@ -12,7 +12,13 @@ from lynxlib.cache import Cache
 from lynxlib.core.clock import Clock
 from lynxlib.core.errors import LynxError, UsageError
 from lynxlib.llm import LLMClient, Message, Purpose
-from lynxlib.retrieval.citations import Citation, build_context, group_by_source, keep_cited
+from lynxlib.retrieval.citations import (
+    Citation,
+    build_context,
+    cites_unknown,
+    group_by_source,
+    keep_cited,
+)
 from lynxlib.retrieval.corpus import Corpus, Hit
 from lynxlib.retrieval.history import Turn, compact_history, needs_rewrite
 from lynxlib.retrieval.settings import RetrievalSettings
@@ -55,6 +61,8 @@ class Answerer:
 
     `extra_hits` adds passages that similarity search would miss, such as the newest items; they
     come before the search's own. It is given the question as asked. Days are those of `tz`.
+    `extra_hits` is not in the cache key: answerers of one corpus that differ in it need
+    different corpus names or prompts.
     """
 
     def __init__(
@@ -115,9 +123,16 @@ class Answerer:
         sources = [Citation(g[0].source, g[0].title or "Unknown", g[0].url) for g in groups]
         text, cited = keep_cited(reply.text, sources)
         answer = Answer(text, tuple(cited))
-        # One that cites nothing is likely "I don't know"; a cut-off one is incomplete; and after a
-        # failed rewrite, usually a brief fault, the search ran on the unresolved follow-up.
-        if cited and reply.finish_reason != "length" and query is not None:
+        # Not kept: one that cites nothing (likely "I don't know") or a passage it was not given;
+        # one stopped early, by length or a filter ("" is a provider that gives no reason); and
+        # one after a failed rewrite, usually a brief fault, whose search ran on the unresolved
+        # follow-up.
+        if (
+            cited
+            and not cites_unknown(reply.text, len(groups))
+            and reply.finish_reason in ("", "stop")
+            and query is not None
+        ):
             await self._cache.set_json(
                 key, asdict(answer), self._settings.answer_cache_ttl_s, local=True
             )
