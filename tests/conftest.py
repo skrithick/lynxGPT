@@ -225,7 +225,7 @@ async def db(engine: AsyncEngine) -> AsyncIterator[Database]:
 # --- migrations: they commit, so each test gets a new database on a private server ---------
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture(scope="session")
 def own_server(tmp_path_factory: pytest.TempPathFactory) -> MaskedUrl:
     import pixeltable_pgserver
 
@@ -237,7 +237,7 @@ def own_server(tmp_path_factory: pytest.TempPathFactory) -> MaskedUrl:
 
 @pytest.fixture
 async def fresh_url(own_server: str) -> MaskedUrl:
-    """A new, empty database on this module's server."""
+    """A new, empty database on the migration tests' server."""
     name = f"lynx_{uuid.uuid4().hex}"
     admin = create_async_engine(own_server, isolation_level="AUTOCOMMIT")
     async with admin.connect() as conn:
