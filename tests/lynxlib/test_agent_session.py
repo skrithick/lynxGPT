@@ -148,7 +148,7 @@ async def test_a_page_that_never_answers_is_given_up(
 ) -> None:
     monkeypatch.setattr(sessions, "PREFLIGHT_TIMEOUT_S", 8.0)
     monkeypatch.setattr(checks, "LINKS_TIMEOUT_S", 8.0)
-    url = f"{site.url}/busy/"
+    url = f"{site.url}/busy/?after=50"  # before it can be read
     async with asyncio.timeout(60):
         result, session = await preflight(url, TASK, SETTINGS)
         assert (session, result.block_reason) == (None, "unreachable")

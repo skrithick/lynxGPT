@@ -13,7 +13,7 @@
     /traps/     controls an explorer must not use, and links that lead elsewhere
     /long/      a very long page
     /stream/    fetches a response that never ends
-    /busy/      a script that never stops, soon after loading
+    /busy/?after=MS   a script that never stops, soon after loading
     /big?n=N    N bytes
     /leaving/   a short page, for a test to move on from
     /redirect?u=URL   302 to URL ; /attack?u=URL frames and fetches URL
@@ -203,7 +203,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             time.sleep(60)  # a daemon thread: it does not hold up the shutdown
         elif path == "/busy/":
-            self._send(_page("<p>Busy</p>", "setTimeout(()=>{while(1){}},300)"))
+            after = int(query.get("after", "300"))
+            self._send(_page("<p>Busy</p>", f"setTimeout(()=>{{while(1){{}}}},{after})"))
         elif path == "/long/":
             words = "<p>" + "many more words here " * 3000 + "</p>"
             links = "".join(f"<a href='/long/?n={n}'>Entry number {n}</a> " for n in range(500))
