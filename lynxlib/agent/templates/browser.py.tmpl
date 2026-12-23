@@ -18,15 +18,16 @@ def _text(ctx: Context, node: Any, field: str, selector: str) -> Any:
 
 def scrape(ctx: Context) -> list[dict[str, Any]]:
     def cards() -> list[dict[str, Any]]:
-        if not CFG["frame_url_contains"]:
-            ctx.wait_for_items(CFG["card_selector"])
-        soup = ctx.soup(ctx.html(CFG["frame_url_contains"]))
+        frame = CFG["frame_url_contains"]
+        ctx.wait_for_items(CFG["card_selector"], frame_url_contains=frame)
+        soup = ctx.soup(ctx.html(frame))
+        base = ctx.frame_url(frame) if frame else None  # a frame's links are its own
         found: list[dict[str, Any]] = []
         for card in soup.select(CFG["card_selector"]):
             title_el = card if CFG["title_selector"] == "." else card.select_one(CFG["title_selector"])
             link_el = card if CFG["url_selector"] == "." else card.select_one(CFG["url_selector"])
             title = ctx.clean(title_el.get_text()) if title_el else None
-            link = ctx.abs_url(link_el.get("href"), soup=soup) if link_el else None
+            link = ctx.abs_url(link_el.get("href"), base, soup=soup) if link_el else None
             if not title or not link:
                 continue
             rec: dict[str, Any] = {"title": title, "url": link}

@@ -26,6 +26,7 @@ log = get_logger("agent")
 BAD_TITLE_RATIO = 0.01
 GONE_STATUSES = frozenset({404, 410})
 POLL_S = 0.5
+LINKS_TIMEOUT_S = 180.0  # for the whole link check
 # The session records what pages request for a task; here nothing reads that.
 _NO_TASK = ScrapeTask(noun="record", plural="records", fields=(), title_keys=(), url_keys=())
 LinkVerdict = Literal["ok", "dead", "unknown"]
@@ -213,20 +214,21 @@ async def check_links(
 
     dead: list[str] = []
     try:
-        async with BrowserSession.launch(
-            "headed" if mode == "headed" else "headless", _NO_TASK, settings, allowed_hosts
-        ) as session:
-            for title, url in sample_links(records, settings.crawl_link_samples):
-                verdict, why = await _check_link(session.page, title, url, settings)
-                log.info("agent.link", "Link checked", verdict=verdict, why=why)
-                if verdict == "ok":
-                    return CheckReport(True, stats={"links": "ok"})
-                if verdict == "unknown":
-                    note = f"links not confirmed: {url[:120]} ({why})"
-                    return CheckReport(True, stats={"links": "unknown"}, notes=[note])
-                dead.append(f"{url[:120]} ({why})")
+        async with asyncio.timeout(LINKS_TIMEOUT_S):
+            async with BrowserSession.launch(
+                "headed" if mode == "headed" else "headless", _NO_TASK, settings, allowed_hosts
+            ) as session:
+                for title, url in sample_links(records, settings.crawl_link_samples):
+                    verdict, why = await _check_link(session.page, title, url, settings)
+                    log.info("agent.link", "Link checked", verdict=verdict, why=why)
+                    if verdict == "ok":
+                        return CheckReport(True, stats={"links": "ok"})
+                    if verdict == "unknown":
+                        note = f"links not confirmed: {url[:120]} ({why})"
+                        return CheckReport(True, stats={"links": "unknown"}, notes=[note])
+                    dead.append(f"{url[:120]} ({why})")
     except (PlaywrightError, OSError, TimeoutError) as e:  # never lose a script to the check
-        note = f"links not checked: {e}"[:300]
+        note = f"links not checked: {str(e) or 'out of time'}"[:300]
         return CheckReport(True, stats={"links": "unknown"}, notes=[note])
     if not dead:
         return CheckReport(True, stats={"links": "none"})

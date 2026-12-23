@@ -146,7 +146,7 @@ async def write_script(
     if failed is None:
         parts.append("Write the script.")
     else:
-        parts.append(f"# Previous script (failed)\n```python\n{failed.source[:SOURCE_CHARS]}\n```")
+        parts.append(f"# Previous script (failed)\n{_data(failed.source, SOURCE_CHARS)}")
         parts.append(f"# Failure report\n{_data(failed.report.text(), REPORT_CHARS)}")
         parts.append("Fix the script.")
     reply = await llm.generate(

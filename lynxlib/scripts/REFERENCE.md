@@ -47,12 +47,14 @@ allowed domains.
 - ctx.scroll_until_stable(max_rounds=30, pause_s=0.6, item_selector=None) -> rounds: infinite
   scroll.
 - ctx.click_until_gone(selector, max_clicks=50, pause_s=0.6) -> clicks: "Load more" buttons.
-- ctx.wait_for_items(selector, timeout_s=15.0) -> bool: wait for a JS page to show its items;
-  False if it never does.
+- ctx.wait_for_items(selector, timeout_s=15.0, frame_url_contains=None) -> bool: wait for a JS
+  page, or with `frame_url_contains` its iframe, to show its items; False if it never does.
 - ctx.wait_for_text(chars=1500, timeout_s=8.0) -> bool: wait for a JS page to fill in its text;
   False if it stays short.
 - ctx.html(frame_url_contains=None) -> HTML of the page, or of the first iframe whose URL
   contains the string.
+- ctx.frame_url(url_contains) -> that iframe's URL or None; pass it to ctx.abs_url as `base` for
+  links read from the frame.
 - ctx.close(): the run closes the browser itself; a script need not.
 
 ## Helpers

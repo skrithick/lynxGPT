@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
@@ -17,7 +18,7 @@ from lynxlib.scripts import barrier
 from lynxlib.scripts.settings import ScriptSettings
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Page, Playwright, ProxySettings, Request, Route
+    from playwright.sync_api import Frame, Page, Playwright, ProxySettings, Request, Route
 
 BLOCKED_RESOURCES = frozenset({"image", "media", "font"})
 # Anything else is not fetched at all: `file:` above all.
@@ -139,7 +140,39 @@ class Browser:
             return
         raise FetchError(f"domain not allowed: {host_of(url)} for {url}")
 
-    def wait_for(self, selector: str, timeout_s: float) -> bool:
+    def _frame(self, url_contains: str) -> Frame | None:
+        """The first iframe whose URL contains the string."""
+        for frame in self.page.frames:
+            if frame.parent_frame is not None and url_contains in frame.url:
+                return frame
+        return None
+
+    def frame_url(self, url_contains: str) -> str | None:
+        frame = self._frame(url_contains)
+        self._check_place()
+        return frame.url if frame else None
+
+    def _wait_in_frame(self, selector: str, timeout_s: float, url_contains: str) -> bool:
+        from playwright.sync_api import Error as PlaywrightError
+
+        deadline = time.monotonic() + timeout_s
+        found = False
+        while not found:
+            frame = self._frame(url_contains)  # it may be added late, or load anew
+            if frame:
+                with contextlib.suppress(PlaywrightError):
+                    found = frame.locator(selector).first.is_visible()
+            if found or time.monotonic() >= deadline:
+                break
+            self.page.wait_for_timeout(100)
+        self._check_place()
+        return found
+
+    def wait_for(
+        self, selector: str, timeout_s: float, frame_url_contains: str | None = None
+    ) -> bool:
+        if frame_url_contains:
+            return self._wait_in_frame(selector, timeout_s, frame_url_contains)
         page = self.page
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
@@ -238,12 +271,9 @@ class Browser:
         content = None
         if frame_url_contains is None:
             content = page.content()
-        else:
-            for frame in page.frames:
-                if frame.parent_frame is not None and frame_url_contains in frame.url:
-                    frame.wait_for_load_state("domcontentloaded")
-                    content = frame.content()
-                    break
+        elif frame := self._frame(frame_url_contains):
+            frame.wait_for_load_state("domcontentloaded")
+            content = frame.content()
         self._check_place()  # after the reading, so that the page cannot move in between
         if content is None:
             raise FetchError(f"no frame with url containing {frame_url_contains!r}")

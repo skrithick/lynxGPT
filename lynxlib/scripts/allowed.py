@@ -46,7 +46,8 @@ _MODULES = (
 # The kit's names, the public methods of `Context`, `Response` and `ctx.http`, and errors.
 _KIT = _words(
     "BlockedError Context FetchError HttpError Response UnreachableError "
-    "abs_url allowed_domains clean click_until_gone close fetch_details goto html http log mode "
+    "abs_url allowed_domains clean click_until_gone close fetch_details frame_url goto html http "
+    "log mode "
     "page page_description paginate scroll_until_stable site_url soup wait_for_items "
     "wait_for_text "
     "content content_type encoding headers http_version json status text url "

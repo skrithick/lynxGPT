@@ -40,6 +40,10 @@ Mode = Literal["headless", "headed"]
 FOLDER_PREFIX = "lynx-chrome-"
 MAX_HOSTS = 3  # allowed hosts, those the preflight finds included
 MAX_REDIRECTS = 10
+PREFLIGHT_TIMEOUT_S = 120.0  # for one mode: a page can keep its own reading waiting for ever
+MAX_CONNECTION_BYTES = 50_000_000  # through the proxy, of one connection
+FETCH_MAX_BYTES = 5_000_000  # of a body `fetch` gives back
+MOVE_S = 0.5  # for a navigation the page started itself to arrive
 CHALLENGE_RE = re.compile(
     r"verify you are human|are you a robot|checking your browser|access denied|unusual traffic"
     r"|enable javascript and cookies",
@@ -216,7 +220,9 @@ class BrowserSession:
             ):
                 screen = VirtualDisplay(s.crawl_viewport_width, s.crawl_viewport_height)
                 env["DISPLAY"] = (await stack.enter_async_context(screen)).display
-            proxy = await stack.enter_async_context(Proxy(self.allowed_hosts, s.sdk_private_hosts))
+            proxy = await stack.enter_async_context(
+                Proxy(self.allowed_hosts, s.sdk_private_hosts, max_bytes=MAX_CONNECTION_BYTES)
+            )
             playwright = await async_playwright().start()
             stack.push_async_callback(playwright.stop)
             self.context = await playwright.chromium.launch_persistent_context(
@@ -308,7 +314,8 @@ class BrowserSession:
                 try:
                     status, location = response.status, response.headers.get("location")
                     if status not in (301, 302, 303, 307, 308) or not location:
-                        return Fetched(status, (await response.body()).decode(errors="replace"))
+                        body = (await response.body())[:FETCH_MAX_BYTES]
+                        return Fetched(status, body.decode(errors="replace"))
                 finally:
                     await response.dispose()
             except PlaywrightError as e:
@@ -349,6 +356,29 @@ def _is_captcha(src: str) -> bool:
     return any(k in src.lower() for k in CAPTCHA_SRC)
 
 
+async def _read(page: Page, settings: AgentSettings, res: Preflight) -> tuple[dict[str, Any], int]:
+    """The facts of the page and the length of its text, once a thin page has had time to fill."""
+    from playwright.async_api import Error as PlaywrightError
+
+    res.title = await page.title()
+    facts: dict[str, Any] = await page.evaluate(_PAGE_FACTS_JS)
+    text_chars = await visible_text_len(page)
+    thin = settings.crawl_thin_text_chars
+    if text_chars < thin and not CHALLENGE_RE.search(facts["text"]):
+        res.waited_for_fill = True
+        # slow single-page sites render long after domcontentloaded
+        with contextlib.suppress(PlaywrightError):
+            await page.wait_for_load_state("networkidle", timeout=10_000)
+        text_chars = await visible_text_len(page)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + settings.crawl_fill_wait_s
+        while text_chars < thin and loop.time() < deadline:
+            await asyncio.sleep(0.25)
+            text_chars = await visible_text_len(page)
+        facts = await page.evaluate(_PAGE_FACTS_JS)
+    return facts, text_chars
+
+
 async def _check(session: BrowserSession, url: str) -> tuple[Preflight, list[str]]:
     """The verdict on the entry page, and the URLs of the frames it shows."""
     from playwright.async_api import Error as PlaywrightError
@@ -370,7 +400,6 @@ async def _check(session: BrowserSession, url: str) -> tuple[Preflight, list[str
         log.info("preflight.nav_error", "Navigation failed", error=message[:200])
         return fail("unreachable")
     res.final_url = page.url
-    res.title = await page.title()
     if resp is not None:
         res.status = resp.status
         if "application/pdf" in resp.headers.get("content-type", ""):
@@ -378,23 +407,21 @@ async def _check(session: BrowserSession, url: str) -> tuple[Preflight, list[str
         if resp.status in (403, 429, 503):
             return fail(f"http_{resp.status}")
 
-    facts = await page.evaluate(_PAGE_FACTS_JS)
-    text_chars = await visible_text_len(page)
+    try:
+        facts, text_chars = await _read(page, settings, res)
+    except PlaywrightError:  # the page moved on by itself: read where it went
+        try:
+            # the reading fails before Playwright has heard of the new document
+            await asyncio.sleep(MOVE_S)
+            await page.wait_for_load_state("domcontentloaded")
+            facts, text_chars = await _read(page, settings, res)
+        except PlaywrightError as e:
+            log.info("preflight.nav_error", "The page could not be read", error=str(e)[:200])
+            return fail("unreachable")
+    res.final_url = page.url
     if CHALLENGE_RE.search(facts["text"]):
         return fail("challenge")
     thin = settings.crawl_thin_text_chars
-    if text_chars < thin:
-        res.waited_for_fill = True
-        # slow single-page sites render long after domcontentloaded
-        with contextlib.suppress(PlaywrightError):
-            await page.wait_for_load_state("networkidle", timeout=10_000)
-        text_chars = await visible_text_len(page)
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + settings.crawl_fill_wait_s
-        while text_chars < thin and loop.time() < deadline:
-            await asyncio.sleep(0.25)
-            text_chars = await visible_text_len(page)
-        facts = await page.evaluate(_PAGE_FACTS_JS)
     res.text_chars = text_chars
     # a CAPTCHA blocks only when it is visible and the page shows little else; hidden or
     # invisible reCAPTCHA frames sit on many working sites
@@ -466,7 +493,12 @@ async def preflight(
     is fit to explore, the session that opened it is returned open: close it."""
     modes: list[Mode] = ["headless", "headed"] if start_mode == "headless" else ["headed"]
     for tier, mode in enumerate(modes):
-        result, session = await _attempt(url, mode, task, settings)
+        try:
+            async with asyncio.timeout(PREFLIGHT_TIMEOUT_S):
+                result, session = await _attempt(url, mode, task, settings)
+        except TimeoutError:  # the attempt has closed its browser
+            log.info("preflight.blocked", "Preflight ran out of time", url=url, mode=mode)
+            return Preflight(False, mode, None, url, "", 0, "unreachable", tier > 0), None
         result.escalated = tier > 0
         if result.ok:
             log.info("preflight.ok", "Preflight passed", url=url, mode=mode)

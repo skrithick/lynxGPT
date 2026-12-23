@@ -120,9 +120,16 @@ class Context:
     def click_until_gone(self, selector: str, max_clicks: int = 50, pause_s: float = 0.6) -> int:
         return self._browser.click_until_gone(selector, max_clicks, pause_s)
 
-    def wait_for_items(self, selector: str, timeout_s: float = 15.0) -> bool:
-        """Wait for a JS page to show its items; False if it never does, as past the last page."""
-        return self._browser.wait_for(selector, timeout_s)
+    def wait_for_items(
+        self, selector: str, timeout_s: float = 15.0, frame_url_contains: str | None = None
+    ) -> bool:
+        """Wait for a JS page, or a frame of it, to show its items; False if it never does, as
+        past the last page."""
+        return self._browser.wait_for(selector, timeout_s, frame_url_contains)
+
+    def frame_url(self, url_contains: str) -> str | None:
+        """The URL of the first iframe whose URL contains the string: the base of its links."""
+        return self._browser.frame_url(url_contains)
 
     def wait_for_text(self, chars: int = 1_500, timeout_s: float = 8.0) -> bool:
         """Wait for a JS page to fill in its text; False if it stays short, which some pages do."""

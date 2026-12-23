@@ -18,11 +18,16 @@ from agent_site import AgentSite, serve
 from script_site import descendants, wait_gone
 from test_scripts_browser import missing_browser
 
+from lynxlib.agent import checks
+from lynxlib.agent import session as sessions
+from lynxlib.agent.findings import Findings
 from lynxlib.agent.page import check_selectors, find_cards, view
+from lynxlib.agent.render import render
 from lynxlib.agent.session import BrowserSession, Fetched, preflight
 from lynxlib.agent.settings import AgentSettings
 from lynxlib.agent.task import ScrapeTask
-from lynxlib.fetch import FetchError
+from lynxlib.fetch import FetchError, UnreachableError
+from lynxlib.scripts.executor import run_script
 
 _MISSING = missing_browser()
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(bool(_MISSING), reason=str(_MISSING))]
@@ -136,6 +141,83 @@ async def test_no_way_to_an_address_that_is_not_opened(site: AgentSite) -> None:
             session.allowed_hosts.append("localhost")
             assert await session.fetch(target) == Fetched(502, "")  # the proxy's refusal
         assert canary.requested == []
+
+
+async def test_a_page_that_never_answers_is_given_up(
+    site: AgentSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sessions, "PREFLIGHT_TIMEOUT_S", 8.0)
+    monkeypatch.setattr(checks, "LINKS_TIMEOUT_S", 8.0)
+    url = f"{site.url}/busy/"
+    async with asyncio.timeout(60):
+        result, session = await preflight(url, TASK, SETTINGS)
+        assert (session, result.block_reason) == (None, "unreachable")
+        report = await checks.check_links(
+            [{"title": "Baker", "url": url}], "headless", SETTINGS, ["127.0.0.1"]
+        )
+    assert (report.ok, report.stats) == (True, {"links": "unknown"})
+    assert report.notes == ["links not checked: out of time"]
+
+
+async def test_how_much_a_site_can_make_the_browser_load(
+    site: AgentSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sessions, "MAX_CONNECTION_BYTES", 200_000)
+    monkeypatch.setattr(sessions, "FETCH_MAX_BYTES", 1000)
+    async with BrowserSession.launch("headless", TASK, SETTINGS, ["127.0.0.1"]) as session:
+        assert await session.fetch(f"{site.url}/big?n=100000") == Fetched(200, "x" * 1000)
+        with pytest.raises(UnreachableError):
+            await session.fetch(f"{site.url}/big?n=2000000")
+
+
+async def test_a_page_that_moves_on_while_it_is_read(
+    site: AgentSite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    leave = (
+        "() => { if (location.pathname === '/leaving/') { location.replace('/cards/'); "
+        f"return new Promise(() => {{}}); }} return ({sessions._PAGE_FACTS_JS})(); }}"
+    )
+    monkeypatch.setattr(sessions, "_PAGE_FACTS_JS", leave)
+    result, session = await preflight(f"{site.url}/leaving/", TASK, SETTINGS)
+    assert session is not None, result
+    await session.close()
+    assert result.final_url == f"{site.url}/cards/"
+
+
+async def test_a_script_reads_a_framed_board_s_links_as_the_board_s(
+    site: AgentSite, tmp_path: Path
+) -> None:
+    hosts = ["127.0.0.1", "localhost"]
+    url = f"{site.url}/frame/?late=1"
+    findings = Findings.model_validate(
+        {
+            "strategy": "browser",
+            "listing_url": url,
+            "allowed_domains": hosts,
+            "html": {
+                "card_selector": "li.listing",
+                "title_selector": "a",
+                "url_selector": "a",
+                "frame_url_contains": "/board/",
+            },
+            "pagination": {"kind": "none"},
+        }
+    )
+    source = render(findings, TASK, slug="framed", version=1)
+    assert source is not None
+    script = tmp_path / "script.py"
+    script.write_text(source, encoding="utf-8")
+    run = await run_script(
+        script,
+        site_url=url,
+        allowed_domains=hosts,
+        mode="headless",
+        settings=SETTINGS,
+        timeout_s=90,
+    )
+    assert run.error_kind is None, (run.error, run.stderr_tail)
+    assert len(run.records) == 10
+    assert run.records[0]["url"] == f"http://localhost:{site.port}/board/items/1"
 
 
 def _left(folder: Path) -> list[Path]:

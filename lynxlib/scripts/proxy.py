@@ -79,12 +79,14 @@ class Proxy:
         resolve: Resolver | None = None,
         connect_timeout_s: float = CONNECT_TIMEOUT_S,
         idle_timeout_s: float = IDLE_TIMEOUT_S,
+        max_bytes: int | None = None,
     ) -> None:
         self._allowed = tuple(allowed_domains)
         self._private = tuple(private_hosts)
         self._resolve = resolve or self._look_up
         self._connect_s = connect_timeout_s
         self._idle_s = idle_timeout_s
+        self._max_bytes = max_bytes  # of one connection, both ways; more resets it
         self._tasks: set[asyncio.Task[None]] = set()
         self._writers: set[asyncio.StreamWriter] = set()
         self._slots = asyncio.Semaphore(MAX_CONNECTIONS)
@@ -227,11 +229,17 @@ class Proxy:
         comes down starts with a response head, which is made to close the connection."""
         loop = asyncio.get_running_loop()
         last = loop.time()
+        passed = 0
 
         async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            nonlocal last
+            nonlocal last, passed
             while data := await reader.read(65536):
                 last = loop.time()
+                passed += len(data)
+                if self._max_bytes is not None and passed > self._max_bytes:
+                    # reset, so that what was cut short cannot pass for the whole
+                    writer.transport.abort()
+                    return
                 writer.write(data)
                 await writer.drain()
                 last = loop.time()

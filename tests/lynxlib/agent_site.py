@@ -14,6 +14,8 @@
     /long/      a very long page
     /stream/    fetches a response that never ends
     /busy/      a script that never stops, soon after loading
+    /big?n=N    N bytes
+    /leaving/   a short page, for a test to move on from
     /redirect?u=URL   302 to URL ; /attack?u=URL frames and fetches URL
 
 Every listing has a detail page, /<section>/items/<n>, that shows its title. `TOTAL` listings.
@@ -146,12 +148,19 @@ class _Handler(BaseHTTPRequestHandler):
         elif path in ("/loadmore/more", "/scroll/more"):
             self._send(_cards(section, int(query["start"])))
         elif path == "/frame/":
-            self._send(
-                _page(f'<iframe src="http://localhost:{port}/board/" width="900" height="900">'
-                      "</iframe>")
-            )  # fmt: skip
+            board = f"http://localhost:{port}/board/" + ("?late=1" if "late" in query else "")
+            self._send(_page(f'<iframe src="{board}" width="900" height="900"></iframe>'))
         elif path == "/board/":
-            self._send(_page(f"<button>Apply filters</button><ul>{_cards('board', 1)}</ul>"))
+            cards = _cards("board", 1)
+            if "late" in query:
+                fill = f"document.querySelector('ul').innerHTML={json.dumps(cards)}"
+                self._send(_page("<ul></ul>", f"setTimeout(()=>{{{fill}}},1000)"))
+            else:
+                self._send(_page(f"<button>Apply filters</button><ul>{cards}</ul>"))
+        elif path == "/big":
+            self._send("x" * int(query["n"]), kind="text/plain")
+        elif path == "/leaving/":
+            self._send("<p>Leaving.</p>")
         elif path == "/login/":
             self._send(
                 "<title>Sign in</title><h1>Sign in</h1><form><input name='user'>"
