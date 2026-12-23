@@ -68,7 +68,7 @@ asyncio.run(
         site_url=sys.argv[2],
         allowed_domains=["127.0.0.1"],
         mode="headless",
-        settings=ScriptSettings(sdk_request_delay_s=0),
+        settings=ScriptSettings(sdk_request_delay_s=0, sdk_private_hosts=["127.0.0.1"]),
         timeout_s=300,
     )
 )
@@ -158,6 +158,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(f"<ul>{cards(1, 6)}</ul>")
             else:
                 self.send("checking your browser", 403)
+        elif path == "/redir":
+            self.send_response(302)
+            port = self.server.server_port  # type: ignore[attr-defined]
+            self.send_header("Location", f"http://localhost:{port}/internal")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif path == "/internal":
+            self.send("<p>INTERNAL</p>")
         elif path == "/down":
             self.send("down", 503)
         else:

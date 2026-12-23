@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,7 +22,9 @@ from lynxlib.scripts import child, executor, tree
 from lynxlib.scripts.executor import ExecResult, run_script
 from lynxlib.scripts.settings import ScriptSettings
 
-FAST = ScriptSettings(sdk_request_delay_s=0, sdk_retries=0, sdk_timeout_s=5)
+FAST = ScriptSettings(
+    sdk_request_delay_s=0, sdk_retries=0, sdk_timeout_s=5, sdk_private_hosts=["127.0.0.1"]
+)
 
 
 @pytest.fixture(scope="module")
@@ -419,6 +422,7 @@ def test_the_child_ends_when_its_stdin_does(tmp_path: Path, site: ScriptSite) ->
         mode="headless",
         settings=FAST,
         out=tmp_path / "out.json",
+        proxy="127.0.0.1:9",
     )
     env = executor._child_env(FAST, str(tmp_path))
     site.requested.clear()
@@ -452,3 +456,75 @@ def test_a_killed_parent_takes_the_script_with_it(tmp_path: Path, site: ScriptSi
         parent.kill()
         parent.wait()
         parent.stdout.close()
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1"])
+async def test_http_reaches_no_private_address_unasked(
+    tmp_path: Path, site: ScriptSite, host: str
+) -> None:
+    url = f"http://{host}:{site.httpd.server_port}/api/items"
+    body = "def scrape(ctx):\n    ctx.http.get(ctx.site_url)\n    return []\n"
+    site.requested.clear()
+    result = await run_script(
+        write_script(tmp_path, body),
+        site_url=url,
+        allowed_domains=[host],
+        mode="headless",
+        settings=ScriptSettings(sdk_request_delay_s=0, sdk_retries=0),
+        timeout_s=60,
+    )
+    assert result.error_kind == "unreachable", result
+    assert "not public" in (result.error or "")
+    assert site.requested == []
+
+
+async def test_the_parent_refuses_too_many_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stand_in(monkeypatch, ANSWER + "answer([{}] * 50_001)\n")
+    result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"))
+    assert (result.error_kind, result.records) == ("script_error", [])
+    assert "more than 50000 records" in (result.error or "")
+
+
+def test_the_result_cap() -> None:
+    assert executor.MAX_RESULT_BYTES == 20_000_000
+
+
+async def test_old_folders_of_killed_runs_are_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    old, recent, unrelated = (tmp_path / n for n in ("lynx-exec-old", "lynx-exec-new", "other"))
+    for folder in (old, recent, unrelated):
+        (folder / "profile").mkdir(parents=True)
+    days_ago = time.time() - 2 * 86_400
+    for folder in (old, unrelated):
+        os.utime(folder, (days_ago, days_ago))
+    stand_in(monkeypatch, ANSWER + "answer([])\n")
+    result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"))
+    assert result.error_kind is None, result.error
+    assert not old.exists()
+    assert recent.exists()
+    assert unrelated.exists()
+
+
+async def test_a_running_scripts_folder_stays_fresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    pids = tmp_path / "pids"
+    stand_in(monkeypatch, hanging(pids))
+    task = asyncio.create_task(run(write_script(tmp_path, "def scrape(ctx):\n    return []\n")))
+    try:
+        async with asyncio.timeout(30):
+            while not pids.exists():  # noqa: ASYNC110
+                await asyncio.sleep(0.05)
+        ((folder),) = tmp_path.glob("lynx-exec-*")  # noqa: ASYNC240
+        os.utime(folder, (0, 0))  # as if it had run for days
+        await asyncio.sleep(0.5)
+        assert time.time() - folder.stat().st_mtime < 60
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task

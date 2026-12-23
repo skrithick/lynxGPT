@@ -56,6 +56,14 @@ VALID = {
     "docstring": '"""Module doc."""\nimport urllib.parse\nimport typing\n' + script(),
     "dunder_name": script("def scrape(ctx):\n    return [] if __name__ == '' else []\n"),
     "plain_format": script("def scrape(ctx):\n    return ['{0} of {n}'.format(1, n=2)]\n"),
+    "file_words": script("def scrape(ctx):\n    return ['File: report', 'file:', 'file: 2']\n"),
+    "template_in_evaluate": script(
+        "def scrape(ctx):\n    ctx.page.evaluate('els => els.map(el => `${el._id}`)')\n"
+        "    ctx.page.eval_on_selector('a', 'el => `${el._id}`')\n    return []\n"
+    ),
+    "template_in_a_block": script(
+        "JS = '() => { return items.map(el => `${el._id}`) }'\n\ndef scrape(ctx):\n    return []\n"
+    ),
     "javascript": script(
         "def scrape(ctx):\n    ctx.page.evaluate('() => { return window._x }')\n"
         "    return ctx.page.evaluate('({a: this.__data, b: [x._y]})')\n"
@@ -221,6 +229,7 @@ BYPASSES = {
     "cdp": ("ctx.page.context.browser.new_browser_cdp_session()", "new_browser_cdp_session"),
     "format_map": ("'{x}'.format_map(ctx)", "format_map"),
     "nested_format": ("'{0:{1._x}}'.format(1, ctx)", "format string"),
+    "format_inside_javascript": ("ctx.page.evaluate(f\"{'{0._x}'.format(ctx)}\")", "format string"),
     "add_init_script": ("ctx.page.add_init_script('1')", "add_init_script"),
     "expose": ("ctx.page.expose_function('f', print)", "expose_function"),
 }

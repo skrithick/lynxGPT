@@ -115,8 +115,15 @@ def _scrape(args: argparse.Namespace) -> list[dict[str, Any]]:
     mode = cast("Literal['headless', 'headed']", args.mode)
     with contextlib.suppress(ImportError):  # loaded now rather than behind the barrier
         import playwright.sync_api  # noqa: F401
-    with Context(args.site_url, allowed, mode, ScriptSettings()) as ctx:
-        barrier.arm(writable=Path.cwd(), script=script, domains=allowed)
+    settings = ScriptSettings()
+    with Context(args.site_url, allowed, mode, settings, proxy=args.proxy) as ctx:
+        barrier.arm(
+            writable=Path.cwd(),
+            script=script,
+            domains=allowed,
+            private_hosts=settings.sdk_private_hosts,
+            proxy_port=int(args.proxy.rpartition(":")[2]),
+        )
         result = load_script(source, args.script)["scrape"](ctx)
     if not isinstance(result, list) or not all(isinstance(r, dict) for r in result):
         raise TypeError(f"scrape() must return list[dict], got {type(result).__name__}")
@@ -178,6 +185,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--allowed", required=True)
     parser.add_argument("--mode", choices=["headless", "headed"], required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--proxy", required=True)  # host:port, for the browser
     args = parser.parse_args(argv)
     _end_with_parent()
     configure_logging()

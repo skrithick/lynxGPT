@@ -2,8 +2,9 @@
 
 `arm` cannot be undone. From then on the process may read only Python's own files, the
 installed packages and this library, write only in its working folder, start no program but
-Playwright's driver and reach no host but the allowed ones. A refusal raises, and is
-remembered, so that a script that catches it still fails.
+Playwright's driver and reach no host but the allowed ones, never the browser's proxy. A
+refusal raises, and is remembered, so that a script that catches it still fails. Names resolve
+only to permitted addresses (`fetch.addresses`); a name with none is unreachable, not refused.
 
 The hook sees what goes through Python. It does not see files opened by C libraries (lxml,
 OpenSSL) or by the browser.
@@ -21,7 +22,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from lynxlib.fetch.urls import is_allowed_host
+from lynxlib.fetch.addresses import in_domains, is_public, permitted
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 _LISTS = frozenset({"os.listdir", "os.scandir"})
@@ -83,11 +84,18 @@ def starting_driver(folder: str) -> Iterator[None]:
         _driver.folder = None
 
 
-def arm(*, writable: Path, script: Path, domains: Sequence[str]) -> None:
+def arm(
+    *,
+    writable: Path,
+    script: Path,
+    domains: Sequence[str],
+    private_hosts: Sequence[str] = (),
+    proxy_port: int | None = None,
+) -> None:
     global _barrier  # noqa: PLW0603
     if _barrier:
         raise RuntimeError("the barrier is armed already")
-    _barrier = _Barrier(writable, script, domains)
+    _barrier = _Barrier(writable, script, domains, private_hosts, proxy_port)
     sys.dont_write_bytecode = True  # a late import must not try to write beside its source
     # The import system lists every entry it searches, the project folder among them.
     sys.path[:] = [p for p in sys.path if _barrier.installed(_real(p))]
@@ -105,11 +113,20 @@ def _under(path: str, root: str) -> bool:
 
 
 class _Barrier:
-    def __init__(self, writable: Path, script: Path, domains: Sequence[str]) -> None:
+    def __init__(
+        self,
+        writable: Path,
+        script: Path,
+        domains: Sequence[str],
+        private_hosts: Sequence[str],
+        proxy_port: int | None,
+    ) -> None:
         self.refused: str | None = None
         self._writable = _real(str(writable))
         self._script = _real(str(script))
         self._domains = tuple(domains)
+        self._private = tuple(private_hosts)
+        self._proxy_port = proxy_port
         self._addresses: set[str] = set()  # what the allowed names resolved to
         found = [sysconfig.get_path(n) for n in ("stdlib", "platstdlib", "purelib", "platlib")]
         found += [os.path.join(sys.base_prefix, "DLLs"), str(Path(__file__).parents[1])]
@@ -120,8 +137,13 @@ class _Barrier:
         return any(_under(path, root) for root in self._roots)
 
     def resolving(self, real: Any) -> Any:
-        def getaddrinfo(*args: Any, **kwargs: Any) -> Any:
-            found = real(*args, **kwargs)  # the hook has judged the name by now
+        def getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+            found = real(host, *args, **kwargs)  # the hook has judged the name by now
+            name = host.decode() if isinstance(host, bytes) else str(host)
+            if not self._loopback_for_driver(name):
+                found = [i for i in found if permitted(name, i[4][0], self._private)]
+                if not found:  # connecting goes by these, so there is no second lookup
+                    raise socket.gaierror(f"{name} is not public")
             self._addresses.update(info[4][0] for info in found)
             return found
 
@@ -154,7 +176,12 @@ class _Barrier:
         elif event in _ADDRESSES:
             address = args[-1]
             host = address[0] if isinstance(address, tuple) else address
-            known = isinstance(address, tuple) and (host in self._addresses or self._allows(host))
+            known = isinstance(address, tuple) and (
+                host in self._addresses
+                or (self._allows(host) and permitted(host, host, self._private))
+            )
+            if known and address[1] == self._proxy_port and not is_public(host):
+                known = False  # the proxy is for the browser
             if not (known or self._loopback_for_driver(host)):
                 self._refuse(event, host)
 
@@ -191,9 +218,7 @@ class _Barrier:
             self._refuse(event, program)
 
     def _allows(self, host: object) -> bool:
-        if not isinstance(host, str):
-            return False
-        return is_allowed_host(f"//[{host}]" if ":" in host else host, self._domains)
+        return isinstance(host, str) and in_domains(host, self._domains)
 
     def _loopback_for_driver(self, host: object) -> bool:
         return bool(getattr(_driver, "folder", None)) and host in ("127.0.0.1", "::1", "localhost")

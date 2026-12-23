@@ -22,6 +22,15 @@ if TYPE_CHECKING:
 BLOCKED_RESOURCES = frozenset({"image", "media", "font"})
 # Anything else is not fetched at all: `file:` above all.
 SCHEMES = frozenset({"http", "https", "data", "blob", "about", "ws", "wss"})
+WEB_SCHEMES = frozenset({"http", "https"})
+# What a main frame may hold besides a page of an allowed host: nothing fetched elsewhere.
+OWN_SCHEMES = frozenset({"about", "data", "blob", "chrome-error"})
+# Nothing around the proxy: QUIC and WebRTC would send UDP past it.
+CHROMIUM_ARGS = (
+    "--disable-quic",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+)
 IDLE_CAP_MS = 3000
 CLICK_TIMEOUT_MS = 5000
 
@@ -34,9 +43,16 @@ def _top_level(request: Request) -> bool:
 
 
 class Browser:
+    """With `proxy` (host:port), all the browser fetches goes through it, loopback included."""
+
     def __init__(
-        self, mode: Literal["headless", "headed"], allowed: Sequence[str], settings: ScriptSettings
+        self,
+        mode: Literal["headless", "headed"],
+        allowed: Sequence[str],
+        settings: ScriptSettings,
+        proxy: str | None = None,
     ) -> None:
+        self._proxy = proxy
         self._mode = mode
         self._allowed = allowed
         self._s = settings
@@ -62,7 +78,13 @@ class Browser:
             with barrier.starting_driver(os.path.join(*playwright.__path__, "driver")):
                 self._pw = sync_playwright().start()
             self._browser = self._pw.chromium.launch(
-                channel="chromium", headless=self._mode == "headless"
+                channel="chromium",
+                headless=self._mode == "headless",
+                args=list(CHROMIUM_ARGS),
+                # `<-loopback>` takes away Chromium's way around a proxy for this machine.
+                proxy={"server": f"http://{self._proxy}", "bypass": "<-loopback>"}
+                if self._proxy
+                else None,
             )
             bctx = self._browser.new_context(
                 viewport={
@@ -98,6 +120,14 @@ class Browser:
                 self._pw.stop()
             self._pw = self._browser = self._page = None
 
+    def _check_place(self) -> None:
+        """The page itself stays on its domains, however it came to be elsewhere."""
+        url = self.page.url
+        scheme = urlsplit(url).scheme.lower()
+        if scheme in OWN_SCHEMES or (scheme in WEB_SCHEMES and is_allowed_host(url, self._allowed)):
+            return
+        raise FetchError(f"domain not allowed: {host_of(url)} for {url}")
+
     def wait_for(self, selector: str, timeout_s: float) -> bool:
         page = self.page
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -105,7 +135,9 @@ class Browser:
         try:
             page.wait_for_selector(selector, timeout=timeout_s * 1000)
         except PlaywrightTimeoutError:
+            self._check_place()
             return False
+        self._check_place()
         return True
 
     def wait_for_text(self, chars: int, timeout_s: float) -> bool:
@@ -119,12 +151,16 @@ class Browser:
                 timeout=timeout_s * 1000,
             )
         except PlaywrightTimeoutError:
+            self._check_place()
             return False
+        self._check_place()
         return True
 
     def goto(self, url: str) -> None:
         if not is_allowed_host(url, self._allowed):
             raise FetchError(f"domain not allowed: {host_of(url)} for {url}")
+        if urlsplit(url).scheme.lower() not in WEB_SCHEMES:
+            raise FetchError(f"not allowed: only http and https addresses, not {url}")
         page = self.page
         from playwright.sync_api import Error as PlaywrightError
 
@@ -136,9 +172,11 @@ class Browser:
             if "net::ERR_" in str(e):
                 raise UnreachableError(str(e).splitlines()[0]) from e
             raise
+        self._check_place()  # a redirect is followed without asking the route
         if resp is not None and resp.status in (401, 403, 429):
             raise BlockedError(f"blocked with HTTP {resp.status} for {url}", resp.status)
         self._idle()
+        self._check_place()
 
     def _idle(self) -> None:
         page = self.page
@@ -151,6 +189,7 @@ class Browser:
         self, max_rounds: int, pause_s: float, item_selector: str | None
     ) -> int:
         page = self.page
+        self._check_place()
 
         def measure() -> int:
             if item_selector:
@@ -165,12 +204,14 @@ class Browser:
             now = measure()
             stable = stable + 1 if now <= last else 0
             last = max(last, now)
+        self._check_place()
         return rounds
 
     def click_until_gone(self, selector: str, max_clicks: int, pause_s: float) -> int:
         page = self.page
         clicks = 0
         while clicks < max_clicks:
+            self._check_place()
             loc = page.locator(selector).first
             if loc.count() == 0 or not loc.is_visible():
                 break
@@ -178,14 +219,21 @@ class Browser:
             clicks += 1
             self._idle()
             page.wait_for_timeout(pause_s * 1000)
+        self._check_place()
         return clicks
 
     def html(self, frame_url_contains: str | None) -> str:
         page = self.page
+        content = None
         if frame_url_contains is None:
-            return page.content()
-        for frame in page.frames:
-            if frame.parent_frame is not None and frame_url_contains in frame.url:
-                frame.wait_for_load_state("domcontentloaded")
-                return frame.content()
-        raise FetchError(f"no frame with url containing {frame_url_contains!r}")
+            content = page.content()
+        else:
+            for frame in page.frames:
+                if frame.parent_frame is not None and frame_url_contains in frame.url:
+                    frame.wait_for_load_state("domcontentloaded")
+                    content = frame.content()
+                    break
+        self._check_place()  # after the reading, so that the page cannot move in between
+        if content is None:
+            raise FetchError(f"no frame with url containing {frame_url_contains!r}")
+        return content

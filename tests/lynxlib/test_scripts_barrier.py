@@ -24,10 +24,24 @@ from pathlib import Path
 from lynxlib.scripts import barrier
 from lynxlib.fetch import Fetcher, FetchSettings
 
-domains, outside, project, port = json.loads(sys.argv[1])
+domains, outside, project, port, private, proxy_port = json.loads(sys.argv[1])
+real = socket.getaddrinfo
+
+
+def resolve(host, port, *args, **kwargs):  # an allowed name whose address is private
+    return real("127.0.0.1" if host == "rebound.test" else host, port, *args, **kwargs)
+
+
+socket.getaddrinfo = resolve
 work = Path.cwd()
 (work / "script.py").write_text("")
-barrier.arm(writable=work, script=work / "script.py", domains=domains)
+barrier.arm(
+    writable=work,
+    script=work / "script.py",
+    domains=domains,
+    private_hosts=private,
+    proxy_port=proxy_port,
+)
 results = {}
 
 
@@ -48,13 +62,18 @@ print(json.dumps([results, barrier.refusal()]))
 
 
 def behind_the_barrier(
-    tmp_path: Path, attempts: dict[str, str], domains: tuple[str, ...] = (), port: int = 9
+    tmp_path: Path,
+    attempts: dict[str, str],
+    domains: tuple[str, ...] = (),
+    port: int = 9,
+    private: tuple[str, ...] = (),
+    proxy_port: int = 1,
 ) -> tuple[dict[str, str], str | None]:
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
     (work / ".env").write_text("FAKE=1\n", encoding="utf-8")
     (tmp_path / "secret.txt").write_text("fake", encoding="utf-8")
-    given = json.dumps([domains, str(tmp_path), str(PROJECT), port])
+    given = json.dumps([domains, str(tmp_path), str(PROJECT), port, private, proxy_port])
     done = subprocess.run(
         [sys.executable, "-P", "-c", PROGRAM, given],
         input=json.dumps(list(attempts.items())),
@@ -126,10 +145,44 @@ def test_what_the_barrier_lets_through(tmp_path: Path, site: ScriptSite) -> None
         "allowed_host": "socket.create_connection(('127.0.0.1', port), 5).close()",
         "fetch": "Fetcher(FetchSettings(fetch_retries=0)).get(f'http://127.0.0.1:{port}/down')",
     }
-    results, first = behind_the_barrier(tmp_path, allowed, ("127.0.0.1",), site.httpd.server_port)
+    results, first = behind_the_barrier(
+        tmp_path, allowed, ("127.0.0.1",), site.httpd.server_port, private=("127.0.0.1",)
+    )
     assert results.pop("fetch").startswith("UnreachableError")  # the site's 503 arrived
     assert results == dict.fromkeys(results, "allowed")
     assert first is None
+
+
+def test_an_allowed_host_at_a_private_address_is_not_reached(
+    tmp_path: Path, site: ScriptSite
+) -> None:
+    fetch = "Fetcher(FetchSettings(fetch_retries=0)).get(f'http://{}:{{port}}/down')"
+    attempts = {
+        "name": fetch.format("rebound.test"),
+        "literal": fetch.format("127.0.0.1"),
+        "raw": "socket.socket().connect(('127.0.0.1', port))",
+    }
+    site.requested.clear()
+    results, _ = behind_the_barrier(
+        tmp_path, attempts, ("rebound.test", "127.0.0.1"), site.httpd.server_port
+    )
+    assert "not public" in results["name"]
+    assert "not public" in results["literal"]
+    assert results["raw"] == "refused"
+    assert site.requested == []
+
+
+def test_python_sockets_do_not_reach_the_proxy(tmp_path: Path, site: ScriptSite) -> None:
+    port = site.httpd.server_port
+    attempts = {
+        "raw": "socket.socket().connect(('127.0.0.1', port))",
+        "created": "socket.create_connection(('127.0.0.1', port), 5)",
+        "mapped": "socket.socket(socket.AF_INET6).connect(('::ffff:127.0.0.1', port))",
+    }
+    results, _ = behind_the_barrier(
+        tmp_path, attempts, ("127.0.0.1",), port, private=("127.0.0.1",), proxy_port=port
+    )
+    assert results == dict.fromkeys(attempts, "refused")
 
 
 def test_only_the_drivers_folder_may_start_a_program(tmp_path: Path) -> None:

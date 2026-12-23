@@ -62,6 +62,8 @@ class Context:
         allowed_domains: list[str],
         mode: Literal["headless", "headed"],
         settings: ScriptSettings,
+        *,
+        proxy: str | None = None,
     ) -> None:
         if barrier.armed():  # a script has been loaded: it gets one context, and makes none
             raise TypeError("Context is only for type hints; use the one passed to scrape()")
@@ -80,7 +82,7 @@ class Context:
             ),
             allowed_domains=allowed_domains,
         )
-        self._browser = Browser(mode, self.allowed_domains, settings)
+        self._browser = Browser(mode, self.allowed_domains, settings, proxy)
 
     def __enter__(self) -> Context:
         return self

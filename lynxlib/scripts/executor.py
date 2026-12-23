@@ -27,8 +27,9 @@ from typing import Any
 import lynxlib
 from lynxlib.core.errors import ConfigError
 from lynxlib.core.log import get_logger
-from lynxlib.scripts.child import ERROR_KINDS, ERROR_TAIL
+from lynxlib.scripts.child import ERROR_KINDS, ERROR_TAIL, MAX_RECORDS
 from lynxlib.scripts.guard import GuardViolation, ensure_safe
+from lynxlib.scripts.proxy import Proxy
 from lynxlib.scripts.settings import ScriptSettings
 from lynxlib.scripts.tree import ProcessTree
 
@@ -55,9 +56,10 @@ _ENV_POSIX = (
     "XDG_RUNTIME_DIR",
 )
 STDERR_TAIL = 4000
-MAX_RESULT_BYTES = 50_000_000
+MAX_RESULT_BYTES = 20_000_000  # parsing costs the parent many times its size
+FOLDER_PREFIX = "lynx-exec-"
+STALE_S = 86_400  # a run keeps its folder's time fresh, so an older one was left behind
 _POLL_S = 0.05
-_EXIT_S = 5  # for a child that has answered to leave by itself
 
 
 @dataclass
@@ -79,7 +81,8 @@ def _child_env(settings: ScriptSettings, folder: str) -> dict[str, str]:
         or (sys.platform != "win32" and k.startswith("LC_"))
     }
     for name in ScriptSettings.model_fields:
-        env[name.upper()] = str(getattr(settings, name))
+        value = getattr(settings, name)
+        env[name.upper()] = ",".join(value) if isinstance(value, list) else str(value)
     env["PYTHONPATH"] = str(Path(lynxlib.__file__).resolve().parent.parent)
     env["PYTHONUTF8"] = "1"
     # Its own temporary folder is all it may write to; a browser's profile goes with it.
@@ -106,6 +109,7 @@ def _command(
     mode: str,
     settings: ScriptSettings,
     out: Path,
+    proxy: str,
 ) -> list[str]:
     return [
         *_screen(mode, settings, sys.platform, os.environ),
@@ -118,6 +122,7 @@ def _command(
         f"--allowed={','.join(allowed_domains)}",
         f"--mode={mode}",
         f"--out={out}",
+        f"--proxy={proxy}",
     ]
 
 
@@ -139,7 +144,8 @@ def _supervise(
     tail: bytearray,
 ) -> _Answer:
     """One script from its temporary folder to its removal. `command` is what to run there."""
-    folder = Path(tempfile.mkdtemp(prefix="lynx-exec-"))
+    _remove_stale()
+    folder = Path(tempfile.mkdtemp(prefix=FOLDER_PREFIX))
     try:
         out = folder / "out.json"
         cmd, env = command(folder)
@@ -149,6 +155,14 @@ def _supervise(
         return _result(out, exit_code)
     finally:
         _remove(folder)
+
+
+def _remove_stale() -> None:
+    """The folders of runs whose parent was killed: nothing else is left to remove them."""
+    for folder in Path(tempfile.gettempdir()).glob(f"{FOLDER_PREFIX}*"):
+        with contextlib.suppress(OSError):
+            if time.time() - folder.stat().st_mtime > STALE_S:
+                shutil.rmtree(folder)
 
 
 def _remove(folder: Path) -> None:
@@ -190,14 +204,10 @@ def _watch(
             if time.monotonic() >= deadline:
                 timed_out = True
                 break
+            with contextlib.suppress(OSError):
+                os.utime(folder)  # in use
             stop.wait(_POLL_S)
         exit_code = child.poll()
-        if sys.platform != "win32" and out.exists():
-            # The child ends its group when stdin does; a wrapper such as xvfb-run is given
-            # the time to tidy up after it.
-            child.stdin.close()
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                child.wait(_EXIT_S)
     finally:
         tree.kill()
         child.stdin.close()
@@ -217,6 +227,8 @@ def _result(out: Path, exit_code: int | None) -> _Answer:
             return [], kind, str(error["message"])[:ERROR_TAIL]
         if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
             raise TypeError("records is not a list of dicts")
+        if len(records) > MAX_RECORDS:
+            return [], "script_error", f"scrape() returned more than {MAX_RECORDS} records"
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return [], "script_error", f"no valid output from script process (exit {exit_code})"
     return records, None, None
@@ -256,32 +268,38 @@ async def run_script(
     path = await asyncio.to_thread(script.resolve)
     limit = settings.scrape_timeout_s if timeout_s is None else timeout_s
 
-    def command(folder: Path) -> tuple[list[str], dict[str, str]]:
-        cmd = _command(
-            path,
-            site_url=site_url,
-            allowed_domains=allowed_domains,
-            mode=mode,
-            settings=settings,
-            out=folder / "out.json",
-        )
-        return cmd, _child_env(settings, str(folder))
+    # All the browser fetches goes through this; it stays up until the script's processes
+    # are gone.
+    async with Proxy(allowed_domains, settings.sdk_private_hosts) as proxy:
 
-    stop = threading.Event()
-    # A thread of this script's own: scripts are long, and the default executor's are shared.
-    thread = ThreadPoolExecutor(1, thread_name_prefix="lynx-script")
-    waiting = asyncio.get_running_loop().run_in_executor(
-        thread, _supervise, command, limit, stop, tail
-    )
-    thread.shutdown(wait=False)
-    try:
-        return done(*await asyncio.shield(waiting))
-    except asyncio.CancelledError:
-        stop.set()
-        # Killed, reaped and cleared away before the cancellation goes on, also if cancelled
-        # again, and without holding up the event loop.
-        while not waiting.done():
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait([waiting])
-        waiting.exception()  # seen, if it failed
-        raise
+        def command(folder: Path) -> tuple[list[str], dict[str, str]]:
+            cmd = _command(
+                path,
+                site_url=site_url,
+                allowed_domains=allowed_domains,
+                mode=mode,
+                settings=settings,
+                out=folder / "out.json",
+                proxy=f"127.0.0.1:{proxy.port}",
+            )
+            return cmd, _child_env(settings, str(folder))
+
+        stop = threading.Event()
+        # A thread of this script's own: scripts are long, and the default executor's are
+        # shared.
+        thread = ThreadPoolExecutor(1, thread_name_prefix="lynx-script")
+        waiting = asyncio.get_running_loop().run_in_executor(
+            thread, _supervise, command, limit, stop, tail
+        )
+        thread.shutdown(wait=False)
+        try:
+            return done(*await asyncio.shield(waiting))
+        except asyncio.CancelledError:
+            stop.set()
+            # Killed, reaped and cleared away before the cancellation goes on, also if
+            # cancelled again, and without holding up the event loop.
+            while not waiting.done():
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.wait([waiting])
+            waiting.exception()  # seen, if it failed
+            raise

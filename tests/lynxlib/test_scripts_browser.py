@@ -6,10 +6,11 @@ import asyncio
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -42,7 +43,9 @@ def missing_browser() -> str | None:
 
 _MISSING = missing_browser()
 pytestmark = [pytest.mark.browser, pytest.mark.skipif(bool(_MISSING), reason=str(_MISSING))]
-SETTINGS = ScriptSettings(sdk_request_delay_s=0, sdk_retries=0, sdk_timeout_s=5)
+SETTINGS = ScriptSettings(
+    sdk_request_delay_s=0, sdk_retries=0, sdk_timeout_s=5, sdk_private_hosts=["127.0.0.1"]
+)
 
 
 @pytest.fixture(scope="module")
@@ -258,3 +261,140 @@ def test_a_killed_parent_takes_the_browser_with_it(tmp_path: Path, site: ScriptS
         parent.kill()
         parent.wait()
         parent.stdout.close()
+
+
+# Everything the browser fetches goes through the parent's proxy. `localhost` stands for a host
+# that is not allowed: it is this machine, so its address is not public either.
+
+
+def other(site: ScriptSite, path: str = "/internal") -> str:
+    return f"http://localhost:{site.httpd.server_port}{path}"
+
+
+async def test_a_redirect_cannot_take_the_browser_to_a_private_host(
+    tmp_path: Path, site: ScriptSite
+) -> None:
+    body = """
+def scrape(ctx):
+    ctx.goto(ctx.site_url)
+    return [{"title": ctx.html()}]
+"""
+    site.requested.clear()
+    result = await run(tmp_path, body, f"{site.url}/redir")
+    assert (result.error_kind, result.records) == ("unreachable", []), result
+    assert site.requested == ["/redir"]
+
+
+async def test_allowed_domains_alone_open_no_private_address(
+    tmp_path: Path, site: ScriptSite
+) -> None:
+    body = "def scrape(ctx):\n    ctx.goto(ctx.site_url)\n    return [{'title': ctx.html()}]\n"
+    site.requested.clear()
+    result = await run_script(
+        write_script(tmp_path, body),
+        site_url=other(site),
+        allowed_domains=["localhost"],
+        mode="headless",
+        settings=SETTINGS,
+        timeout_s=90,
+    )
+    assert (result.error_kind, result.records) == ("unreachable", []), result
+    assert site.requested == []
+
+
+async def test_an_iframe_the_page_adds_reads_no_private_host(
+    tmp_path: Path, site: ScriptSite
+) -> None:
+    body = f"""
+def scrape(ctx):
+    ctx.goto(ctx.site_url)
+    ctx.page.evaluate(
+        "u => {{ const f = document.createElement('iframe'); f.src = u; "
+        "document.body.appendChild(f); fetch(u, {{mode: 'no-cors'}}).catch(() => 0); "
+        "new WebSocket(u.replace('http', 'ws') + '?ws') }}",
+        {other(site)!r},
+    )
+    ctx.page.wait_for_timeout(1500)
+    return [{{"title": frame.content()}} for frame in ctx.page.frames]
+"""
+    site.requested.clear()
+    result = await run(tmp_path, body, f"{site.url}/frames/")
+    assert result.error_kind is None, result.error
+    assert "INTERNAL" not in str(result.records)
+    assert "/internal" not in site.requested
+
+
+async def test_sending_a_frame_to_a_private_host_reads_nothing(
+    tmp_path: Path, site: ScriptSite
+) -> None:
+    body = f"""
+def scrape(ctx):
+    ctx.goto(ctx.site_url)
+    frame = ctx.page.frames[1]
+    frame.goto({other(site)!r})
+    return [{{"title": frame.content()}}]
+"""
+    site.requested.clear()
+    result = await run(tmp_path, body, f"{site.url}/frames/")
+    assert (result.error_kind, result.records) == ("unreachable", []), result
+    assert "/internal" not in site.requested
+
+
+async def test_webrtc_sends_nothing_past_the_proxy(tmp_path: Path, site: ScriptSite) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as stun:
+        stun.bind(("127.0.0.1", 0))
+        stun.settimeout(0.2)
+        body = f"""
+def scrape(ctx):
+    ctx.goto(ctx.site_url)
+    ctx.page.evaluate(
+        "async () => {{ const c = new RTCPeerConnection("
+        "{{iceServers: [{{urls: 'stun:127.0.0.1:{stun.getsockname()[1]}'}}]}}); "
+        "c.createDataChannel('x'); await c.setLocalDescription(await c.createOffer()) }}"
+    )
+    ctx.page.wait_for_timeout(2000)
+    return []
+"""
+        result = await run(tmp_path, body, f"{site.url}/frames/")
+        assert result.error_kind is None, result.error
+        with pytest.raises(TimeoutError):
+            stun.recv(2000)
+
+
+# A host that is not allowed but reachable, as a public one is: here the browser has no proxy.
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda ctx: ctx.html(),
+        lambda ctx: ctx.wait_for_items("p", 1),
+        lambda ctx: ctx.wait_for_text(1, 1),
+        lambda ctx: ctx.click_until_gone("#none"),
+        lambda ctx: ctx.scroll_until_stable(1, 0),
+    ],
+    ids=["html", "wait_for_items", "wait_for_text", "click_until_gone", "scroll"],
+)
+def test_the_page_itself_stays_on_its_domains(
+    ctx: Context, site: ScriptSite, read: Callable[[Context], object]
+) -> None:
+    ctx.page.goto(f"{site.url}/redir")
+    with pytest.raises(FetchError, match="domain not allowed"):
+        read(ctx)
+
+
+def test_goto_refuses_a_redirect_off_the_domains(ctx: Context, site: ScriptSite) -> None:
+    with pytest.raises(FetchError, match="domain not allowed: localhost"):
+        ctx.goto(f"{site.url}/redir")
+
+
+@pytest.mark.parametrize("url", ["chrome://version", "chrome://127.0.0.1/", "ws://127.0.0.1/"])
+def test_goto_takes_web_addresses_only(ctx: Context, url: str) -> None:
+    with pytest.raises(FetchError, match="not allowed"):
+        ctx.goto(url)
+
+
+def test_the_helpers_read_no_browser_page(ctx: Context) -> None:
+    ctx.page.goto("chrome://version")
+    with pytest.raises(FetchError, match="not allowed"):
+        ctx.html()

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterator
+from string import Formatter
 from typing import Any
 
 from lynxlib.core.errors import LynxError
@@ -50,11 +52,49 @@ FORBIDDEN_NODES: tuple[type[ast.AST], ...] = (
     ast.Nonlocal,
 )
 META_KEYS = ("slug", "version", "sdk", "strategy", "allowed_domains")
-# `"{0._x}".format(...)` and `"{0[_x]}"` read attributes that no Attribute node shows. Only a
-# whole replacement field counts: `{ return window._x }` is JavaScript.
-_PART = r"(?:\.\w+|\[[^\]{}]*\])"
-_FORMAT_PRIVATE = re.compile(rf"\{{\w*{_PART}*?(?:\._\w*|\[_[^\]{{}}]*\]){_PART}*(?:![rsa])?[:}}]")
-_FILE_URL = re.compile(r"\s*(view-source:)?file:", re.IGNORECASE)
+_FILE_URL = re.compile(r"\s*(view-source:)?file:[/\\]", re.IGNORECASE)
+# Methods whose argument at this place is JavaScript for the browser, never a format string.
+_JAVASCRIPT = {
+    "evaluate": 0,
+    "evaluate_all": 0,
+    "wait_for_function": 0,
+    "eval_on_selector": 1,
+    "eval_on_selector_all": 1,
+}
+
+
+def _reaches_private(text: str) -> bool:
+    """Whether `text.format(...)` could read a private attribute or key.
+
+    `"{0._x}"` and `"{0[_x]}"` do so where no Attribute node shows it. Where `str.format`
+    fails or cannot be given the object, as with most JavaScript, nothing is read.
+    """
+    try:
+        parts = list(Formatter().parse(text))
+    except ValueError:  # `format` fails on it too, and hands nothing out
+        return False
+    for _, field, spec, _ in parts:
+        if field is None:
+            continue
+        first = re.split(r"[.\[]", field, maxsplit=1)[0]
+        if first and not (first.isdecimal() or first.isidentifier()):
+            return False  # no argument can be named so: `format` stops here
+        if re.search(r"[.\[]_", field) or _reaches_private(spec or ""):
+            return True
+    return False
+
+
+def _javascript(tree: ast.AST) -> Iterator[ast.AST]:
+    """The string literals handed straight to the browser, and the parts of its f-strings."""
+    for node in ast.walk(tree):
+        match node:
+            case ast.Call(func=ast.Attribute(attr=method), args=args) if method in _JAVASCRIPT:
+                at = _JAVASCRIPT[method]
+                match args[at : at + 1]:
+                    case [ast.Constant() as text]:
+                        yield text
+                    case [ast.JoinedStr(values=parts)]:  # not what its expressions hold
+                        yield from (p for p in parts if isinstance(p, ast.Constant))
 
 
 class GuardViolation(LynxError):
@@ -112,7 +152,7 @@ def _bound_names(node: ast.AST) -> list[str | None]:
     return []
 
 
-def _check_node(node: ast.AST, out: list[str]) -> None:
+def _check_node(node: ast.AST, javascript: set[ast.AST], out: list[str]) -> None:
     line = getattr(node, "lineno", 0)
     out.extend(
         f"line {line}: name not allowed: {name}"
@@ -139,7 +179,7 @@ def _check_node(node: ast.AST, out: list[str]) -> None:
         case ast.Call():
             _check_call(node, out)
         case ast.Constant(value=str(text)):
-            if _FORMAT_PRIVATE.search(text):
+            if node not in javascript and _reaches_private(text):
                 out.append(f"line {line}: format string reaching a private attribute")
             if _FILE_URL.match(text):
                 out.append(f"line {line}: file URL not allowed")
@@ -229,8 +269,12 @@ def check_source(source: str) -> list[str]:
     except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
         return [f"syntax error: {e}"]
     out: list[str] = []
-    for node in ast.walk(tree):
-        _check_node(node, out)
+    try:
+        javascript = set(_javascript(tree))
+        for node in ast.walk(tree):
+            _check_node(node, javascript, out)
+    except RecursionError:
+        return ["source nested too deeply"]
     _check_top_level(tree, out)
     return out
 
