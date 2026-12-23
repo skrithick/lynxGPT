@@ -43,9 +43,20 @@ def _real_database_urls() -> list[str]:
 
 _REAL_DATABASE_URLS = _real_database_urls()
 os.environ["LYNX_ENV_FILE"] = os.devnull
-# Every LLM_*, FIRECRAWL_*, STORAGE_* and retrieval setting goes too: a developer's model, budget or
-# bucket must not change a result, nor their key reach a test.
-_PREFIXES = ("LLM_", "FIRECRAWL_", "STORAGE_", "CHUNK_", "RAG_", "ANSWER_CACHE_")
+# Every block's own settings go too: a developer's model, budget or bucket must not change a
+# result, nor their key reach a test.
+_PREFIXES = (
+    "LLM_",
+    "FIRECRAWL_",
+    "STORAGE_",
+    "CHUNK_",
+    "RAG_",
+    "ANSWER_CACHE_",
+    "FETCH_",
+    "CRAWL_",
+    "PDF_",
+    "HTML_",
+)
 for _name in [n for n in os.environ if n.upper() in _SECRETS or n.upper().startswith(_PREFIXES)]:
     del os.environ[_name]
 

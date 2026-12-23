@@ -175,8 +175,9 @@ class Fetcher:
 
     @staticmethod
     def _backoff(attempt: int, retry_after: str | None) -> float:
-        if retry_after and retry_after.strip().isdigit():
-            return min(float(retry_after), RETRY_AFTER_CAP_S)
+        seconds = (retry_after or "").strip()
+        if seconds.isdecimal():  # `isdigit` also takes "\u00b2", which is no number
+            return min(float(seconds), RETRY_AFTER_CAP_S)
         return min(BACKOFF_BASE_S * 2.0**attempt, BACKOFF_CAP_S)
 
     def _send(self, method: str, url: str, **kwargs: Any) -> Response:

@@ -554,3 +554,12 @@ async def test_prefetch_threads_see_the_callers_log_fields() -> None:
 
     with bind(request_id="r1"):
         assert [f.result() async for _, f in prefetch([1], work)] == ["r1"]
+
+
+def test_a_retry_after_that_is_no_number_is_ignored() -> None:
+    # A superscript two counts as a digit but cannot be read as a number.
+    replies = iter([httpx.Response(429, headers={"Retry-After": b"\xb2"})])
+    sleeps: list[float] = []
+    fetcher = _fetcher(lambda r: next(replies, httpx.Response(200)), sleeps)
+    assert fetcher.get("http://x.test/").status == 200
+    assert sleeps == [1.0]

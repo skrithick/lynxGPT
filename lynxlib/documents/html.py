@@ -8,7 +8,8 @@ from urllib.parse import urljoin
 from bs4 import BeautifulSoup
 from markdownify import markdownify
 
-from lynxlib.documents.document import Document
+from lynxlib.documents.document import Document, DocumentError
+from lynxlib.documents.text import storable
 
 
 def read_html(
@@ -18,18 +19,21 @@ def read_html(
 
     Content of under `min_chars` characters (a page built by JavaScript, say) needs rendering.
     """
-    soup = BeautifulSoup(html, "lxml")
-    for tag in soup(["script", "style", "noscript"]):
-        tag.decompose()
-    chosen = soup.select_one(selector) if selector else None
-    main = chosen or soup.body or soup
-    for a in main.find_all("a", href=True):
-        # Links must work outside the page. One that cannot be parsed stays as written.
-        with contextlib.suppress(ValueError):
-            a["href"] = urljoin(url, str(a["href"]).strip())
-    markdown = markdownify(str(main), heading_style="ATX", strip=["img"]).strip()
-    title = soup.title.get_text(strip=True) if soup.title else ""
-    thin = len(main.get_text(strip=True)) < min_chars
+    try:
+        soup = BeautifulSoup(storable(html), "lxml")
+        for tag in soup(["script", "style", "noscript"]):
+            tag.decompose()
+        chosen = soup.select_one(selector) if selector else None
+        main = chosen or soup.body or soup
+        for a in main.find_all("a", href=True):
+            # Links must work outside the page. One that cannot be parsed stays as written.
+            with contextlib.suppress(ValueError):
+                a["href"] = urljoin(url, str(a["href"]).strip())
+        markdown = markdownify(str(main), heading_style="ATX", strip=["img"]).strip()
+        title = soup.title.get_text(strip=True) if soup.title else ""
+        thin = len(main.get_text(strip=True)) < min_chars
+    except Exception as exc:  # very deep nesting, say, exhausts the parser's recursion
+        raise DocumentError(f"Cannot read the page at {url}: {exc}") from exc
     return Document(
         url=url,
         title=title,

@@ -29,7 +29,7 @@ def title_from_url(url: str) -> str:
     path = url.partition("#")[0].partition("?")[0]
     name = unquote(path.rsplit("/", 1)[-1])
     name = re.sub(r"\.pdf$", "", name, flags=re.IGNORECASE).replace("_", " ")
-    return " ".join(name.split())
+    return storable(" ".join(name.split()))
 
 
 def first_line(text: str) -> str:

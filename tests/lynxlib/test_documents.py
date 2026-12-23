@@ -217,3 +217,19 @@ def test_find_date(text: str, found: datetime | None) -> None:
 
 def test_find_date_looks_as_far_as_asked() -> None:
     assert find_date("x" * 1500 + " 07.05.2026", within=1600) == datetime(2026, 5, 7)
+
+
+def test_a_page_the_parser_cannot_handle_raises_one_error() -> None:
+    page = "<div>" * 3000 + "deep" + "</div>" * 3000
+    with pytest.raises(DocumentError, match=r"example\.org/fees"):
+        read_html(page, URL)
+
+
+def test_characters_that_cannot_be_stored_are_dropped_from_html() -> None:
+    doc = read_html(f"<title>a\0b\ud800</title><p>x\ud800y\0z {FEES}</p>", URL)
+    assert doc.title == "ab\ufffd"
+    assert doc.text.startswith("x\ufffdyz")
+
+
+def test_a_title_from_a_url_can_be_stored() -> None:
+    assert title_from_url("https://example.org/a%00b.pdf") == "ab"

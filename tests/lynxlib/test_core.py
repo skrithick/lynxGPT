@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import Field
 
+from conftest import _PREFIXES
 from lynxlib.core.config import BaseConfig, CsvList, split_csv
 from lynxlib.core.errors import (
     ConfigError,
@@ -18,6 +19,12 @@ from lynxlib.core.errors import (
     LLMTimeoutError,
 )
 from lynxlib.core.log import JsonFormatter, bind, configure_logging, get_logger
+from lynxlib.crawl import CrawlSettings
+from lynxlib.documents import DocumentSettings
+from lynxlib.fetch import FetchSettings
+from lynxlib.llm import LLMSettings
+from lynxlib.retrieval import RetrievalSettings
+from lynxlib.storage import StorageSettings
 
 
 class SampleConfig(BaseConfig):
@@ -128,3 +135,19 @@ def test_llm_errors_carry_http_status() -> None:
 def test_config_error_is_a_usage_error() -> None:
     error = ConfigError("DATABASE_URL is not set")
     assert (error.code, error.exit_code, error.http_status) == ("config", ExitCode.USAGE, 503)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        CrawlSettings,
+        DocumentSettings,
+        FetchSettings,
+        LLMSettings,
+        RetrievalSettings,
+        StorageSettings,
+    ],
+)
+def test_no_block_setting_of_the_developers_reaches_a_test(block: type[BaseConfig]) -> None:
+    kept = [name for name in block.model_fields if not name.upper().startswith(_PREFIXES)]
+    assert kept == []  # conftest removes the variables with these prefixes
