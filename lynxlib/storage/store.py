@@ -7,6 +7,7 @@ import os
 import threading
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from typing import Any
 
 from lynxlib.core.errors import ConfigError, LynxError
@@ -60,11 +61,13 @@ class FileStore:
 
         def read(s3: Any) -> bytes | None:
             try:
-                return bytes(s3.get_object(Bucket=self._bucket, Key=key)["Body"].read())
+                body = s3.get_object(Bucket=self._bucket, Key=key)["Body"]
             except Exception as exc:
                 if _error_code(exc) == "NoSuchKey":
                     return None
                 raise
+            with closing(body):
+                return bytes(body.read())
 
         return await asyncio.to_thread(self._call, "get", key, read)
 

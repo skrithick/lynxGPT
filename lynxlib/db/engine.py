@@ -110,8 +110,8 @@ class Database:
         """Hold `name` for the block, against every process that uses this database.
 
         Raises `Conflict` at once if it is held. It takes one pooled connection until the block
-        ends. A database made by `for_connection` has only one connection, so there the name is
-        held against users of this object alone.
+        ends. A database without an engine (`for_connection`) holds the name against users of
+        this object alone.
         """
         busy = f"{name} is already running"
         if self.engine is None:

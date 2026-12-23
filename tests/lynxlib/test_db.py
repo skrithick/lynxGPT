@@ -312,6 +312,10 @@ async def test_the_lock_outlives_the_idle_timeout_and_leaves_it_as_it_was(
         assert await s.scalar(text("SHOW idle_in_transaction_session_timeout")) == "100ms"
 
 
+def _events(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.lynx[1] for r in caplog.records if hasattr(r, "lynx")]
+
+
 async def _kill_lock_holder(killer: AsyncEngine) -> None:
     holders = text(
         "SELECT pg_terminate_backend(pid, 5000) FROM pg_locks WHERE locktype = 'advisory'"
@@ -322,7 +326,7 @@ async def _kill_lock_holder(killer: AsyncEngine) -> None:
 
 
 async def test_a_lost_lock_connection_does_not_hide_the_error_of_the_work(
-    pooled: Database, engine: AsyncEngine
+    pooled: Database, engine: AsyncEngine, caplog: pytest.LogCaptureFixture
 ) -> None:
     async def work() -> None:
         async with pooled.exclusive("x"):
@@ -334,14 +338,16 @@ async def test_a_lost_lock_connection_does_not_hide_the_error_of_the_work(
     assert pooled.engine is not None
     assert pooled.engine.pool.checkedout() == 0  # type: ignore[attr-defined]
     assert await _is_free(pooled, "x")
+    assert "db.lock_lost" in _events(caplog)
 
 
 async def test_work_that_finished_is_not_failed_by_a_lost_lock_connection(
-    pooled: Database, engine: AsyncEngine
+    pooled: Database, engine: AsyncEngine, caplog: pytest.LogCaptureFixture
 ) -> None:
     async with pooled.exclusive("x"):
         await _kill_lock_holder(engine)
     assert await _is_free(pooled, "x")
+    assert "db.lock_lost" in _events(caplog)
 
 
 async def test_exclusive_on_a_shared_connection(db: Database) -> None:

@@ -30,7 +30,8 @@ page of `docs/lynxlib/` that covers what you are working on.
 3. Apps are built only from `lynxlib`. If it lacks something, extend the library in neutral terms,
    without changing what existing calls do, and update its docs in the same commit.
 4. Only `lynxlib/llm/client.py` talks to a model provider. Everything else takes an `LLMClient`.
-5. No database transaction or connection is held during a network call, a model call or a script.
+5. No database transaction or connection is held during a network call, a model call or a script,
+   except the connection of `db.exclusive`, whose transaction holds a lock and writes nothing.
    Do the slow work first, then write in one short transaction.
 6. `db.session()` is for writes, `db.read()` for reads (autocommit).
 7. Time comes from the `Clock` passed in, never from `datetime.now()`. All times are aware, in UTC.

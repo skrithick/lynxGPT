@@ -82,7 +82,8 @@ For every change to `lynxlib`, **in the same commit**:
 3. A migration must not lose data. Dropping or rewriting a column needs agreement first.
 4. An app's tables carry the app's name or subject. Library tables are shared: do not add an app's
    columns to them.
-5. No transaction is open during a network call, a model call or a script.
+5. No transaction is open during a network call, a model call or a script, except the connection
+   of `db.exclusive`, whose transaction holds a lock and writes nothing.
 
 ## 7. Money, secrets, safety
 

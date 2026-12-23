@@ -397,17 +397,20 @@ async def test_a_failed_get_is_a_storage_error(error: Exception, code: str) -> N
     assert all(part in caught.value.message for part in ("get", "a.html", code))
 
 
-async def test_a_body_that_breaks_off_is_a_storage_error() -> None:
+async def test_a_download_is_closed_when_reading_it_fails() -> None:
     class Broken(io.BytesIO):
         def read(self, *args: Any) -> bytes:
             raise ResponseStreamingError(error="reset")
 
+    body = Broken()
+
     class Cut(FakeS3):
         def get_object(self, **kw: Any) -> dict[str, Any]:
-            return {"Body": Broken()}
+            return {"Body": body}
 
     with pytest.raises(StorageError, match="ResponseStreamingError"):
         await store(Cut()).get("a")
+    assert body.closed
 
 
 async def test_the_real_client_reads_an_object_and_knows_a_missing_one(
