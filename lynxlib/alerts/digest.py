@@ -1,6 +1,7 @@
 """The digest: each person's new matches, mailed once.
 
-A record is new while its `first_seen_at` is after the end of the person's last digest. A digest
+A record is new while its `first_seen_at` is after the end of the person's last digest, which
+lies `COMMIT_MARGIN` before the time of that run. A digest
 is claimed as a `sending` row in one short transaction, sent with no transaction open, and marked
 `sent` or `failed` in another, so that a second run neither waits for a mail server nor sends the
 same mail. A failed digest does not move the person's window, so the next run has the same records.
@@ -31,6 +32,9 @@ from lynxlib.search.queries import SearchType
 log = get_logger("alerts")
 
 SENDING_TIMEOUT = timedelta(minutes=15)  # an older `sending` row is from a run that died
+# `sync` stamps `first_seen_at` with the time it was given and commits later. A window that reached
+# up to now would pass over a row not yet committed, so records newer than this wait for the next.
+COMMIT_MARGIN = timedelta(minutes=10)
 _DONE = ("sent", "empty")  # the statuses that move a person's window
 
 
@@ -75,8 +79,12 @@ class _Claim:
     total: int
 
 
-def plain_template(title: str, url: str = "url") -> DigestTemplate:
-    """A list of the matches by their `title` column, linked where `url` is a web address."""
+def plain_template(search: SearchType, url: str | None = "url") -> DigestTemplate:
+    """A list of the matches by their title, linked where the `url` column holds a web address.
+    Pass `url=None` for a list without links."""
+    title = search.title
+    if url is not None and url not in (title, *search.summary):
+        raise ValueError(f"no {url!r} in the search type's summary to link to; pass url=None")
 
     def render(matches: Sequence[Mapping[str, Any]], total: int, base_url: str) -> Mail:
         heading = f"{total} new match{'' if total == 1 else 'es'} for your saved searches"
@@ -84,7 +92,7 @@ def plain_template(title: str, url: str = "url") -> DigestTemplate:
         items = []
         for match in matches:
             name = " ".join(str(match[title] or "").split())
-            link = str(match.get(url) or "")
+            link = str(match[url] or "") if url else ""
             if not link.lower().startswith(("http://", "https://")):
                 link = ""
             lines.append(f"- {name}" + (f"\n  {link}" if link else ""))
@@ -176,7 +184,8 @@ async def _claim(alerts: Alerts, user_id: int, dry_run: bool) -> _Claim | str | 
         earliest = min(saved.created_at for saved in searches)
         ended = await s.scalar(select(window_end_of(user_id)))
         start = max(ended, earliest) if ended else earliest
-        matches, total = await _find_matches(s, alerts, conditions, start, now)
+        end = max(now - COMMIT_MARGIN, start)  # a search saved within the margin: nothing yet
+        matches, total = await _find_matches(s, alerts, conditions, start, end)
         status = "dry_run" if dry_run else "sending" if matches else "empty"
         log_id = await s.scalar(
             insert(DigestLog)
@@ -184,7 +193,7 @@ async def _claim(alerts: Alerts, user_id: int, dry_run: bool) -> _Claim | str | 
                 user_id=user_id,
                 status=status,
                 window_start=start,
-                window_end=now,
+                window_end=end,
                 record_count=len(matches),
                 record_ids=[m["id"] for m in matches],
                 created_at=now,
@@ -214,6 +223,30 @@ async def _deliver(alerts: Alerts, user_id: int, claim: _Claim) -> str:
     return status
 
 
+async def _record_failure(alerts: Alerts, user_id: int, reason: str) -> None:
+    """A `failed` row for a digest that got no row of its own; it moves no window."""
+    try:
+        now = alerts.clock.now()
+        async with alerts.db.session() as s, s.begin():
+            await s.execute(
+                insert(DigestLog).values(
+                    user_id=user_id,
+                    status="failed",
+                    window_start=now,
+                    window_end=now,
+                    error=reason,
+                    created_at=now,
+                )
+            )
+    except Exception as exc:
+        log.error(
+            "digest.unlogged",
+            "Failed digest not recorded",
+            user_id=user_id,
+            error=type(exc).__name__,
+        )
+
+
 async def send_digests(
     alerts: Alerts, *, dry_run: bool = False, user_id: int | None = None
 ) -> DigestSummary:
@@ -228,12 +261,20 @@ async def send_digests(
         ids = list((await s.scalars(enrolled.order_by(SavedSearch.user_id))).all())
     out = DigestSummary()
     for uid in ids:
+        # One person's trouble must not cost the others their mail.
         try:
             claim = await _claim(alerts, uid, dry_run)
-            if claim is None:
-                continue
+        except Exception as exc:
+            name = type(exc).__name__  # its words may hold an address
+            log.error("digest.failed", "Digest failed", user_id=uid, error=name)
+            if not dry_run:
+                await _record_failure(alerts, uid, f"matching: {name}")
+            claim = "failed"
+        if claim is None:
+            continue
+        try:
             status = claim if isinstance(claim, str) else await _deliver(alerts, uid, claim)
-        except Exception as exc:  # one person's trouble must not cost the others their mail
+        except Exception as exc:  # the row stays `sending` until it times out
             status = "failed"
             log.error("digest.failed", "Digest failed", user_id=uid, error=type(exc).__name__)
         out.users += 1

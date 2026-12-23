@@ -18,10 +18,11 @@ from typing import Any
 import pytest
 from example import FILTERS, SEARCH, Listing
 from pydantic import SecretStr, ValidationError
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from lynxlib.accounts.models import User
+from lynxlib.alerts import digest
 from lynxlib.alerts.digest import (
     Alerts,
     digest_status,
@@ -40,6 +41,7 @@ from lynxlib.db import Base, Database, DbSettings
 from lynxlib.registry.models import Site
 
 ROOT = Path(__file__).resolve().parents[2]
+MARGIN = timedelta(minutes=10)
 
 
 def settings(**kw: Any) -> AlertSettings:
@@ -57,7 +59,7 @@ def mailer() -> FakeMailer:
 
 
 def make_alerts(db: Database, clock: FixedClock, mailer: Any, **kw: Any) -> Alerts:
-    return Alerts(db, SEARCH, plain_template("title"), mailer, clock, settings(**kw))
+    return Alerts(db, SEARCH, plain_template(SEARCH), mailer, clock, settings(**kw))
 
 
 @pytest.fixture
@@ -216,19 +218,19 @@ async def test_window_and_new_record_rules(alerts: Alerts, clock: FixedClock) ->
     clock.set(now)
     site = await mk_site(alerts.db)
     cases: list[tuple[str, datetime, dict[str, Any]]] = [
-        ("at-wm", then, {}),
-        ("after", then + timedelta(seconds=1), {}),
-        ("at-now", now, {}),
-        ("future", now + timedelta(seconds=1), {}),
+        ("at-wm", then - MARGIN, {}),
+        ("after", then - MARGIN + timedelta(seconds=1), {}),
+        ("at-end", now - MARGIN, {}),
+        ("too-new", now - MARGIN + timedelta(seconds=1), {}),
         ("inactive", now - timedelta(hours=1), {"is_active": False}),
     ]
     for rid, seen, kw in cases:
         await add_listing(alerts.db, site, rid, rid, seen, **kw)
     assert (await send_digests(alerts)).sent == 1
     row = (await logs(alerts.db))[-1]
-    assert sorted(row.record_ids) == ["after", "at-now"]
-    assert (row.status, row.window_start, row.window_end) == ("sent", then, now)
-    assert await watermark(alerts, uid) == now
+    assert sorted(row.record_ids) == ["after", "at-end"]
+    assert (row.status, row.window_start, row.window_end) == ("sent", then - MARGIN, now - MARGIN)
+    assert await watermark(alerts, uid) == now - MARGIN
 
 
 async def test_window_starts_at_earliest_enrolled_search(alerts: Alerts) -> None:
@@ -302,7 +304,7 @@ async def test_template_gets_id_title_and_summary(
     db: Database, clock: FixedClock, mailer: FakeMailer
 ) -> None:
     seen: list[Any] = []
-    plain = plain_template("title")
+    plain = plain_template(SEARCH)
 
     def template(matches: Any, total: int, base_url: str) -> Any:
         seen.append((matches, total, base_url))
@@ -325,7 +327,7 @@ async def test_empty_moves_the_window_without_mail(alerts: Alerts, mailer: FakeM
     assert (r.users, r.empty, r.sent) == (1, 1, 0)
     (row,) = await logs(alerts.db)
     assert (row.status, row.record_count, row.record_ids) == ("empty", 0, [])
-    assert await watermark(alerts, uid) == now and mailer.sent == []
+    assert await watermark(alerts, uid) == now - MARGIN and mailer.sent == []
 
 
 async def test_default_template_escapes_and_links_only_web_addresses(
@@ -374,7 +376,7 @@ async def test_one_failing_address_does_not_stop_the_others_and_is_retried(
     assert (r.sent, r.empty) == (1, 1)
     assert mailer.sent[-1]["To"] == "a@x.com"
     assert "Dev" in parts(mailer.sent[-1])[0]
-    assert await watermark(alerts, bad) == clock.now()
+    assert await watermark(alerts, bad) == clock.now() - MARGIN
 
 
 async def test_stored_error_and_log_hold_no_address_or_password(
@@ -398,7 +400,7 @@ async def test_bad_headers_neither_add_one_nor_stop_the_others(
     db: Database, clock: FixedClock, mailer: FakeMailer
 ) -> None:
     def template(matches: Any, total: int, base_url: str) -> Any:
-        mail = plain_template("title")(matches, total, base_url)
+        mail = plain_template(SEARCH)(matches, total, base_url)
         return type(mail)(f"{matches[0]['title']} é", mail.text, mail.html)
 
     alerts = Alerts(db, SEARCH, template, mailer, clock, settings())
@@ -461,6 +463,59 @@ async def test_a_template_that_fails_is_recorded(
     assert (await send_digests(alerts)).failed == 1
     (row,) = await logs(db)
     assert (row.status, row.error) == ("failed", "KeyError")
+
+
+async def test_a_failure_while_matching_is_logged_and_the_window_stays(
+    alerts: Alerts, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (uid,) = await seed(alerts, "secret@x.com")
+
+    async def broken(*_args: Any) -> Any:
+        raise RuntimeError("could not match for secret@x.com")
+
+    monkeypatch.setattr(digest, "_find_matches", broken)
+    assert (await send_digests(alerts, dry_run=True)).failed == 1
+    assert await logs(alerts.db) == []
+    r = await send_digests(alerts)
+    assert (r.users, r.failed) == (1, 1)
+    (row,) = await logs(alerts.db)
+    assert (row.status, row.error) == ("failed", "matching: RuntimeError")
+    assert await watermark(alerts, uid) is None
+    monkeypatch.undo()
+    clock.advance(days=1)
+    assert (await send_digests(alerts)).sent == 1
+
+
+async def test_a_failure_that_cannot_be_logged_does_not_stop_the_others(
+    alerts: Alerts, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.WARNING, logger="lynx")
+    a, _b = await seed(alerts, "a@x.com", "b@x.com")
+    real = digest._claim
+
+    async def claim(alerts: Alerts, user_id: int, dry_run: bool) -> Any:
+        if user_id == a:
+            raise RuntimeError("boom")
+        return await real(alerts, user_id, dry_run)
+
+    def no_clock() -> datetime:
+        raise RuntimeError("and no row either")
+
+    async def record(alerts: Alerts, user_id: int, reason: str) -> None:
+        monkeypatch.setattr(alerts.clock, "now", no_clock)
+        try:
+            await record_failure(alerts, user_id, reason)
+        finally:
+            monkeypatch.undo()
+            monkeypatch.setattr(digest, "_claim", claim)
+
+    record_failure = digest._record_failure
+    monkeypatch.setattr(digest, "_claim", claim)
+    monkeypatch.setattr(digest, "_record_failure", record)
+    r = await send_digests(alerts)
+    assert (r.failed, r.sent) == (1, 1)
+    events = [r.lynx[1] for r in caplog.records if hasattr(r, "lynx")]
+    assert "digest.unlogged" in events
 
 
 async def test_dry_run(alerts: Alerts, mailer: FakeMailer) -> None:
@@ -574,7 +629,45 @@ async def test_abandoned_send_counts_as_failed(alerts: Alerts, clock: FixedClock
     first, second = await logs(alerts.db)
     assert (first.status, second.status) == ("failed", "sent")
     assert first.error and second.record_ids == ["j1"]
-    assert await watermark(alerts, uid) == clock.now()
+    assert await watermark(alerts, uid) == clock.now() - MARGIN
+
+
+# --- the end of the window ------------------------------------------------------------------------
+
+
+async def test_a_record_committed_after_the_digest_is_mailed_by_the_next(
+    alerts: Alerts, clock: FixedClock, mailer: FakeMailer
+) -> None:
+    await seed(alerts)
+    now = clock.now()
+    assert (await send_digests(alerts)).sent == 1
+    # A sync that had stamped its rows before the digest looked, and committed after it.
+    site = await mk_site(alerts.db, "beta")
+    await add_listing(alerts.db, site, "j2", "Late", now - timedelta(minutes=1))
+    clock.advance(days=1)
+    assert (await send_digests(alerts)).sent == 1
+    clock.advance(days=1)
+    assert (await send_digests(alerts)).empty == 1
+    assert [r.record_ids for r in await logs(alerts.db)] == [["j1"], ["j2"], []]
+
+
+async def test_a_search_saved_within_the_margin(
+    alerts: Alerts, clock: FixedClock, mailer: FakeMailer
+) -> None:
+    now = clock.now()
+    saved_at = now - timedelta(minutes=2)
+    uid = await mk_user(alerts.db)
+    await mk_saved(alerts.db, uid, saved_at, company="acme")
+    site = await mk_site(alerts.db)
+    await add_listing(alerts.db, site, "j1", "Dev", now - timedelta(minutes=1))
+    assert (await send_digests(alerts)).empty == 1
+    (row,) = await logs(alerts.db)
+    assert (row.window_start, row.window_end) == (saved_at, saved_at)
+    for expected in ("sent", "empty"):
+        clock.advance(days=1)
+        await send_digests(alerts)
+        assert (await logs(alerts.db))[-1].status == expected
+    assert [r.record_ids for r in await logs(alerts.db)] == [[], ["j1"], []]
 
 
 # --- saved searches -------------------------------------------------------------------------------
@@ -684,6 +777,44 @@ async def test_update_delete_and_ownership(db: Database, clock: FixedClock) -> N
     assert await list_saved(db, a) == []
     async with db.read() as s:
         assert await s.scalar(select(func.count()).select_from(SavedSearch)) == 0
+
+
+async def test_a_search_with_nothing_to_match_is_skipped(
+    alerts: Alerts, mailer: FakeMailer
+) -> None:
+    now = alerts.clock.now()
+    uid = await mk_user(alerts.db)
+    await mk_saved(alerts.db, uid, now - timedelta(days=1))  # no filter and no word
+    await add_listing(alerts.db, await mk_site(alerts.db), "j1", "Dev", now - timedelta(hours=1))
+    assert (await send_digests(alerts)).users == 0 and mailer.sent == []
+
+
+async def test_two_updates_at_once_cannot_empty_a_search(
+    committed: Database, clock: FixedClock
+) -> None:
+    uid = await mk_user(committed)
+    data = {"filters": {"company": "acme"}, "title_words": ["dev"]}
+    saved = await create_saved(committed, FILTERS, clock, settings(), uid, data)
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    async with committed.session() as holder, holder.begin():
+        await holder.execute(select(SavedSearch).with_for_update())
+        updates = [
+            asyncio.create_task(update_saved(committed, FILTERS, uid, saved["id"], change))
+            for change in ({"filters": None}, {"title_words": []})
+        ]
+        async with asyncio.timeout(10):  # until both wait on the row
+            while True:
+                async with committed.read() as s:
+                    if await s.scalar(waiting) == 2:
+                        break
+                await asyncio.sleep(0.01)
+    results = await asyncio.gather(*updates, return_exceptions=True)
+    assert sorted(type(r).__name__ for r in results) == ["ValidationFailed", "dict"]
+    (left,) = await list_saved(committed, uid)
+    assert left["filters"] or left["title_words"]
 
 
 async def test_notification_status(alerts: Alerts, clock: FixedClock) -> None:
@@ -832,6 +963,15 @@ async def test_loop_email_disabled_logs_once_and_continues(
     assert mailer.sent == []
     events = [r.lynx[1] for r in caplog.records if hasattr(r, "lynx")]
     assert events.count("digest.skipped") == 1
+
+
+def test_the_default_template_needs_its_link_column_in_the_matches() -> None:
+    with pytest.raises(ValueError, match="link"):
+        plain_template(SEARCH, url="link")
+    mail = plain_template(SEARCH, url=None)(
+        [{"title": "Dev", "url": "https://x.test"}], 1, "http://a"
+    )
+    assert "x.test" not in mail.text + mail.html
 
 
 # --- settings and SMTP ----------------------------------------------------------------------------

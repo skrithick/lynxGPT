@@ -53,6 +53,8 @@ def match_condition(
     search: SearchType, filters: Mapping[str, Any], words: Sequence[str]
 ) -> ColumnElement[bool]:
     """Active records that pass every filter and, with words, have one of them in the title."""
+    if not filters and not words:  # it would match every record
+        raise ValidationFailed("no filter and no title word")
     parsed = parse_filters(search.filters, filters)
     if set(filters) - set(parsed) - {"include_inactive"}:  # stored, but no longer says anything
         raise ValidationFailed("a stored filter has no value any more")
@@ -173,10 +175,13 @@ async def create_saved(
 
 
 async def _own(s: AsyncSession, user_id: int, saved_id: int) -> SavedSearch:
+    """The person's saved search, locked: what is checked about it still holds when written."""
     row = None
     if 0 < saved_id < 2**31:  # the database would refuse to compare anything else
         row = await s.scalar(
-            select(SavedSearch).where(SavedSearch.id == saved_id, SavedSearch.user_id == user_id)
+            select(SavedSearch)
+            .where(SavedSearch.id == saved_id, SavedSearch.user_id == user_id)
+            .with_for_update()
         )
     if row is None:
         raise NotFound("saved search not found")
