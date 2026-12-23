@@ -84,6 +84,10 @@ class Corpus:
         self._sources = dict(sources)
         self._settings = settings
 
+    @property
+    def name(self) -> str:
+        return self._name
+
     def _source(self, name: str) -> Source:
         if name not in self._sources:
             known = ", ".join(self._sources)

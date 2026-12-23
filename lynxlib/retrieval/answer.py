@@ -1,0 +1,163 @@
+"""Answers from a corpus that cite their sources, follow-ups included, and a cache of them."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import asdict, dataclass
+from datetime import UTC, date, tzinfo
+
+from lynxlib.cache import Cache
+from lynxlib.core.clock import Clock
+from lynxlib.core.errors import LynxError, UsageError
+from lynxlib.llm import LLMClient, Message, Purpose
+from lynxlib.retrieval.citations import Citation, build_context, group_by_source, keep_cited
+from lynxlib.retrieval.corpus import Corpus, Hit
+from lynxlib.retrieval.history import Turn, compact_history, needs_rewrite
+from lynxlib.retrieval.settings import RetrievalSettings
+
+_REWRITE_MAX_TOKENS = 60
+
+
+@dataclass(frozen=True)
+class Answer:
+    text: str
+    sources: tuple[Citation, ...]
+
+
+@dataclass(frozen=True)
+class AnswerPrompt:
+    """The app's wording."""
+
+    system: str  # how to answer from the numbered passages
+    rewrite: str  # how to turn a follow-up into a search query
+    no_answer: str  # the reply when nothing is found
+
+
+def _from_cache(value: object) -> Answer | None:
+    """The answer stored as `value`, or None if it is not one."""
+    match value:
+        case {"text": str(text), "sources": list(items)}:
+            sources: list[Citation] = []
+            for item in items:
+                match item:
+                    case {"source": str(source), "title": str(title), "url": str() | None as url}:
+                        sources.append(Citation(source, title, url))
+                    case _:
+                        return None
+            return Answer(text, tuple(sources))
+    return None
+
+
+class Answerer:
+    """Answers questions from `corpus`.
+
+    `extra_hits` adds passages that similarity search would miss, such as the newest items; they
+    come before the search's own. It is given the question as asked. Days are those of `tz`.
+    """
+
+    def __init__(
+        self,
+        corpus: Corpus,
+        llm: LLMClient,
+        cache: Cache,
+        clock: Clock,
+        *,
+        prompt: AnswerPrompt,
+        settings: RetrievalSettings,
+        extra_hits: Callable[[str], Awaitable[list[Hit]]] | None = None,
+        tz: tzinfo = UTC,
+    ) -> None:
+        self._corpus = corpus
+        self._llm = llm
+        self._cache = cache
+        self._clock = clock
+        self._prompt = prompt
+        self._settings = settings
+        self._extra_hits = extra_hits
+        self._tz = tz
+
+    async def ask(self, question: str, history: Sequence[Turn] = ()) -> Answer:
+        """Answer `question`, asked after the turns of `history`, oldest first."""
+        if not question.strip():
+            raise UsageError("the question is empty")
+        earlier = compact_history(history)
+        # Both read once: an answer built while the content or the day changes is stored under
+        # what it started from, and so is not served for the newer one.
+        version = await self._corpus.version()
+        today = self._clock.now().astimezone(self._tz).date()
+        key = self._key(question, earlier, version, today)
+        cached = _from_cache(await self._cache.get_json(key))
+        if cached is not None:
+            return cached
+
+        hits = await self._find(question, earlier)
+        if not hits:
+            return Answer(self._prompt.no_answer, ())
+        groups = group_by_source(hits)
+        conversation = f"Earlier in this conversation:\n{earlier}\n\n" if earlier else ""
+        reply = await self._llm.generate(
+            [
+                Message("system", self._prompt.system),
+                Message(
+                    "user",
+                    f"Today is {today:%d %B %Y}.\n\n{conversation}"
+                    f"Context:\n{build_context(groups)}\n\nQuestion: {question}",
+                ),
+            ],
+            purpose=Purpose.CHAT,
+            temperature=self._settings.rag_temperature,
+            max_output_tokens=self._settings.rag_max_output_tokens,
+        )
+        # Each passage is described by its best hit.
+        sources = [Citation(g[0].source, g[0].title or "Unknown", g[0].url) for g in groups]
+        text, cited = keep_cited(reply.text, sources)
+        answer = Answer(text, tuple(cited))
+        # One that cites nothing is likely "I don't know"; a cut-off one is incomplete.
+        if cited and reply.finish_reason != "length":
+            await self._cache.set_json(
+                key, asdict(answer), self._settings.answer_cache_ttl_s, local=True
+            )
+        return answer
+
+    def _key(self, question: str, earlier: str, version: int, today: date) -> str:
+        said = [
+            self._llm.model_name,
+            self._llm.embed_id,
+            self._prompt.system,
+            self._prompt.rewrite,
+            " ".join(question.casefold().split()),
+            earlier,
+        ]
+        # As a JSON list, text cannot move from one part to the next and hash the same.
+        digest = hashlib.sha256(json.dumps(said).encode()).hexdigest()
+        return self._cache.key("answer", self._corpus.name, version, today.isoformat(), digest)
+
+    async def _find(self, question: str, earlier: str) -> list[Hit]:
+        """The extra hits, then what a search finds, each chunk once."""
+        extra = await self._extra_hits(question) if self._extra_hits else []
+        found = await self._corpus.search(await self._standalone(question, earlier))
+        unique: dict[tuple[str, int, int], Hit] = {}
+        for hit in [*extra, *found]:
+            unique.setdefault((hit.source, hit.item_id, hit.chunk_index), hit)
+        return list(unique.values())
+
+    async def _standalone(self, question: str, earlier: str) -> str:
+        """A follow-up rewritten so that search can find it on its own. The question as asked if
+        there is no history, it already stands alone, or the rewrite fails."""
+        if not earlier or not needs_rewrite(question):
+            return question
+        try:
+            reply = await self._llm.generate(
+                [
+                    Message("system", self._prompt.rewrite),
+                    Message("user", f"{earlier}\n\nLast question: {question}"),
+                ],
+                purpose=Purpose.CHAT,
+                temperature=0,
+                max_output_tokens=_REWRITE_MAX_TOKENS,
+            )
+        except LynxError:
+            return question
+        return " ".join(reply.text.split()) or question

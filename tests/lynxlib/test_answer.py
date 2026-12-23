@@ -1,0 +1,522 @@
+"""Cited answers. The model is `FakeLLM`; the passages come from a real corpus, or from
+`extra_hits` where a test needs them exactly."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+import test_corpus as vectors
+
+from lynxlib.cache import Cache
+from lynxlib.core.clock import FixedClock
+from lynxlib.core.errors import LLMQuotaError, UsageError
+from lynxlib.db import Database
+from lynxlib.llm import LLMResponse, Purpose
+from lynxlib.llm.fake import FakeCall, FakeLLM
+from lynxlib.retrieval import (
+    Answer,
+    Answerer,
+    AnswerPrompt,
+    Citation,
+    Corpus,
+    Hit,
+    RetrievalSettings,
+    Turn,
+    build_context,
+    compact_history,
+    group_by_source,
+    keep_cited,
+    needs_rewrite,
+)
+
+app_tables = vectors.app_tables
+
+PROMPT = AnswerPrompt(
+    system="Answer from the passages and cite them.",
+    rewrite="Rewrite the last question as a standalone query.",
+    no_answer="I don't have enough information to answer that.",
+)
+QUESTION = "What are fees?"
+
+
+def hit(
+    item_id: int,
+    text: str = "t",
+    *,
+    source: str = "articles",
+    index: int = 0,
+    headings: str = "",
+    title: str | None = None,
+) -> Hit:
+    title = f"T{item_id}" if title is None else title
+    url = f"https://x/{item_id}"
+    return Hit(source, item_id, index, text, headings, 0.1, title or None, url)
+
+
+class Bench:
+    """An answerer over a real corpus, and everything it talks to."""
+
+    def __init__(
+        self,
+        db: Database,
+        *,
+        extra: list[Hit] | None = None,
+        cache: Cache | None = None,
+        llm: FakeLLM | None = None,
+        prompt: AnswerPrompt = PROMPT,
+        tz: timezone = UTC,
+        **settings: Any,
+    ) -> None:
+        self.db = db
+        self.llm = llm or vectors.make_llm()
+        self.settings = RetrievalSettings(_env_file=None, **settings)
+        self.corpus = Corpus(
+            db,
+            self.llm,
+            name="docs",
+            sources={"articles": vectors.ARTICLES},
+            settings=self.settings,
+        )
+        self.cache = cache or Cache()
+        self.clock = FixedClock()
+        self.asked_extra: list[str] = []
+        self.extra = extra
+
+        async def extra_hits(question: str) -> list[Hit]:
+            self.asked_extra.append(question)
+            return list(self.extra or [])
+
+        self.answerer = Answerer(
+            self.corpus,
+            self.llm,
+            self.cache,
+            self.clock,
+            prompt=prompt,
+            settings=self.settings,
+            extra_hits=None if extra is None else extra_hits,
+            tz=tz,
+        )
+
+    def calls(self) -> list[FakeCall]:
+        return [c for c in self.llm.calls if c.method == "generate"]
+
+    def searched(self) -> list[str]:
+        return [c.messages[0].content for c in self.llm.calls if c.method == "embed"]
+
+    def sent(self, call: int = -1) -> str:
+        return self.calls()[call].messages[-1].content
+
+
+# --- citations and context ------------------------------------------------------------------------
+
+SOURCES = [Citation("articles", f"T{i}", f"https://x/{i}") for i in (1, 2, 3, 4)]
+
+
+def titles(sources: list[Citation]) -> list[str]:
+    return [s.title for s in sources]
+
+
+def test_group_by_source_merges_chunks_in_best_first_order() -> None:
+    hits = [hit(1, "a"), hit(1, "b", source="pages"), hit(1, "c", index=1)]
+    assert [[h.text for h in g] for g in group_by_source(hits)] == [["a", "c"], ["b"]]
+
+
+def test_context_is_numbered_by_source() -> None:
+    hits = [hit(1, "a"), hit(1, "b", index=1), hit(2, "c")]
+    assert build_context(group_by_source(hits)) == "[1] a\nb\n\n[2] c"
+
+
+def test_title_is_sent_once_per_source() -> None:
+    group = [
+        hit(1, "T\nFees\na", title="T", headings="Fees"),
+        hit(1, "T\nFees\nb", title="T", headings="Fees", index=1),
+        hit(1, "T\nDates\nc", title="T", headings="Dates", index=2),
+    ]
+    assert build_context([group]) == "[1] T\nFees\na\nb\nDates\nc"
+
+
+def test_each_source_keeps_its_own_title() -> None:
+    hits = [hit(1, "T\nFees\na", headings="Fees"), hit(2, "T\nFees\nb", headings="Fees")]
+    assert build_context(group_by_source(hits)) == "[1] T\nFees\na\n\n[2] T\nFees\nb"
+
+
+def test_only_whole_leading_lines_are_dropped() -> None:
+    group = [
+        hit(1, "T\nFees\na", title="T", headings="Fees"),
+        # A longer first line, then a body that repeats the title and the heading.
+        hit(1, "T and more\nb", title="T", index=1),
+        hit(1, "T\nFees\nT\nFees", title="T", headings="Fees", index=2),
+    ]
+    assert build_context([group]) == "[1] T\nFees\na\nT and more\nb\nFees\nT\nFees"
+
+
+def test_without_a_title_the_heading_is_dropped_once() -> None:
+    group = [
+        hit(1, "Fees\na", title="", headings="Fees"),
+        hit(1, "Fees\nFees\nb", title="", headings="Fees", index=1),
+    ]
+    assert build_context([group]) == "[1] Fees\na\nFees\nb"
+
+
+def test_a_passage_with_nothing_left_is_left_out() -> None:
+    group = [
+        hit(1, "T\nFees", title="T"),
+        hit(1, "T", title="T", index=1),
+        hit(1, "T\nb", title="T", index=2),
+    ]
+    assert build_context([group]) == "[1] T\nFees\nb"
+
+
+def test_only_cited_sources_are_kept_and_renumbered() -> None:
+    answer, sources = keep_cited("Fees are due **Friday** [3]. Pay online [1][3].", SOURCES)
+    assert answer == "Fees are due **Friday** [1]. Pay online [2][1]."
+    assert titles(sources) == ["T3", "T1"]  # T2 and T4 were context only
+
+
+def test_grouped_citations_are_split_and_deduplicated() -> None:
+    answer, sources = keep_cited("See [4, 2, 4].", SOURCES)
+    assert answer == "See [1][2]."
+    assert titles(sources) == ["T4", "T2"]
+
+
+def test_links_and_non_source_numbers_are_left_alone() -> None:
+    text = "Batch [2024] rules, see [the portal](http://x) and [3](http://y) [2]."
+    answer, sources = keep_cited(text, SOURCES)
+    assert answer == "Batch [2024] rules, see [the portal](http://x) and [3](http://y) [1]."
+    assert titles(sources) == ["T2"]
+
+
+def test_uncited_answer_has_no_sources() -> None:
+    assert keep_cited("The passages don't say.", SOURCES) == ("The passages don't say.", [])
+
+
+# --- history --------------------------------------------------------------------------------------
+
+
+def test_history_is_compacted_to_recent_short_turns() -> None:
+    turns = [Turn(f"q{i}\n now", "word " * 200 + "[1][2]") for i in range(5)]
+    text = compact_history(turns)
+    assert text.startswith("Q: q2 now\nA: word")
+    assert "q1" not in text  # only the last 3 turns
+    answers = [line for line in text.splitlines() if line.startswith("A: ")]
+    assert len(answers) == 3
+    assert all(len(a) <= 300 + 4 and a.endswith("word…") for a in answers)
+    assert "[1]" not in text
+    assert compact_history([]) == ""
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How do I register for them?",
+        "Is it open on public holidays?",
+        "and for PG?",
+        "Saturday?",
+        "What about the hostel fees?",
+        "Which one is newer?",
+    ],
+)
+def test_dependent_follow_ups_are_rewritten(question: str) -> None:
+    assert needs_rewrite(question)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What documents do I need for NSP scholarship verification?",
+        "When are the MBA supplementary exams?",
+    ],
+)
+def test_standalone_questions_are_not_rewritten(question: str) -> None:
+    assert not needs_rewrite(question)
+
+
+# --- answering ------------------------------------------------------------------------------------
+
+
+async def test_answer_cites_what_was_found(db: Database, app_tables: None) -> None:
+    bench = Bench(db)
+    await vectors.add(db, vectors.article(1, "Fees"), vectors.row(1, "fees due friday"))
+    bench.llm.push("Friday [1].")
+    result = await bench.answerer.ask("fees due?")
+    assert result == Answer("Friday [1].", (Citation("articles", "Fees", "https://x/a/1"),))
+    [call] = bench.calls()
+    assert call.purpose is Purpose.CHAT
+    assert call.temperature == bench.settings.rag_temperature
+    assert call.max_output_tokens == bench.settings.rag_max_output_tokens
+    assert call.messages[0].content == PROMPT.system
+    assert bench.sent() == (
+        "Today is 05 January 2026.\n\nContext:\n[1] fees due friday\n\nQuestion: fees due?"
+    )
+
+
+async def test_search_cutoff_and_top_k_apply(db: Database, app_tables: None) -> None:
+    bench = Bench(db, rag_top_k=2, rag_max_distance=0.5)
+    await vectors.add(db, *(vectors.article(i) for i in (1, 2, 3)))
+    await vectors.add(
+        db,
+        vectors.row(1, "alpha beta"),
+        vectors.row(2, "alpha beta gamma"),
+        vectors.row(3, "quite unrelated words"),
+    )
+    bench.llm.push("x [1]", "y [1]")
+    await bench.answerer.ask("alpha beta")
+    assert "[1] alpha beta\n\n[2] alpha beta gamma\n\nQuestion" in bench.sent()
+    await bench.answerer.ask("unrelated words quite")
+    assert "[1] quite unrelated words\n\nQuestion" in bench.sent()
+
+
+async def test_an_untitled_item_is_cited_as_unknown(db: Database, app_tables: None) -> None:
+    bench = Bench(db, extra=[hit(1, title="")])
+    bench.llm.push("a [1]")
+    result = await bench.answerer.ask(QUESTION)
+    assert result.sources == (Citation("articles", "Unknown", "https://x/1"),)
+
+
+async def test_nothing_found_makes_no_generate_call(db: Database, app_tables: None) -> None:
+    bench = Bench(db)
+    expected = Answer(PROMPT.no_answer, ())
+    assert await bench.answerer.ask(QUESTION) == expected
+    assert bench.calls() == []
+    # Not cached: once something is there, it is found even at the same version.
+    await vectors.add(db, vectors.article(1), vectors.row(1, "what are fees"))
+    bench.llm.push("a [1]")
+    assert (await bench.answerer.ask(QUESTION)).text == "a [1]"
+
+
+@pytest.mark.parametrize("question", ["", "  \n "])
+async def test_an_empty_question_is_a_usage_error(db: Database, question: str) -> None:
+    bench = Bench(db, extra=[hit(1)])
+    with pytest.raises(UsageError, match="question"):
+        await bench.answerer.ask(question)
+    assert bench.llm.calls == []
+    assert bench.asked_extra == []
+
+
+async def test_follow_up_is_rewritten_before_retrieval(db: Database, app_tables: None) -> None:
+    bench = Bench(db, extra=[hit(1)])
+    bench.llm.push("How to register for\nMBA supplementary exams ", "Register on MIS [1]")
+    history = [Turn("When are the MBA supplementary exams?", "23-27 November [1]")]
+    result = await bench.answerer.ask("How do I register for them?", history)
+    assert result.text == "Register on MIS [1]"
+    assert bench.searched() == ["How to register for MBA supplementary exams"]
+    assert bench.asked_extra == ["How do I register for them?"]
+    rewrite, _ = bench.calls()
+    assert rewrite.purpose is Purpose.CHAT
+    assert (rewrite.temperature, rewrite.max_output_tokens) == (0, 60)
+    earlier = "Q: When are the MBA supplementary exams?\nA: 23-27 November"
+    assert [m.content for m in rewrite.messages] == [
+        PROMPT.rewrite,
+        f"{earlier}\n\nLast question: How do I register for them?",
+    ]
+    assert f"Earlier in this conversation:\n{earlier}\n\nContext:" in bench.sent()
+    assert "Question: How do I register for them?" in bench.sent()
+
+
+async def test_first_question_makes_no_rewrite_call(db: Database, app_tables: None) -> None:
+    bench = Bench(db, extra=[hit(1)])
+    bench.llm.push("a [1]")
+    await bench.answerer.ask("and for them?")
+    assert len(bench.calls()) == 1
+    assert bench.searched() == ["and for them?"]
+
+
+@pytest.mark.parametrize("reply", [LLMQuotaError("quota"), "  "])
+async def test_failed_rewrite_falls_back_to_the_question(
+    db: Database, app_tables: None, reply: Any
+) -> None:
+    bench = Bench(db, extra=[hit(1)])
+    bench.llm.push(reply, "a [1]")
+    result = await bench.answerer.ask("and for PG?", [Turn("fees for UG?", "100")])
+    assert result.text == "a [1]"
+    assert bench.searched() == ["and for PG?"]
+
+
+async def test_a_failed_extra_search_reaches_the_caller(db: Database) -> None:
+    async def fail(question: str) -> list[Hit]:
+        raise LLMQuotaError("quota")
+
+    bench = Bench(db)
+    answerer = Answerer(
+        bench.corpus,
+        bench.llm,
+        bench.cache,
+        bench.clock,
+        prompt=PROMPT,
+        settings=bench.settings,
+        extra_hits=fail,
+    )
+    with pytest.raises(LLMQuotaError):
+        await answerer.ask(QUESTION)
+    assert bench.calls() == []
+
+
+async def test_extra_hits_are_not_repeated(db: Database, app_tables: None) -> None:
+    newest = [hit(2, "newest"), hit(1, "what are fees")]
+    bench = Bench(db, extra=newest)
+    await vectors.add(db, vectors.article(1), vectors.row(1, "what are fees"))
+    await vectors.add(db, vectors.row(1, "fees more", index=1))
+    bench.llm.push("a [2]")
+    result = await bench.answerer.ask(QUESTION)
+    assert "[1] newest\n\n[2] what are fees\nfees more\n\nQuestion" in bench.sent()
+    assert titles(list(result.sources)) == ["T1"]
+
+
+async def test_a_citation_of_an_unknown_passage_lists_no_source(
+    db: Database, app_tables: None
+) -> None:
+    bench = Bench(db, extra=[hit(1), hit(2)])
+    bench.llm.push("See [9].")
+    assert await bench.answerer.ask(QUESTION) == Answer("See [9].", ())
+
+
+# --- the cache ------------------------------------------------------------------------------------
+
+
+async def test_same_question_is_answered_once(db: Database, app_tables: None) -> None:
+    bench = Bench(db, extra=[hit(1), hit(2)])
+    bench.llm.push("a [2]")
+    first = await bench.answerer.ask(QUESTION)
+    made = len(bench.llm.calls)
+    for question in (QUESTION, "  WHAT are\n fees? "):
+        assert await bench.answerer.ask(question) == first
+    assert len(bench.llm.calls) == made
+    assert len(bench.asked_extra) == 1
+
+
+async def test_a_cached_follow_up_needs_no_rewrite(db: Database, app_tables: None) -> None:
+    bench = Bench(db, extra=[hit(1)])
+    bench.llm.push("fees of PG", "a [1]")
+    history = [Turn("fees for UG?", "100")]
+    first = await bench.answerer.ask("and for PG?", history)
+    made = len(bench.llm.calls)
+    assert await bench.answerer.ask("and for PG?", history) == first
+    assert len(bench.llm.calls) == made
+
+
+@pytest.mark.parametrize("change", ["content", "day", "history", "question"])
+async def test_new_content_day_or_history_misses_the_cache(
+    db: Database, app_tables: None, change: str
+) -> None:
+    bench = Bench(db, extra=[hit(1)])
+    bench.llm.push("old [1]", "new [1]")
+    # Long and self-contained, so no rewrite call takes a scripted reply.
+    question, history = "What are the hostel fees now?", [Turn("hello", "hi")]
+    assert (await bench.answerer.ask(question, history)).text == "old [1]"
+    match change:
+        case "content":
+            async with db.session() as s, s.begin():
+                await bench.corpus.replace(s, "articles", 1, [])
+        case "day":
+            bench.clock.advance(days=1)
+        case "history":
+            history = [Turn("hello", "good day")]
+        case "question":
+            question = "What are the hostel dues now?"
+    assert (await bench.answerer.ask(question, history)).text == "new [1]"
+
+
+async def test_another_prompt_or_model_misses_a_shared_cache(
+    db: Database, app_tables: None
+) -> None:
+    cache = Cache()
+    other_prompt = AnswerPrompt("Be brief.", PROMPT.rewrite, PROMPT.no_answer)
+    other_embed = vectors.make_llm(llm_embed_model="other")
+    other_chat = vectors.make_llm()
+    other_chat.model_name = "another"
+    benches = [
+        Bench(db, extra=[hit(1)], cache=cache),
+        Bench(db, extra=[hit(1)], cache=cache, prompt=other_prompt),
+        Bench(db, extra=[hit(1)], cache=cache, llm=other_embed),
+        Bench(db, extra=[hit(1)], cache=cache, llm=other_chat),
+    ]
+    for i, bench in enumerate(benches):
+        bench.llm.push(f"{i} [1]")
+        assert (await bench.answerer.ask(QUESTION)).text == f"{i} [1]"
+
+
+async def test_content_changed_while_answering_is_not_served_as_new(
+    db: Database, app_tables: None
+) -> None:
+    bench = Bench(db, extra=[hit(1)])
+    extra_hits = bench.answerer._extra_hits
+    assert extra_hits is not None
+
+    async def changing(question: str) -> list[Hit]:
+        async with db.session() as s, s.begin():
+            await bench.corpus.replace(s, "articles", 1, [])
+        bench.answerer._extra_hits = extra_hits
+        return await extra_hits(question)
+
+    bench.answerer._extra_hits = changing
+    bench.llm.push("old [1]", "new [1]")
+    assert (await bench.answerer.ask(QUESTION)).text == "old [1]"
+    assert (await bench.answerer.ask(QUESTION)).text == "new [1]"
+
+
+async def test_the_day_follows_the_time_zone(db: Database, app_tables: None) -> None:
+    ist = timezone(timedelta(hours=5, minutes=30))
+    cache = Cache()
+    utc = Bench(db, extra=[hit(1)], cache=cache)
+    local = Bench(db, extra=[hit(1)], cache=cache, tz=ist)
+    evening = datetime(2026, 1, 5, 20, 0, tzinfo=UTC)
+    utc.clock.set(evening)
+    local.clock.set(evening)
+    utc.llm.push("fifth [1]")
+    local.llm.push("sixth [1]")
+    assert (await utc.answerer.ask(QUESTION)).text == "fifth [1]"
+    assert (await local.answerer.ask(QUESTION)).text == "sixth [1]"
+    assert utc.sent().startswith("Today is 05 January 2026.")
+    assert local.sent().startswith("Today is 06 January 2026.")
+    # Later the same local day, another UTC day.
+    local.clock.set(datetime(2026, 1, 6, 10, 0, tzinfo=UTC))
+    assert (await local.answerer.ask(QUESTION)).text == "sixth [1]"
+
+
+@pytest.mark.parametrize(
+    "reply", ["The passages don't say.", LLMResponse(text="cut [1]", finish_reason="length")]
+)
+async def test_uncited_and_cut_off_answers_are_not_cached(
+    db: Database, app_tables: None, reply: str | LLMResponse
+) -> None:
+    bench = Bench(db, extra=[hit(1)])
+    bench.llm.push(reply, "full [1]")
+    await bench.answerer.ask(QUESTION)
+    assert (await bench.answerer.ask(QUESTION)).text == "full [1]"
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "text",
+        [],
+        {"text": "a"},
+        {"text": 1, "sources": []},
+        {"text": "a", "sources": "x"},
+        {"text": "a", "sources": [{"source": "s", "title": "t"}]},
+        {"text": "a", "sources": [{"source": "s", "title": "t", "url": 1}]},
+    ],
+)
+async def test_a_malformed_cache_entry_is_a_miss(
+    db: Database, app_tables: None, stored: object
+) -> None:
+    class Broken(Cache):
+        async def get_json(self, key: str) -> Any:
+            return stored
+
+    bench = Bench(db, extra=[hit(1)], cache=Broken())
+    bench.llm.push("a [1]")
+    assert (await bench.answerer.ask(QUESTION)).text == "a [1]"
+
+
+async def test_answers_are_kept_for_the_configured_time(db: Database, app_tables: None) -> None:
+    now = [0.0]
+    bench = Bench(db, extra=[hit(1)], cache=Cache(monotonic=lambda: now[0]), answer_cache_ttl_s=60)
+    bench.llm.push("old [1]", "new [1]")
+    await bench.answerer.ask(QUESTION)
+    now[0] = 59
+    assert (await bench.answerer.ask(QUESTION)).text == "old [1]"
+    now[0] = 61
+    assert (await bench.answerer.ask(QUESTION)).text == "new [1]"

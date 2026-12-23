@@ -111,6 +111,8 @@ class LLMClient(Protocol):
 
     async def embed(self, texts: Sequence[str], *, task: EmbedTask) -> list[list[float]]: ...
 
+    model_name: str  # the model that answers
+
     @property
     def embed_id(self) -> str: ...
 
