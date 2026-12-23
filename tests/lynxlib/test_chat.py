@@ -9,13 +9,14 @@ import subprocess
 import sys
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
-from example import SEARCH
-from sqlalchemy import delete, insert, select
+from example import SEARCH, Listing
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 from test_search import add_listing, add_site
 from trigram import ensure_trigram
@@ -30,8 +31,12 @@ from lynxlib.chat.tools import PickPrompts, PickResult, run_tools, search_and_pi
 from lynxlib.core.clock import FixedClock
 from lynxlib.core.errors import (
     ConfigError,
+    LLMAuthError,
     LLMCallError,
     LLMDisabledError,
+    LLMQuotaError,
+    LLMRateLimitError,
+    LLMTimeoutError,
     NotFound,
 )
 from lynxlib.db import Database
@@ -268,8 +273,7 @@ async def world(db: Database, llm: FakeLLM, clock: FixedClock) -> None:
 def make_tools(db: Database, llm: FakeLLM, clock: FixedClock, **kw: Any) -> Any:
     return partial(
         search_tools,
-        SEARCH,
-        SearchSettings(_env_file=None),
+        settings=SearchSettings(_env_file=None),
         noun="listing",
         db=db,
         llm=llm,
@@ -283,7 +287,7 @@ async def test_a_grounded_answer(
 ) -> None:
     answer = "Python Developer at Acme: https://x.test/j1"
     llm.push(tool_call("search_listings", query="python", country="DE"), answer)
-    bot = assistant(db, llm, clock, make_tools(db, llm, clock)())
+    bot = assistant(db, llm, clock, make_tools(db, llm, clock)(SEARCH))
     events = await collect(bot, sid, "python please")
     types = [e.type for e in events]
     assert types[0] == "tool_call"
@@ -343,7 +347,6 @@ async def test_an_error_mid_turn_saves_what_was_said(
     ("error", "code", "shown"),
     [
         (LLMDisabledError("LLM calls are disabled"), "llm_disabled", True),
-        (LLMCallError("the model is busy"), "llm_error", True),
         (ConfigError("REDIS_URL is wrong"), "internal", False),
     ],
 )
@@ -363,6 +366,27 @@ async def test_which_errors_a_user_is_told(
     assert (event.data["message"] == str(error)) is shown
     # an empty reply that failed is kept too
     assert await saved(db, sid) == [("user", "hi", "complete"), ("assistant", "", "error")]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [LLMCallError, LLMQuotaError, LLMRateLimitError, LLMTimeoutError, LLMAuthError],
+)
+async def test_the_providers_words_stay_out_of_the_chat(
+    db: Database,
+    llm: FakeLLM,
+    clock: FixedClock,
+    sid: uuid.UUID,
+    caplog: pytest.LogCaptureFixture,
+    kind: type[LLMCallError],
+) -> None:
+    detail = "chat failed (quota): Quota exceeded for project_number:123456789"
+    llm.push(kind(detail))
+    [event] = await collect(assistant(db, llm, clock), sid, "hi")
+    shown = "The language model is unavailable; try again later"
+    assert event == ChatEvent("error", {"code": kind.code, "message": shown})
+    [record] = [r for r in caplog.records if r.__dict__["lynx"][1] == "chat.llm_failed"]
+    assert record.__dict__["lynx"][2]["error"] == detail
 
 
 async def test_a_disabled_model_and_a_too_large_message(
@@ -473,6 +497,71 @@ async def test_a_turn_cancelled_while_waiting_saves_nothing(
     async for _ in first:
         pass
     assert [r[1] for r in await saved(pooled, sid)] == ["first", "the first answer, in pieces"]
+
+
+async def cancel_when(started: asyncio.Event, bot: Assistant, sid: uuid.UUID) -> None:
+    turn = asyncio.create_task(collect(bot, sid, "hi"))
+    await asyncio.wait_for(started.wait(), 5)
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+
+
+async def hang(started: asyncio.Event, stopped: list[bool]) -> Any:
+    started.set()
+    try:
+        await asyncio.Event().wait()
+    finally:
+        stopped.append(True)
+
+
+async def test_cancelling_during_a_tool_call_keeps_what_was_said(
+    any_db: Database, clock: FixedClock
+) -> None:
+    sid = await new_session(any_db, clock)
+    started, stopped = asyncio.Event(), []
+    tool = fake_tool("t", lambda _args: hang(started, stopped))
+    lead = LLMResponse(text="Let me look. ", tool_calls=(ToolCall("c", "t", {}),))
+    await cancel_when(started, assistant(any_db, FakeLLM([lead]), clock, [tool]), sid)
+    assert stopped
+    assert await saved(any_db, sid) == [
+        ("user", "hi", "complete"),
+        ("assistant", "Let me look. ", "partial"),
+    ]
+
+
+async def test_cancelling_during_the_history_read_still_saves_the_question(
+    any_db: Database, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid = await new_session(any_db, clock)
+    started, stopped = asyncio.Event(), []
+    monkeypatch.setattr(store, "recent_messages", lambda *_args: hang(started, stopped))
+    llm = FakeLLM()
+    await cancel_when(started, assistant(any_db, llm, clock), sid)
+    assert llm.calls == []
+    assert await saved(any_db, sid) == [("user", "hi", "complete"), ("assistant", "", "partial")]
+
+
+class SilentLLM(FakeLLM):
+    """Never gets to a first piece."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.streaming = asyncio.Event()
+        self.stopped: list[bool] = []
+
+    async def _stream(self, messages: Any, **_kw: Any) -> AsyncGenerator[StreamChunk]:
+        yield await hang(self.streaming, self.stopped)
+
+
+async def test_cancelling_the_first_wait_for_the_model_saves_one_partial_message(
+    any_db: Database, clock: FixedClock
+) -> None:
+    sid = await new_session(any_db, clock)
+    llm = SilentLLM()
+    await cancel_when(llm.streaming, assistant(any_db, llm, clock), sid)
+    assert llm.stopped
+    assert await saved(any_db, sid) == [("user", "hi", "complete"), ("assistant", "", "partial")]
 
 
 async def test_a_turn_cancelled_again_while_saving_still_saves_and_frees_the_session(
@@ -711,11 +800,10 @@ class Picker:
         self.tools = make_tools(db, llm, clock)
 
     async def __call__(self, query: str = "python", **kw: Any) -> PickResult:
-        kw = {"prompts": PROMPTS, "limit": 10, "ttl_s": 600, **kw}
+        kw = {"prompts": PROMPTS, "limit": 10, "ttl_s": 600, "search_type": SEARCH, **kw}
         return await search_and_pick(
             self.llm,
             self.cache,
-            search_type=SEARCH,
             search_tools=self.tools,
             query=query,
             together=False,
@@ -780,9 +868,52 @@ async def test_the_pick_model_sees_numbered_candidates_of_the_search_type(pick: 
     assert request == "Request: python"
     candidates = json.loads(listed)
     assert [c["ref"] for c in candidates] == list(range(1, len(candidates) + 1))
-    assert set(candidates[0]) == {"ref", "title", *SEARCH.summary, "snippet"}
+    assert set(candidates[0]) == {"ref", "title", "snippet"}
     # the top of each search comes first
     assert candidates[1]["title"] == "Data Analyst"
+
+
+def listed(pick: Picker) -> list[dict[str, Any]]:
+    """The candidates the picking model was last shown."""
+    content = pick.llm.calls_for(Purpose.CHAT)[-1].messages[1].content
+    return json.loads(content.partition("\n\nCandidates: ")[2])
+
+
+async def test_the_app_names_what_else_the_pick_needs(pick: Picker) -> None:
+    pick.llm.push(search(country="DE"), show([1]))
+    await pick()
+    assert set(listed(pick)[0]) == {"ref", "title", "snippet"}
+    columns = ("title", "company", "location", "remote", "salary_text")
+    pick.llm.push(search(country="DE"), show([1]))
+    await pick(candidate_columns=columns)  # not answered from the cache
+    assert not pick.llm.queue
+    # what is empty is left out; False says something
+    [candidate] = listed(pick)
+    assert candidate == {
+        "ref": 1,
+        "title": "Python Developer",
+        "company": "Acme",
+        "remote": False,
+        "snippet": "Build python services",
+    }
+
+
+@pytest.mark.parametrize("column", ["salary_max", "description", "planet"])
+async def test_a_candidate_column_no_search_returns_is_refused(pick: Picker, column: str) -> None:
+    with pytest.raises(ValueError, match=column):
+        await pick(candidate_columns=("company", column))
+    assert pick.llm.calls_for(Purpose.CHAT) == []
+
+
+async def test_decimals_are_numbers(pick: Picker, db: Database) -> None:
+    async with db.session() as s, s.begin():
+        await s.execute(update(Listing).where(Listing.id == "j1").values(salary_max=120000.5))
+    st = replace(SEARCH, summary=(*SEARCH.summary, "salary_max"))
+    pick.llm.push(search(country="DE"), show([1]))
+    result = await pick(search_type=st, candidate_columns=("salary_max",))
+    assert result.items[0]["salary_max"] == 120000.5
+    assert listed(pick)[0]["salary_max"] == 120000.5
+    assert await pick(search_type=st, candidate_columns=("salary_max",)) == result
 
 
 @pytest.mark.parametrize(
@@ -841,10 +972,15 @@ async def test_finding_nothing_is_cached_but_a_failed_search_is_not(pick: Picker
     assert not pick.llm.queue
 
 
-async def test_an_answer_without_a_search_is_passed_on_but_not_cached(pick: Picker) -> None:
-    pick.llm.push("I can only find listings.", "")
-    assert (await pick("a poem")).explanation == "I can only find listings."
-    assert (await pick("a poem")).explanation == PROMPTS.no_result
+async def test_a_decline_is_cached_and_silence_is_not(pick: Picker) -> None:
+    pick.llm.push("I can only find listings.")
+    declined = await pick("a poem")
+    assert declined.explanation == "I can only find listings."
+    assert await pick("a poem") == declined
+    pick.llm.push("  ", "")
+    for _ in range(2):
+        assert (await pick("a song")).explanation == PROMPTS.no_result
+    assert not pick.llm.queue
 
 
 async def test_more_calls_than_are_run_do_not_stop_the_caching(pick: Picker) -> None:
@@ -896,6 +1032,13 @@ async def test_a_disabled_model_answers_nothing_even_from_the_cache(pick: Picker
     pick.llm.enabled = False
     with pytest.raises(LLMDisabledError):
         await pick()
+
+
+async def test_a_maker_with_a_search_type_of_its_own_is_refused(pick: Picker) -> None:
+    pick.tools = partial(pick.tools.func, SEARCH, **pick.tools.keywords)
+    with pytest.raises(TypeError):
+        await pick()
+    assert pick.llm.calls_for(Purpose.CHAT) == []
 
 
 async def test_a_forced_filter_that_restricts_nothing_is_refused(pick: Picker) -> None:

@@ -12,7 +12,7 @@ from datetime import datetime
 from itertools import chain, zip_longest
 from typing import Any
 
-from pydantic_core import to_jsonable_python
+from fastapi.encoders import jsonable_encoder
 
 from lynxlib.cache import Cache
 from lynxlib.core.errors import LynxError
@@ -98,16 +98,16 @@ class PickResult:
     explanation: str
 
 
-def _candidates(st: SearchType, items: Sequence[Mapping[str, Any]]) -> str:
-    """Numbered instead of the long ids: less to read and write, and refs can't be mistyped."""
-    names = [n for n in dict.fromkeys((st.title, *st.summary)) if n != "id"]
+def _candidates(st: SearchType, columns: Sequence[str], items: Sequence[Mapping[str, Any]]) -> str:
+    """The title, the snippet and `columns` of each, where not empty. Numbered instead of the
+    long ids: less to read and write, and refs can't be mistyped."""
     out = []
     for ref, item in enumerate(items, 1):
-        shown = {n: item[n].date() if isinstance(item[n], datetime) else item[n] for n in names}
-        if st.body is not None:
-            shown["snippet"] = " ".join((item.get("snippet") or "").split())
-        out.append({"ref": ref, **shown})
-    return json.dumps(out, separators=(",", ":"), default=str, ensure_ascii=False)
+        shown = {n: item[n] for n in dict.fromkeys((st.title, *columns))}
+        shown = {n: v.date() if isinstance(v, datetime) else v for n, v in shown.items()}
+        shown["snippet"] = " ".join((item.get("snippet") or "").split())
+        out.append({"ref": ref, **{n: v for n, v in shown.items() if v not in (None, "", [])}})
+    return json.dumps(jsonable_encoder(out), separators=(",", ":"), ensure_ascii=False)
 
 
 def _picked(refs: Sequence[Any], ids: Sequence[str]) -> list[str]:
@@ -123,6 +123,7 @@ async def _search_and_pick(
     llm: LLMClient,
     prompts: PickPrompts,
     st: SearchType,
+    columns: Sequence[str],
     searches: Sequence[Tool],
     query: str,
     limit: int,
@@ -135,8 +136,8 @@ async def _search_and_pick(
         tools=[t.spec for t in searches],
     )
     if not first.tool_calls:
-        text = storable(first.text).strip() or prompts.no_result
-        return PickResult([], False, text), False
+        said = storable(first.text).strip()  # a decline; silence is a failure
+        return PickResult([], False, said or prompts.no_result), bool(said)
     results = await run_tools(first.tool_calls, searches, together=together)
     sound = not any(r.error for r in results[:MAX_PARALLEL_CALLS])
     # alternate between the searches, so the top of each comes first if the model picks nothing
@@ -150,7 +151,7 @@ async def _search_and_pick(
     explanation = ""
     picked = False  # the model chose, be it nothing
     try:
-        listed = _candidates(st, list(seen.values()))
+        listed = _candidates(st, columns, list(seen.values()))
         pick = await llm.generate(
             [
                 Message("system", prompts.pick),
@@ -173,7 +174,7 @@ async def _search_and_pick(
     shown = shown[:limit]
     most = max(r.total for r in results)
     items = [{k: v for k, v in seen[i].items() if k != "snippet"} for i in shown]
-    result = PickResult(to_jsonable_python(items), max(len(seen), most) > len(shown), explanation)
+    result = PickResult(jsonable_encoder(items), max(len(seen), most) > len(shown), explanation)
     return result, sound and picked
 
 
@@ -189,21 +190,29 @@ async def search_and_pick(
     exclude_ids: Sequence[str] = (),
     limit: int,
     ttl_s: float,
+    candidate_columns: Sequence[str] = (),
     together: bool = True,
 ) -> PickResult:
     """Search for `query` and pick at most `limit` of what the searches return.
 
-    `search_tools` is `lynxlib.search.tools.search_tools` with everything but `forced_filters`
-    and `exclude_ids` bound, for `search_type`; the searching model is offered those of its tools
-    that take a `query`. `forced_filters` go onto every search and `exclude_ids` are left out.
+    `search_tools` is `lynxlib.search.tools.search_tools` with all but the search type,
+    `forced_filters` and `exclude_ids` bound, by name. The searching model is offered those of
+    its tools that take a `query`. `forced_filters` go onto every search and `exclude_ids` are
+    left out.
+
+    The picking model is shown each record's title and snippet; `candidate_columns` names what
+    else it needs, of the search type's `summary` and "site".
 
     The answer is cached for `ttl_s` seconds, unless a search or the pick failed, or the model
-    made no search. `together` is as for `run_tools`.
+    neither searched nor said anything. `together` is as for `run_tools`.
     """
+    returned = {search_type.title, *search_type.summary, "site"}
+    if unknown := [c for c in candidate_columns if c not in returned]:
+        raise ValueError(f"candidate_columns: no search returns {', '.join(unknown)}")
     llm.ensure_ready()
     query = storable(query)
     excluded = sorted(set(exclude_ids))
-    made = search_tools(forced_filters=forced_filters, exclude_ids=excluded)
+    made = search_tools(search_type, forced_filters=forced_filters, exclude_ids=excluded)
     searches = [t for t in made if "query" in t.spec.parameters["properties"]]
     made_from = [
         " ".join(query.lower().split()),
@@ -211,6 +220,7 @@ async def search_and_pick(
         search_type.filters.parse(forced_filters or {}),
         excluded,
         limit,
+        list(candidate_columns),
         llm.model_name,
         llm.embed_id,
         asdict(prompts),
@@ -222,7 +232,7 @@ async def search_and_pick(
         await cache.count("cache_hit:pick")
         return PickResult(**stored)
     result, keep = await _search_and_pick(
-        llm, prompts, search_type, searches, query, limit, together
+        llm, prompts, search_type, candidate_columns, searches, query, limit, together
     )
     await cache.count("cache_miss:pick")
     if keep:

@@ -15,6 +15,7 @@ from lynxlib.chat.settings import ChatSettings
 from lynxlib.chat.tools import run_tools
 from lynxlib.core.clock import Clock
 from lynxlib.core.errors import (
+    LLM_UNAVAILABLE,
     LLMBudgetError,
     LLMCallError,
     LLMDisabledError,
@@ -32,8 +33,9 @@ log = get_logger("chat")
 
 EventType = Literal["token", "tool_call", "tool_result", "done", "error"]
 APOLOGY = "Sorry, I could not finish looking that up. Please try rephrasing your question."
-# Their messages are written for the person asking; anything else may say how the server is set up.
-_FOR_USERS = (LLMDisabledError, LLMBudgetError, LLMCallError, ValidationFailed, NotFound)
+# As the web layer has it, their messages can be shown. A failed model call keeps its code but not
+# its words, and anything else may say how the server is set up.
+_FOR_USERS = (LLMDisabledError, LLMBudgetError, ValidationFailed, NotFound)
 
 # One turn at a time per session in this process. A lock is gone once no turn holds or awaits it.
 _locks: WeakValueDictionary[uuid.UUID, asyncio.Lock] = WeakValueDictionary()
@@ -77,6 +79,14 @@ def trim_history(
 
 
 def _failure(exc: Exception, session_id: uuid.UUID) -> ChatEvent:
+    if isinstance(exc, LLMCallError):
+        log.warning(
+            "chat.llm_failed",
+            "The model call failed",
+            session_id=str(session_id),
+            error=exc.message,
+        )
+        return ChatEvent("error", {"code": exc.code, "message": LLM_UNAVAILABLE})
     if isinstance(exc, _FOR_USERS):
         return ChatEvent("error", {"code": exc.code, "message": exc.message})
     log.error("chat.failed", "Chat turn failed", session_id=str(session_id), error=repr(exc))

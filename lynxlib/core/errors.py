@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from enum import IntEnum
 
+# What a user is told of a failed model call. The provider's own words can name the project behind
+# the key; the log and the CLI keep them.
+LLM_UNAVAILABLE = "The language model is unavailable; try again later"
+
 
 class ExitCode(IntEnum):
     OK = 0

@@ -9,7 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from lynxlib.core.errors import LLMCallError, LynxError, TooManyRequests
+from lynxlib.core.errors import LLM_UNAVAILABLE, LLMCallError, LynxError, TooManyRequests
 from lynxlib.core.log import get_logger
 
 log = get_logger("web")
@@ -36,16 +36,12 @@ def error_response(
     return JSONResponse({"error": body}, status_code=status, headers=headers)
 
 
-# The provider's own words can name the project behind the key; the log and the CLI keep them.
-_LLM_UNAVAILABLE = "The language model is unavailable; try again later"
-
-
 async def _lynx(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, LynxError)
     headers: dict[str, str] | None = None
     if isinstance(exc, TooManyRequests):
         headers = {"Retry-After": str(exc.retry_after)}
-    message = _LLM_UNAVAILABLE if isinstance(exc, LLMCallError) else exc.message
+    message = LLM_UNAVAILABLE if isinstance(exc, LLMCallError) else exc.message
     return error_response(exc.http_status, exc.code, message, headers=headers)
 
 
