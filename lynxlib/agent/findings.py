@@ -3,9 +3,16 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Literal
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, Field
+from bs4 import BeautifulSoup
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, create_model
+
+from lynxlib.llm.types import ToolSpec
+
+if TYPE_CHECKING:
+    from lynxlib.agent.task import ScrapeTask
 
 Strategy = Literal["api", "html", "browser"]
 PaginationKind = Literal[
@@ -118,3 +125,144 @@ class Findings(BaseModel):
     def compact(self) -> str:
         """JSON for prompts (without the raw sample)."""
         return json.dumps(self.model_dump(exclude={"sample"}, exclude_defaults=True), indent=1)
+
+
+TOOL_NAME = "record_findings"
+MAX_SELECTOR_CHARS = 150
+MAX_KEY_CHARS = 60
+# Findings the pagination check depends on: changing one invalidates an earlier check.
+VERIFY_INPUTS = frozenset(
+    {
+        "strategy", "listing_url", "card_selector", "title_selector", "frame_url_contains",
+        "api_endpoint", "api_method", "api_items_path", "api_post_body_json", "api_title_key",
+    }
+)  # fmt: skip
+
+
+@dataclass(frozen=True)
+class _Argument:
+    kind: Any  # the type its value must have
+    section: str  # the part of `Findings` it belongs to; "" for `Findings` itself
+    attr: str
+    entry: str | None = None  # the field of the record, when `attr` is a dict by field
+    check: Literal["", "selector", "key"] = ""
+
+
+def _arguments(task: ScrapeTask) -> dict[str, _Argument]:
+    """The flat arguments of `record_findings`, by name."""
+    text, number, flag, texts = str, int, bool, list[str]
+
+    def key(section: str, attr: str, entry: str | None = None) -> _Argument:
+        return _Argument(text, section, attr, entry, "key")
+
+    def selector(section: str, attr: str, entry: str | None = None) -> _Argument:
+        return _Argument(text, section, attr, entry, "selector")
+
+    names = [f.name for f in task.fields]
+    return {
+        "strategy": _Argument(Strategy, "", "strategy"),
+        "listing_url": _Argument(text, "", "listing_url"),
+        "allowed_domains": _Argument(texts, "", "allowed_domains"),
+        "displayed_count": _Argument(number, "", "displayed_count"),
+        "api_endpoint": _Argument(text, "api", "endpoint"),
+        "api_method": _Argument(Literal["GET", "POST"], "api", "method"),
+        "api_items_path": key("api", "items_path"),
+        "api_post_body_json": _Argument(text, "api", "post_body"),
+        "api_title_key": key("api", "title_key"),
+        "api_url_key": key("api", "url_key"),
+        "api_url_template": _Argument(text, "api", "url_template"),
+        **{f"api_{n}_key": key("api", "field_keys", n) for n in names},
+        "card_selector": selector("html", "card_selector"),
+        "title_selector": selector("html", "title_selector"),
+        "url_selector": selector("html", "url_selector"),
+        **{f"{n}_selector": selector("html", "field_selectors", n) for n in names},
+        "frame_url_contains": _Argument(text, "html", "frame_url_contains"),
+        "pagination_kind": _Argument(PaginationKind, "pagination", "kind"),
+        "pagination_param": key("pagination", "param"),
+        "pagination_start": _Argument(number, "pagination", "start"),
+        "page_size": _Argument(number, "pagination", "page_size"),
+        "pagination_in_body": _Argument(flag, "pagination", "in_body"),
+        "next_selector": selector("pagination", "next_selector"),
+        "load_more_selector": selector("pagination", "load_more_selector"),
+        "detail_adds_fields": _Argument(texts, "detail", "adds_fields"),
+        **{f"detail_{n}_selector": selector("detail", "field_selectors", n) for n in names},
+        "browser_actions": _Argument(texts, "", "browser_actions"),
+        "notes": _Argument(text, "", "notes"),
+        "early_stop": _Argument(EarlyStop, "", "early_stop"),
+    }
+
+
+def findings_tool(task: ScrapeTask) -> ToolSpec:
+    """The `record_findings` tool for `task`; every argument is optional."""
+    fields: dict[str, Any] = {
+        name: (argument.kind | None, None) for name, argument in _arguments(task).items()
+    }
+    return ToolSpec(
+        name=TOOL_NAME,
+        description=f"Record what you have learned about how the site lists its {task.plural}. "
+        "Give only the arguments you know; call again to add or correct.",
+        parameters=create_model(TOOL_NAME, **fields).model_json_schema(),
+    )
+
+
+@dataclass
+class Merge:
+    changed: list[str] = field(default_factory=list)  # arguments that changed a finding
+    ignored: list[str] = field(default_factory=list)  # unknown or unusable arguments
+
+
+def _usable(value: str, check: str) -> bool:
+    """Whether `value` can be a selector or a key, and not (say) a model's leaked reasoning."""
+    if not check:
+        return True
+    if len(value) > (MAX_SELECTOR_CHARS if check == "selector" else MAX_KEY_CHARS):
+        return False
+    if "\n" in value:
+        return False
+    if check == "selector" and value != ".":
+        try:
+            BeautifulSoup("", "html.parser").select_one(value)
+        except Exception:  # soupsieve raises several types
+            return False
+    return True
+
+
+def merge_findings(f: Findings, args: dict[str, Any], task: ScrapeTask) -> Merge:
+    """Merge the non-null arguments of a `record_findings` call into `f`."""
+    known = _arguments(task)
+    out = Merge()
+    paged = False
+    for name, raw in args.items():
+        if raw is None:
+            continue
+        argument = known.get(name)
+        if argument is None:
+            out.ignored.append(name)
+            continue
+        try:
+            value = TypeAdapter(argument.kind).validate_python(raw)
+            if name == "api_post_body_json":
+                value = json.loads(value)
+                if not isinstance(value, dict):
+                    raise ValueError("not an object")
+        except (ValidationError, ValueError):
+            out.ignored.append(name)
+            continue
+        if isinstance(value, str) and not _usable(value, argument.check):
+            out.ignored.append(name)
+            continue
+        target = getattr(f, argument.section) if argument.section else f
+        if argument.entry is None:
+            if getattr(target, argument.attr) == value:
+                continue
+            setattr(target, argument.attr, value)
+        else:
+            by_field = getattr(target, argument.attr)
+            if by_field.get(argument.entry) == value:
+                continue
+            by_field[argument.entry] = value
+        out.changed.append(name)
+        paged |= argument.section == "pagination"
+    if paged or VERIFY_INPUTS.intersection(out.changed):
+        f.pagination.verified = False
+    return out

@@ -70,7 +70,7 @@ def find_arrays(obj: Any, max_depth: int = 5) -> list[tuple[str, list[dict[str, 
     return out
 
 
-def _plain(name: str) -> str:
+def plain_key(name: str) -> str:
     """A key as compared: `applyUrl`, `apply_url` and `ApplyURL` are one."""
     return name.lower().replace("_", "").replace("-", "")
 
@@ -79,19 +79,19 @@ def _best_array(
     obj: Any, task: ScrapeTask
 ) -> tuple[str, list[dict[str, Any]], list[str], int] | None:
     """The array likeliest to hold the records: one with a title key, scored by the task's keys."""
-    titles = {_plain(k) for k in task.title_keys}
-    known = titles | {_plain(k) for k in task.url_keys}
+    titles = {plain_key(k) for k in task.title_keys}
+    known = titles | {plain_key(k) for k in task.url_keys}
     for field in task.fields:
-        known |= {_plain(k) for k in (field.name, *field.keys)}
+        known |= {plain_key(k) for k in (field.name, *field.keys)}
     best: tuple[str, list[dict[str, Any]], list[str], int] | None = None
     for path, items in find_arrays(obj):
         seen: dict[str, None] = {}
         for item in items[:5]:
             seen.update(dict.fromkeys(item))
         keys = list(seen)
-        if not any(_plain(k) in titles for k in keys):
+        if not any(plain_key(k) in titles for k in keys):
             continue
-        score = min(len(items), 100) * (1 + sum(1 for k in keys if _plain(k) in known))
+        score = min(len(items), 100) * (1 + sum(1 for k in keys if plain_key(k) in known))
         if best is None or score > best[3]:
             best = (path, items, keys, score)
     return best

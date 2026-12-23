@@ -1,0 +1,123 @@
+"""Static HTML scraper (cards, or records embedded as JSON in the page)."""
+
+import json
+import re
+from typing import Any
+from urllib.parse import urlencode
+
+from lynxlib.scripts import Context
+
+META = @@META@@
+CFG = @@CFG@@
+
+
+def _text(ctx: Context, node: Any, field: str, selector: str) -> Any:
+    if field in CFG["many"]:
+        return [t for t in (ctx.clean(e.get_text()) for e in node.select(selector)) if t]
+    el = node.select_one(selector)
+    return ctx.clean(el.get_text()) if el else None
+
+
+def _get(obj: Any, path: str) -> Any:
+    for part in [p for p in str(path).split(".") if p]:
+        if isinstance(obj, dict):
+            obj = obj.get(part)
+        elif isinstance(obj, list) and part.isdigit() and int(part) < len(obj):
+            obj = obj[int(part)]
+        else:
+            return None
+    return obj
+
+
+def _value(obj: Any, key: Any) -> str | None:
+    """A field's text from one path, or from several paths joined."""
+    if isinstance(key, list):
+        parts = [_value(obj, k) for k in key]
+        return "; ".join(dict.fromkeys(p for p in parts if p)) or None
+    val = _get(obj, key)
+    if isinstance(val, list):
+        texts = [str(v) for v in val if isinstance(v, (str, int, float))]
+        return "; ".join(dict.fromkeys(texts)) or None
+    return None if val is None or isinstance(val, dict) else str(val)
+
+
+def _embedded(ctx: Context, html: str) -> list[dict[str, Any]]:
+    emb = CFG["embedded"]
+    at = html.find(emb["marker"])
+    if at < 0:
+        return []
+    data, _ = json.JSONDecoder().raw_decode(html, at + len(emb["marker"]))
+    data = json.loads(data) if isinstance(data, str) else data  # JSON.parse("...")
+    items = _get(data, emb["items_path"])
+    out = []
+    for item in items if isinstance(items, list) else []:
+        title = ctx.clean(_get(item, emb["title_key"]))
+        if not title:
+            continue
+        slug = re.sub(r"[^A-Za-z0-9]+", "-", title).strip("-")
+        href = emb["url_template"].replace("{title_slug}", slug)
+        for key in re.findall(r"\{([^{}]+)\}", href):
+            href = href.replace("{" + key + "}", str(_get(item, key) or ""))
+        rec: dict[str, Any] = {"title": title, "url": ctx.abs_url(href)}
+        for field, key in emb["fields"].items():
+            rec[field] = ctx.clean(_value(item, key))
+        out.append(rec)
+    return out
+
+
+def scrape(ctx: Context) -> list[dict[str, Any]]:
+    state: dict[str, Any] = {"next": CFG["listing_url"], "offset": CFG["start"]}
+
+    def page(n: int) -> list[dict[str, Any]]:
+        query = dict(CFG["query"])
+        if CFG["pagination"] == "next_link":
+            url = state["next"]
+        else:
+            if CFG["pagination"] == "page_param":
+                query[CFG["param"]] = CFG["start"] + n - 1
+            elif CFG["pagination"] == "offset_param":
+                query[CFG["param"]] = state["offset"]
+            url = CFG["listing_url"] + ("?" + urlencode(query, doseq=True) if query else "")
+        if not url:
+            return []
+        text = ctx.http.get(url).text
+        if CFG["embedded"]:
+            out = _embedded(ctx, text)
+            state["offset"] += CFG["page_size"] or len(out)
+            return out
+        soup = ctx.soup(text)
+        out = []
+        for card in soup.select(CFG["card_selector"]):
+            title_el = card.select_one(CFG["title_selector"])
+            link_el = card.select_one(CFG["url_selector"])
+            title = ctx.clean(title_el.get_text()) if title_el else None
+            link = ctx.abs_url(link_el.get("href"), url, soup=soup) if link_el else None
+            if not title or not link:
+                continue
+            rec: dict[str, Any] = {"title": title, "url": link}
+            for field, sel in CFG["fields"].items():
+                rec[field] = _text(ctx, card, field, sel)
+            out.append(rec)
+        state["offset"] += CFG["page_size"] or len(out)
+        nxt = soup.select_one(CFG["next_selector"]) if CFG["next_selector"] else None
+        href = ctx.abs_url(nxt.get("href"), url, soup=soup) if nxt else None
+        state["next"] = href if href != url else None
+        return out
+
+    def detail(item: dict[str, Any]) -> dict[str, Any] | None:
+        text = ctx.http.get(item["url"]).text
+        if CFG["detail_page"]:
+            full = ctx.page_description(
+                text,
+                CFG["detail_selector"],
+                schema_type=CFG["schema_type"],
+                fields=CFG["schema_fields"],
+            )
+            return {CFG["text_field"]: full}
+        soup = ctx.soup(text)
+        return {f: _text(ctx, soup, f, sel) for f, sel in CFG["detail"].items()}
+
+    items = [{**item, **CFG["fixed"]} for item in ctx.paginate(page)]
+    if CFG["detail_page"] or CFG["detail"]:
+        return ctx.fetch_details(items, detail)
+    return items

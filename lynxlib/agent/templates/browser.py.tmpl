@@ -1,0 +1,71 @@
+"""Browser (JS-rendered) scraper."""
+
+from typing import Any
+from urllib.parse import urlencode
+
+from lynxlib.scripts import Context
+
+META = @@META@@
+CFG = @@CFG@@
+
+
+def _text(ctx: Context, node: Any, field: str, selector: str) -> Any:
+    if field in CFG["many"]:
+        return [t for t in (ctx.clean(e.get_text()) for e in node.select(selector)) if t]
+    el = node.select_one(selector)
+    return ctx.clean(el.get_text()) if el else None
+
+
+def scrape(ctx: Context) -> list[dict[str, Any]]:
+    def cards() -> list[dict[str, Any]]:
+        if not CFG["frame_url_contains"]:
+            ctx.wait_for_items(CFG["card_selector"])
+        soup = ctx.soup(ctx.html(CFG["frame_url_contains"]))
+        found: list[dict[str, Any]] = []
+        for card in soup.select(CFG["card_selector"]):
+            title_el = card.select_one(CFG["title_selector"])
+            link_el = card if CFG["url_selector"] == ":self" else card.select_one(CFG["url_selector"])
+            title = ctx.clean(title_el.get_text()) if title_el else None
+            link = ctx.abs_url(link_el.get("href"), soup=soup) if link_el else None
+            if not title or not link:
+                continue
+            rec: dict[str, Any] = {"title": title, "url": link}
+            for field, sel in CFG["fields"].items():
+                rec[field] = _text(ctx, card, field, sel)
+            rec.update(CFG["fixed"])
+            found.append(rec)
+        return found
+
+    def page(n: int) -> list[dict[str, Any]]:
+        query = {**CFG["query"], CFG["param"]: CFG["start"] + n - 1}
+        ctx.goto(CFG["listing_url"] + "?" + urlencode(query, doseq=True))
+        return cards()
+
+    if CFG["pagination"] == "page_param":
+        items = ctx.paginate(page)
+    else:
+        ctx.goto(CFG["listing_url"])
+        if CFG["pagination"] == "load_more":
+            ctx.click_until_gone(CFG["load_more_selector"])
+        elif CFG["pagination"] == "infinite_scroll":
+            ctx.scroll_until_stable(item_selector=CFG["card_selector"])
+        items = cards()
+
+    def detail(item: dict[str, Any]) -> dict[str, Any] | None:
+        page = ctx.soup(ctx.http.get(item["url"]).text)
+        return {f: _text(ctx, page, f, sel) for f, sel in CFG["detail"].items()}
+
+    def rendered(item: dict[str, Any]) -> dict[str, Any] | None:
+        ctx.goto(item["url"])
+        ctx.wait_for_text()
+        text = ctx.page_description(
+            ctx.html(),
+            CFG["detail_selector"],
+            schema_type=CFG["schema_type"],
+            fields=CFG["schema_fields"],
+        )
+        return {CFG["text_field"]: text}
+
+    if CFG["detail_page"]:  # one browser page, so one at a time
+        return ctx.fetch_details(items, rendered, workers=1)
+    return ctx.fetch_details(items, detail) if CFG["detail"] else items

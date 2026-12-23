@@ -1,0 +1,126 @@
+"""JSON API scraper."""
+
+import json
+import re
+from typing import Any
+from urllib.parse import urlencode
+
+from lynxlib.scripts import Context
+
+META = @@META@@
+CFG = @@CFG@@
+
+
+def _get(obj: Any, path: str) -> Any:
+    for part in [p for p in str(path).split(".") if p]:
+        if isinstance(obj, str) and obj[:1] in ("[", "{"):  # JSON inside a string
+            try:
+                obj = json.loads(obj)
+            except ValueError:
+                return None
+        if isinstance(obj, dict):
+            obj = obj.get(part)
+        elif isinstance(obj, list) and part.isdigit() and int(part) < len(obj):
+            obj = obj[int(part)]
+        else:
+            return None
+    return obj
+
+
+def _value(obj: Any, key: Any) -> str | None:
+    """A field's text: one path, several paths to join, or a format like "{min}-{max} years"."""
+    if isinstance(key, list):
+        parts = [_value(obj, k) for k in key]
+        # some APIs fill empty sections with "NA"
+        return "; ".join(dict.fromkeys(p for p in parts if p and p != "NA")) or None
+    if "{" in key:
+        out = key
+        for name in re.findall(r"\{([^{}]+)\}", key):
+            val = _value(obj, name)
+            if val is None:
+                return None
+            out = out.replace("{" + name + "}", val)
+        return out
+    val = _get(obj, key)
+    if isinstance(val, list):
+        texts = [str(v) for v in val if isinstance(v, (str, int, float))]
+        return "; ".join(dict.fromkeys(texts)) or None
+    return None if val is None or isinstance(val, dict) else str(val)
+
+
+def scrape(ctx: Context) -> list[dict[str, Any]]:
+    state = {"offset": CFG["start"]}
+    headers = dict(CFG["headers"])
+    targets: dict[str, str] = {}  # record url -> where its full text is
+    if CFG["token_url"]:
+        token = ctx.http.get_json(CFG["token_url"], headers=headers)["access_token"]
+        headers["Authorization"] = "Bearer " + token
+
+    def fetch(n: int) -> Any:
+        query = dict(CFG["query"])
+        body = dict(CFG["body"]) if CFG["body"] is not None else None
+        value = CFG["start"] + n - 1 if CFG["pagination"] == "page_param" else state["offset"]
+        if CFG["param"] == "{offset}":
+            query = {
+                k: v.replace("{offset}", str(value)) if isinstance(v, str) else v
+                for k, v in query.items()
+            }
+        elif CFG["pagination"] != "none":
+            target = body if body is not None and CFG["in_body"] else query
+            target[CFG["param"]] = value
+        url = CFG["endpoint"] + ("?" + urlencode(query, doseq=True) if query else "")
+        if CFG["method"] == "POST" and CFG["form"]:
+            return ctx.http.post_json(url, data=body, headers=headers)
+        if CFG["method"] == "POST":
+            return ctx.http.post_json(url, json=body, headers=headers)
+        return ctx.http.get_json(url, headers=headers)
+
+    def page(n: int) -> list[dict[str, Any]]:
+        items = _get(fetch(n), CFG["items_path"])
+        if not isinstance(items, list):
+            return []
+        state["offset"] += CFG["page_size"] or len(items)
+        out = []
+        for item in items:
+            title = ctx.clean(_get(item, CFG["title_key"]))
+            if CFG["url_template"]:
+                parts = [str(_get(item, k) or "") for k in CFG["template_keys"]]
+                href = CFG["url_template"]
+                for key, val in zip(CFG["template_keys"], parts):
+                    href = href.replace("{" + key + "}", val)
+                raw = href if all(parts) else None
+            else:
+                raw = _get(item, CFG["url_key"])
+            url = ctx.abs_url(raw)
+            if not title or not url:
+                continue
+            rec: dict[str, Any] = {"title": title, "url": url}
+            for field, key in CFG["fields"].items():
+                if field in CFG["many"]:
+                    val = _get(item, key)
+                    rec[field] = [s for s in val if isinstance(s, str)] if isinstance(val, list) else None
+                else:
+                    rec[field] = _value(item, key)
+            rec.update(CFG["fixed"])
+            if CFG["detail_url"]:
+                targets[url] = _value(item, CFG["detail_url"]) or url
+            out.append(rec)
+        return out
+
+    def detail(rec: dict[str, Any]) -> dict[str, Any] | None:
+        target = targets.get(rec["url"], rec["url"])
+        if CFG["detail_page"]:
+            text = ctx.page_description(
+                ctx.http.get(target).text,
+                CFG["detail_selector"],
+                schema_type=CFG["schema_type"],
+                fields=CFG["schema_fields"],
+            )
+            return {CFG["text_field"]: text}
+        data = ctx.http.get_json(target, headers=headers)
+        return {field: _value(data, key) for field, key in CFG["detail_fields"].items()}
+
+    records = ctx.paginate(page)
+    if CFG["detail_page"] or CFG["detail_url"]:
+        return ctx.fetch_details(records, detail)
+    return records

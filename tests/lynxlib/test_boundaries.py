@@ -7,6 +7,16 @@ from pathlib import Path
 LIB = Path(__file__).resolve().parents[2] / "lynxlib"
 
 
+# Paths and keys that Workday and Phenom themselves serve, which their readers must send as is
+WIRE_LITERALS = {
+    "agent/platforms.py": (
+        '"/jobs"',
+        '"eagerLoadRefineSearch.data.jobs"',
+        '"/job/{jobId}/{title_slug}"',
+    ),
+}
+
+
 def _library_files() -> list[Path]:
     files = list(LIB.rglob("*.py"))
     assert files, f"no library files under {LIB}"
@@ -29,4 +39,7 @@ def test_library_imports_no_app() -> None:
 def test_library_has_no_app_terms() -> None:
     term = re.compile(r"nitt|\bjobs?\b|\bnotices?\b", re.IGNORECASE)
     for path in _library_files():
-        assert not term.search(path.read_text(encoding="utf-8")), path
+        text = path.read_text(encoding="utf-8")
+        for literal in WIRE_LITERALS.get(path.relative_to(LIB).as_posix(), ()):
+            text = text.replace(literal, '""', 1)
+        assert not term.search(text), path
