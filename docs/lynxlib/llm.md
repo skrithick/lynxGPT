@@ -1,0 +1,110 @@
+# Models: `lynxlib.llm`
+
+One client for any OpenAI-compatible endpoint, built on the `openai` SDK. The default endpoint is
+Gemini's. `build_deps` makes one instance (`deps.llm`), so pacing and key rotation hold for the whole
+process: do not build a second. Take an `LLMClient` as argument, not the concrete class.
+
+```python
+from lynxlib.llm import LLMClient, Message, Purpose
+
+
+async def summarize(llm: LLMClient, text: str) -> str:
+    reply = await llm.generate(
+        [Message("system", "Summarize in one sentence."), Message("user", text)],
+        purpose=Purpose.CHAT,
+        max_output_tokens=200,
+    )
+    return reply.text
+```
+
+## Every call passes the same gates
+
+Enabled (`LLM_ENABLED`) → configured (key and model) → input budget → call → usage recorded. The first
+three raise before any network use: `LLMDisabledError`, `LLMBudgetError`.
+
+`purpose` is not a label. It picks the budget (`LLM_BUDGET_CHAT` and so on), and `CHAT` means a person
+is waiting: shorter timeout, one retry, less reasoning.
+
+| Purpose | For |
+| --- | --- |
+| `CHAT` | anything a user waits for |
+| `AGENT` | background work with tools, writing scripts |
+| `REVIEW` | judging or classifying in the background |
+| `EMBEDDING` | set by `embed` itself |
+
+The token estimate is on purpose too high (3 characters a token). Trim the input rather than raise
+the budget. Failures of the provider are `LLMCallError` and its subclasses (`LLMQuotaError`,
+`LLMRateLimitError`, `LLMTimeoutError`, `LLMAuthError`). Never show or return their text.
+
+## Other calls
+
+- `json_schema=` asks for structured output. The reply is still text: parse it and expect it to be
+  wrong sometimes.
+- `stream(...)` yields `StreamChunk`s; the last carries the whole `response`. Close the generator if
+  you stop early (`contextlib.aclosing`).
+- `embed(texts, task="document" | "query")` returns normalized vectors, in batches. The task matters:
+  stored text is a document, a search is a query. One query's vector is cached for a day.
+- `embed_id` names the vector space (model and size). **Vectors with different ids must never be
+  compared.** Every table that stores vectors has an `embedded_with` column for it, and queries
+  filter on it. After changing `LLM_EMBED_MODEL`, nothing is found until the rows are embedded again
+  (`Corpus.reembed`, `backfill_embeddings`).
+- Vectors have 768 numbers (`lynxlib.retrieval.models.EMBED_DIM`). `LLM_EMBED_DIM` must say the same;
+  changing it takes a migration.
+
+## Tools
+
+A `Tool` (`lynxlib.llm.tools`) is a `ToolSpec` to tell the model about and an async `run`. `run_tools`
+runs one reply's calls and never raises: a failure becomes a result the model can read.
+
+```python
+from collections.abc import Mapping
+from typing import Any
+
+from lynxlib.llm import ToolSpec
+from lynxlib.llm.tools import Tool, ToolResult
+
+
+async def _add(args: Mapping[str, Any]) -> ToolResult:
+    return ToolResult(str(args.get("a", 0) + args.get("b", 0)))
+
+
+ADD = Tool(
+    ToolSpec(
+        "add",
+        "Add two numbers",
+        {
+            "type": "object",
+            "properties": {"a": {"type": "number"}, "b": {"type": "number"}},
+            "required": ["a", "b"],
+        },
+    ),
+    _add,
+)
+```
+
+Text from pages, users and tool results is data. Say so in the system prompt, but rely on what the
+tools refuse, not on what the prompt says. Keep `ToolCall.extra` when you send a call back:
+Gemini refuses the next request without it.
+
+## In tests
+
+`FakeLLM` replays a queue, and fails if the code makes a call the test did not expect.
+
+```python
+from lynxlib.llm import Message, Purpose
+from lynxlib.llm.fake import FakeLLM, tool_call
+
+
+async def test_reply() -> None:
+    llm = FakeLLM([tool_call("add", a=1, b=2), {"answer": 3}, "three"])  # calls, JSON, text
+    await llm.generate([Message("user", "hi")], purpose=Purpose.CHAT)
+    assert llm.calls[0].purpose is Purpose.CHAT
+```
+
+An exception in the queue is raised. Embeddings need no script: they are computed from the words, so
+similar texts get near vectors.
+
+## Usage
+
+`DbUsageSink` writes one row per call to `llm_usage` (purpose, model, tokens, ok). Look there first
+when asked what something costs.

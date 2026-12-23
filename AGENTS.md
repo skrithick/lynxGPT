@@ -1,0 +1,108 @@
+# LynxGPT
+
+LynxGPT is a platform for students of NIT Trichy: answers from scraped institute data, notice
+updates and job tracking. This file is context for AI coding tools. Read it first, then only the
+page of `docs/lynxlib/` that covers what you are working on.
+
+## State of the repository
+
+- `lynxlib/`: the shared library. Complete, and all there is so far.
+- `migrations/`: Alembic migrations. `tests/`: the library's tests, and shared fixtures.
+- Two apps will use the library: `nitt/` (institute data) and `jobs/`, served by one `server.py` on
+  one port under `/api/nitt` and `/api/jobs`. They do not exist yet. Do not assume they do.
+- There is no frontend, no Docker and no admin dashboard here. Do not add them unasked.
+
+## Rules
+
+1. Apps import `lynxlib`. `lynxlib` never imports an app, and the apps never import each other.
+2. Nothing in `lynxlib` knows what it is used for. An app passes in its tables, fields, prompts,
+   site rules and wording. The words "nitt", "job" and "notice" may not even occur in it
+   (`tests/lynxlib/test_boundaries.py` checks). Say "record", "item", "page" or "listing".
+3. Before writing a helper in an app, look at the table below: it probably exists. If two apps
+   would need it, it belongs in the library, in neutral terms.
+4. Only `lynxlib/llm/client.py` talks to a model provider. Everything else takes an `LLMClient`.
+5. No database transaction or connection is held during a network call, a model call or a script.
+   Do the slow work first, then write in one short transaction.
+6. `db.session()` is for writes, `db.read()` for reads (autocommit).
+7. Time comes from the `Clock` passed in, never from `datetime.now()`. All times are aware, in UTC.
+8. Model tokens and OCR credits cost money. Skip unchanged content, reuse vectors, and make
+   anything that embeds in bulk an explicit command or flag.
+9. Secrets live in `.env` only, which is git-ignored. Never print, log or commit them, and never put
+   provider or driver error text in front of users: it can quote keys and URLs.
+10. Do not run `lynx db upgrade`, a crawl, a re-embed or anything else that writes to the configured
+    database or spends credits unless the person you work for asked for it.
+
+## Which block do I need?
+
+| I need to | Use | Page |
+| --- | --- | --- |
+| read settings, raise typed errors, log, get the time, pace calls | `lynxlib.core` | [foundations](docs/lynxlib/foundations.md) |
+| wire everything together (`Settings`, `Deps`, `build_deps`) | `lynxlib.deps` | foundations |
+| query Postgres, define tables, migrate | `lynxlib.db` | foundations |
+| cache a value, rate-limit, count | `lynxlib.cache` | foundations |
+| serve HTTP, guard a route, return errors | `lynxlib.web` | foundations |
+| add a `lynx` command | `lynxlib.cli` | foundations |
+| call a model, stream, embed, offer tools, fake a model | `lynxlib.llm` | [llm](docs/lynxlib/llm.md) |
+| fetch a page or an API politely | `lynxlib.fetch` | [content](docs/lynxlib/content.md) |
+| discover all pages and PDFs of a site | `lynxlib.crawl` | content |
+| turn HTML or PDF into text, OCR, parse dates and salaries | `lynxlib.documents` | content |
+| keep files in a bucket | `lynxlib.storage` | content |
+| chunk, embed and answer questions with citations (RAG) | `lynxlib.retrieval` | content |
+| store scraped, structured records and log their changes | `lynxlib.records` | [records](docs/lynxlib/records.md) |
+| search those records by filter, keyword and meaning | `lynxlib.search` | records |
+| a chat with history and tools, or "search and pick" | `lynxlib.chat` | records |
+| saved searches and daily email digests | `lynxlib.alerts` | records |
+| accounts, bearer tokens, sign-in guards | `lynxlib.accounts` | records |
+| list the sites to scrape (YAML to table) | `lynxlib.registry` | [scraping](docs/lynxlib/scraping.md) |
+| run scraper scripts safely, on a schedule | `lynxlib.scripts` | scraping |
+| have a model explore a site and write its scraper | `lynxlib.agent` | scraping |
+| queue failures for a person | `lynxlib.review` | scraping |
+
+Every environment variable is in [settings](docs/lynxlib/settings.md). How to test, and what fakes
+exist, is in [testing](docs/lynxlib/testing.md).
+
+### Two pairs that are easy to confuse
+
+- **`crawl` or `agent` + `scripts`?** `crawl` walks a whole site breadth first and keeps a list of its
+  pages: for prose to answer questions from. `agent` studies one listing page and writes a script
+  that returns structured records: for lists of like things.
+- **`retrieval` or `records` + `search`?** `retrieval` cuts long texts into chunks, and a model
+  answers from them with citations. `records` + `search` keep one row per thing, with filters,
+  a change log and one vector per row.
+
+## Commands
+
+Python 3.12, managed with `uv` only (no pip, no Docker).
+
+```sh
+uv sync                                  # install, dev tools included
+uv sync --extra browser                  # production install that runs scraper scripts
+uv run playwright install chromium       # once, for browser scripts, the agent and their tests
+uv run pytest tests/lynxlib/test_cache.py    # one file; the whole suite takes many minutes
+uv run ruff check . && uv run ruff format --check . && uv run mypy
+uv run lynx --help
+uv run lynx db upgrade                   # writes to DATABASE_URL; works from the repository only
+```
+
+## Conventions
+
+- mypy strict and ruff must pass. Lines are at most 100 characters.
+- Public things have one short docstring that says what the signature does not. Comments explain
+  why, not what.
+- Dependencies are passed in as arguments (`db`, `llm`, `cache`, `clock`, `settings`). There are no
+  globals, and importing a module opens nothing.
+- `Settings` imports every block's `settings.py`. So a block's `__init__` must not import its
+  tables. `records`, `search`, `chat`, `alerts`, `accounts`, `registry`, `review` and `agent`
+  therefore re-export nothing: import from the module, as in
+  `from lynxlib.records.sync import sync`. `cache`, `crawl`, `db`, `documents`, `fetch`, `llm`,
+  `retrieval`, `scripts` and `storage` do export their main names.
+- Log with `get_logger("component").info("noun.verb", "Sentence", key=value)`.
+- When you change a block, update its page here in the same commit.
+  `tests/lynxlib/test_docs.py` checks that settings, blocks and imports in these pages exist.
+
+## Not proven yet
+
+Tests cover all of the library, but with fakes and local servers. Never run against the real
+thing so far: a model provider (chat and embeddings), OCR, the bucket, SMTP, a crawl of a live site,
+the agent on a live site. Expect to adjust when they first are. Known limits are listed at the end of
+each page.
