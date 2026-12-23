@@ -33,7 +33,7 @@ from lynxlib.agent.pipeline import Crawler
 from lynxlib.agent.session import Fetched
 from lynxlib.agent.task import Field, ScrapeTask
 from lynxlib.core.clock import FixedClock
-from lynxlib.core.errors import LLMBudgetError, LLMDisabledError, LLMQuotaError
+from lynxlib.core.errors import LLMDisabledError, LLMQuotaError
 from lynxlib.db import Database, DbSettings
 from lynxlib.deps import Settings
 from lynxlib.llm.fake import FakeLLM, tool_call
@@ -241,7 +241,9 @@ async def test_a_failing_template_and_script_are_stored_and_the_repair_accepted(
     assert (run.status, run.attempts, run.input_tokens) == ("succeeded", 2, 120)
     assert run.findings["sample"] == "a  lone \ufffd surrogate"
 
-    # a second crawl retires that version, also when it finds far fewer
+    # in review again, a site that really shrank is accepted and the old version retired
+    async with db.session() as s, s.begin():
+        await s.execute(update(Site).values(status="needs_review"))
     out = await crawler(db, fake(script(1), PASS)).crawl_site("acme")
     assert (out.status, out.version) == ("accepted", 4)
     assert [v.status for v in await rows(db, ScraperVersion)][2:] == ["retired", "accepted"]
@@ -261,7 +263,7 @@ async def test_a_failure_while_accepting_changes_nothing(
 
     monkeypatch.setattr(pipeline, "resolve_review", broken)
     with pytest.raises(RuntimeError, match="boom"):
-        await crawler(db, fake(script(2), PASS)).crawl_site("acme")
+        await crawler(db, fake(script(4), PASS)).crawl_site("acme")
     assert await state(db) == before
     run = (await rows(db, CrawlRun))[-1]
     assert (run.status, run.reason_code) == ("failed", "error")
@@ -301,7 +303,7 @@ async def test_an_outage_leaves_the_site_as_it_was(
     replies = {
         "explore": [],
         "write": [LLMQuotaError("out of quota")],
-        "verdict": [script(3), LLMBudgetError("too large")],
+        "verdict": [script(3), LLMQuotaError("out of quota")],
         "disabled": [LLMDisabledError("off")],
     }[where]
     explore = explore_of("llm_unavailable" if where == "explore" else None)
@@ -405,6 +407,73 @@ async def test_which_sites_are_crawled(db: Database, no_link_check: None) -> Non
     llm.enabled = False
     with pytest.raises(LLMDisabledError):
         await crawler(db, llm, clock).crawl_site("stuck")
+
+
+@pytest.mark.parametrize("new_script", ["finds nothing", "finds far less"])
+async def test_a_working_script_survives_a_new_crawl_that_does_worse(
+    db: Database, no_link_check: None, new_script: str
+) -> None:
+    await add_site(db)
+    assert (await crawler(db, fake(script(9), PASS)).crawl_site("acme")).status == "accepted"
+    before = await state(db)
+    async with db.session() as s, s.begin():
+        await s.execute(update(Site).values(browser_mode="headless"))
+    if new_script == "finds nothing":
+        llm, reason = fake(script(0), script(0), script(0)), "validation_failed"
+    else:
+        llm, reason = fake(script(4), PASS), "count_drop"
+    out = await crawler(db, llm, preflight=preflight_of(escalated=True)).crawl_site("acme")
+    assert (out.status, out.reason) == ("needs_review", reason)
+    after = await state(db)
+    assert [v for v in after[0] if v[1] != "rejected"] == before[0]
+    assert after[1:] == before[1:]
+    [site] = await rows(db, Site)
+    assert (site.status, site.browser_mode) == ("active", "headless")
+    assert [(i.status, i.reason_code) for i in await rows(db, ReviewItem)] == [("open", reason)]
+
+
+async def test_pending_crawls_side_by_side_do_not_crawl_a_site_twice(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await add_site(db)
+    crawl = crawler(db, fake())
+    claim = crawl._claim
+
+    async def overtaken(slug: str, only_pending: bool) -> Any:
+        async with db.session() as s, s.begin():  # another run has dealt with it meanwhile
+            await s.execute(update(Site).values(status="active"))
+        return await claim(slug, only_pending)
+
+    monkeypatch.setattr(crawl, "_claim", overtaken)
+    [out] = await crawl.crawl_pending()
+    assert (out.status, out.reason) == ("skipped", "site_active")
+    assert await rows(db, CrawlRun) == []
+
+
+@pytest.mark.parametrize(("steps", "put_back"), [(3, False), (0, False), (3, True)])
+async def test_a_pending_site_that_keeps_failing_goes_to_review(
+    db: Database, steps: int, put_back: bool
+) -> None:
+    clock = FixedClock()
+    sid = await add_site(db, updated_at=clock.now() + timedelta(hours=put_back))
+    async with db.session() as s, s.begin():
+        for reason in ("error", "llm_unavailable", "llm_unavailable"):
+            s.add(
+                CrawlRun(
+                    site_id=sid,
+                    status="failed",
+                    reason_code=reason,
+                    steps=steps,
+                    started_at=clock.now(),
+                )
+            )
+    out = await crawler(db, fake(), explore=explore_of("stalled")).crawl_site("acme")
+    # with no answered call it was an outage, which says nothing about the site; and one that a
+    # person has put back since gets new tries
+    given_up = steps > 0 and not put_back
+    assert out.reason == ("repeated_failures" if given_up else "stalled")
+    assert len(await rows(db, CrawlRun)) == (3 if given_up else 4)
+    assert (await rows(db, Site))[0].status == "needs_review"
 
 
 async def hang() -> None:

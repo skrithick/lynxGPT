@@ -43,7 +43,7 @@ from lynxlib.records.embed import embed_records
 from lynxlib.records.record import RecordType, RecordTypeError, lock_table
 from lynxlib.records.sync import SyncResult, sync
 from lynxlib.registry.models import Site
-from lynxlib.review.service import mark_needs_review, resolve_review
+from lynxlib.review.service import mark_needs_review, open_review, resolve_review
 from lynxlib.scripts.executor import run_script
 from lynxlib.scripts.models import ScrapeRun, ScraperVersion
 from lynxlib.scripts.runtime import STALE_MARGIN_S, error_text, result_values, to_the_end
@@ -52,7 +52,10 @@ log = get_logger("crawler")
 
 # What preflight and the exploration report as themselves; any other block is "blocked".
 OWN_REASONS = frozenset({"unreachable", "login_required", "captcha", "pdf_only"})
-LLM_ERRORS = (LLMCallError, LLMBudgetError, LLMDisabledError)
+LLM_ERRORS = (LLMCallError, LLMDisabledError)
+# So many crawls of a pending site failing so, one after another, send it to a person.
+FAILURES_BEFORE_REVIEW = 3
+RECURRING = frozenset({"error", "llm_unavailable"})
 # Faults of this server or of the app, which say nothing about the site.
 NOT_THE_SITE = (ConfigError, RecordTypeError, SQLAlchemyError)
 
@@ -98,7 +101,7 @@ class _Script:
 
 @dataclass(frozen=True)
 class _Stop:
-    """Why there is no script. `site_at_fault` sends the site to review."""
+    """Why there is no script. `site_at_fault` puts the site before a person."""
 
     reason: str
     error: str | None = None
@@ -106,9 +109,10 @@ class _Stop:
 
 
 class _Refused(Exception):
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, detail: str | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.detail = detail
 
 
 def _storable(value: Any) -> Any:
@@ -195,7 +199,7 @@ class Crawler:
         async def one(slug: str) -> CrawlOutcome:
             async with slots:
                 try:
-                    return await self.crawl_site(slug)
+                    return await self._crawl_site(slug, only_pending=True)
                 except Exception as exc:
                     log.error("crawl.failed", "Crawl failed", exc_info=exc, site=slug)
                     return CrawlOutcome(slug, "failed", error_text(repr(exc)))
@@ -203,9 +207,12 @@ class Crawler:
         return list(await asyncio.gather(*(one(slug) for slug in slugs)))
 
     async def crawl_site(self, slug: str) -> CrawlOutcome:
+        return await self._crawl_site(slug)
+
+    async def _crawl_site(self, slug: str, *, only_pending: bool = False) -> CrawlOutcome:
         self._llm.ensure_ready()
         stats = _Stats()
-        claiming = asyncio.ensure_future(self._claim(slug))
+        claiming = asyncio.ensure_future(self._claim(slug, only_pending))
         try:
             claim = await to_the_end(claiming)
         except asyncio.CancelledError as exc:
@@ -215,7 +222,7 @@ class Crawler:
                     await self._abandon(made, stats, exc)
             raise
         if isinstance(claim, CrawlOutcome):
-            log.info("crawl.skipped", f"Site not crawled: {claim.reason}", site=slug)
+            log.info("crawl.not_started", f"Site not crawled: {claim.reason}", site=slug)
             return claim
         with bind(site=slug, crawl_run_id=claim.run_id):
             try:
@@ -224,7 +231,7 @@ class Crawler:
                 await self._abandon(claim, stats, exc)
                 raise
 
-    async def _claim(self, slug: str) -> _Claim | CrawlOutcome:
+    async def _claim(self, slug: str, only_pending: bool) -> _Claim | CrawlOutcome:
         """Insert the site's `running` row, or say why the site is not to be crawled."""
         now = self._clock.now()
         oldest = now - timedelta(seconds=self._settings.crawl_timeout_s + STALE_MARGIN_S)
@@ -250,10 +257,13 @@ class Crawler:
             site = await s.scalar(select(Site).where(Site.id == site_id))
             if site is None:
                 return CrawlOutcome(slug, "failed", "not_found")
-            if site.status == "disabled":
-                return CrawlOutcome(slug, "skipped", "site_disabled")
+            if site.status == "disabled" or (only_pending and site.status != "pending"):
+                return CrawlOutcome(slug, "skipped", f"site_{site.status}")
             if await s.scalar(select(CrawlRun.id).where(running).limit(1)) is not None:
                 return CrawlOutcome(slug, "skipped", "already_running")
+            if site.status == "pending" and (error := await self._keeps_failing(s, site)):
+                await mark_needs_review(s, site.id, "repeated_failures", error, now)
+                return CrawlOutcome(slug, "needs_review", "repeated_failures")
             run = CrawlRun(
                 site_id=site.id,
                 status="running",
@@ -263,6 +273,24 @@ class Crawler:
             s.add(run)
             await s.flush()
             return _Claim(run.id, site)
+
+    async def _keeps_failing(self, s: AsyncSession, site: Site) -> str | None:
+        """The last error, when the latest crawls all got as far as the model and then failed.
+
+        Only those since the site was last changed or sent to review, so that a person who puts it
+        back gets new tries."""
+        query = (
+            select(CrawlRun)
+            .where(CrawlRun.site_id == site.id, CrawlRun.started_at >= site.updated_at)
+            .order_by(CrawlRun.started_at.desc(), CrawlRun.id.desc())
+            .limit(FAILURES_BEFORE_REVIEW)
+        )
+        runs = list(await s.scalars(query))
+        if len(runs) < FAILURES_BEFORE_REVIEW or not all(
+            r.status == "failed" and r.reason_code in RECURRING and r.steps > 0 for r in runs
+        ):
+            return None
+        return runs[0].error or runs[0].reason_code
 
     async def _abandon(self, claim: _Claim, stats: _Stats, exc: BaseException) -> None:
         """Close the row of a crawl that did not finish; the site stays as it was."""
@@ -293,6 +321,8 @@ class Crawler:
                 found = await self._find_script(claim, stats)
         except _Refused as refused:
             found = _Stop(refused.reason, site_at_fault=False)
+        except LLMBudgetError as exc:  # the same site would cost as much again
+            found = _Stop("budget_exhausted", str(exc))
         except LLM_ERRORS as exc:
             found = _Stop("llm_unavailable", str(exc), site_at_fault=False)
         except NOT_THE_SITE:
@@ -483,6 +513,8 @@ class Crawler:
         await lock_table(s, self._kind.table)
         site = await _lock_site(s, claim)
         _check_still_wanted(site, claim)
+        # As they were before this sync, which changes the count.
+        was_active, last_count = site.status == "active", site.last_good_count
         await s.execute(
             update(ScraperVersion)
             .where(ScraperVersion.site_id == site.id, ScraperVersion.status == "accepted")
@@ -503,6 +535,10 @@ class Crawler:
         s.add(run)
         await s.flush()
         yield
+        # A working script is not given up for one that finds far less.
+        floor = (last_count or 0) * (1 - self._settings.scrape_drop_ratio)
+        if was_active and done.valid < floor:
+            raise _Refused("count_drop", f"{done.valid} records, {last_count} before")
         now = self._clock.now()
         await s.execute(
             update(ScrapeRun)
@@ -560,7 +596,8 @@ class Crawler:
                 within=partial(self._accepting, claim, stats, script, scrape_run_id),
             )
         except _Refused as refused:
-            stop = _Stop(refused.reason, site_at_fault=False)
+            at_fault = refused.reason == "count_drop"
+            stop = _Stop(refused.reason, refused.detail, site_at_fault=at_fault)
             return await self._give_up(claim, stats, stop), None
         log.info(
             "crawl.accepted",
@@ -574,8 +611,9 @@ class Crawler:
         return CrawlOutcome(slug, "accepted", None, script.version, claim.run_id), done
 
     async def _give_up(self, claim: _Claim, stats: _Stats, stop: _Stop) -> CrawlOutcome:
-        """Close the row of a crawl without a script, and send the site to review if the fault
-        is the site's and it is still the site that was crawled."""
+        """Close the row of a crawl without a script, and put the site before a person if the
+        fault is the site's and it is still the site that was crawled. An active site keeps its
+        script and goes on being scraped; only a review item is opened."""
         now = self._clock.now()
         slug = claim.site.slug
         error = None if stop.error is None else error_text(stop.error)
@@ -600,13 +638,17 @@ class Crawler:
                         **stats.values(),
                     )
                 )
-                if at_fault:
+                if not at_fault:
+                    pass
+                elif site.status == "active":
+                    await open_review(s, site.id, reason, error, now)
+                else:
                     await s.execute(
                         update(Site)
-                        .where(Site.id == claim.site.id)
+                        .where(Site.id == site.id)
                         .values(browser_mode=claim.site.browser_mode)
                     )
-                    await mark_needs_review(s, claim.site.id, reason, error, now)
+                    await mark_needs_review(s, site.id, reason, error, now)
         except _Refused as refused:
             status, reason = "failed", refused.reason
         log.warning(f"crawl.{status}", f"Crawl stopped: {reason}", reason=reason, error=error)

@@ -745,9 +745,11 @@ async def explore(
             )
         except (LLMCallError, LLMDisabledError) as e:
             outage, error = "llm_unavailable", e.message[:500]
+            steps -= 1  # `steps` counts the calls the model answered
             continue
         except LLMBudgetError as e:
             outage, error = "budget_exhausted", e.message[:500]
+            steps -= 1
             continue
         except Exception as e:  # an answer that cannot be read, say: never crash the run
             failed, error = failed + 1, f"{type(e).__name__}: {e}"[:500]

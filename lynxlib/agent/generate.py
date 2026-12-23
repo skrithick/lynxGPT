@@ -59,7 +59,6 @@ class Report:
     failures: list[str] = field(default_factory=list)
     stats: dict[str, Any] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
-    error_kind: str | None = None  # of the run, when it failed at dry_run
 
     @property
     def passed(self) -> bool:
@@ -246,7 +245,7 @@ async def validate(
     if run.error_kind:
         failures = [f"{run.error_kind}: {(run.error or '')[:1500]}"]
         failures.append(f"stderr: {run.stderr_tail[-500:]}")
-        return Report("dry_run", failures, error_kind=run.error_kind), []
+        return Report("dry_run", failures), []
     records = run.records
     defaults = {"name": site.name, "slug": site.slug, "url": site.url}
     checked = checks.check_records(records, f, task, kind, defaults, settings, now)
