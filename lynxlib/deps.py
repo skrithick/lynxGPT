@@ -9,7 +9,7 @@ from typing import Self
 from pydantic import field_validator
 
 from lynxlib.accounts.settings import AccountSettings
-from lynxlib.agent.settings import AgentSettings
+from lynxlib.agent.settings import CrawlerSettings
 from lynxlib.alerts.settings import AlertSettings
 from lynxlib.cache import Cache, CacheSettings
 from lynxlib.chat.settings import ChatSettings
@@ -25,7 +25,6 @@ from lynxlib.llm.usage import DbUsageSink
 from lynxlib.records.settings import RecordSettings
 from lynxlib.registry.settings import RegistrySettings
 from lynxlib.retrieval.settings import RetrievalSettings
-from lynxlib.scripts.settings import ScriptSettings
 from lynxlib.search.settings import SearchSettings
 from lynxlib.storage.settings import StorageSettings
 from lynxlib.web.settings import WebSettings
@@ -37,6 +36,7 @@ class Settings(
     DbSettings,
     CacheSettings,
     ChatSettings,  # before LLMSettings, which it extends
+    CrawlerSettings,  # before the model's and records' settings, which it extends
     LLMSettings,
     WebSettings,
     FetchSettings,
@@ -49,8 +49,6 @@ class Settings(
     SearchSettings,
     RecordSettings,
     AlertSettings,
-    AgentSettings,  # before ScriptSettings, which it extends
-    ScriptSettings,
 ):
     """Every block's settings; an app adds its own by subclassing."""
 

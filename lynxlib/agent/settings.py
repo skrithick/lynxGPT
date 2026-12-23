@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pydantic import Field
 
+from lynxlib.llm.settings import LLMSettings
+from lynxlib.records.settings import RecordSettings
 from lynxlib.scripts.settings import ScriptSettings
 
 
@@ -12,6 +14,8 @@ class AgentSettings(ScriptSettings):
     crawl_token_budget: int = Field(400_000, ge=1)
     crawl_max_attempts: int = Field(3, ge=1)
     crawl_parallel: int = Field(3, ge=1)
+    # A whole crawl; past it, one that still claims its site is taken to be dead.
+    crawl_timeout_s: float = Field(7_200, gt=0)
     crawl_stall_refusals: int = Field(3, ge=1)
     crawl_thin_text_chars: int = Field(200, ge=0)
     crawl_fill_wait_s: float = Field(4.0, ge=0)
@@ -26,3 +30,7 @@ class AgentSettings(ScriptSettings):
     scrape_title_max: int = Field(400, ge=1)  # real titles run past 200 characters
     scrape_max_dup_ratio: float = Field(0.1, ge=0, le=1)
     scrape_detail_fill_ratio: float = Field(0.8, ge=0, le=1)
+
+
+class CrawlerSettings(AgentSettings, LLMSettings, RecordSettings):
+    """All that a `Crawler` reads: its own, the records' and the model's."""

@@ -115,13 +115,23 @@ class _Claim:
     source: str
 
 
+def result_values(done: SyncResult) -> dict[str, int]:
+    """What a run's row says a sync did to the records."""
+    return {
+        "added": done.added,
+        "updated": done.updated,
+        "removed": done.removed,
+        "reactivated": done.reactivated,
+    }
+
+
 class _Refused(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
 
 
-def _error_text(text: str) -> str:
+def error_text(text: str) -> str:
     """An error as it is stored: without passwords, fit for the database, and not too long."""
     return storable(scrub(text))[:_ERROR_CHARS]
 
@@ -170,7 +180,7 @@ def _record_settings(settings: object) -> RecordSettings:
     return settings
 
 
-async def _to_the_end[T](task: asyncio.Future[T]) -> T:
+async def to_the_end[T](task: asyncio.Future[T]) -> T:
     """Wait for `task` even when cancelled, and only then let the cancellation go on."""
     try:
         return await asyncio.shield(task)
@@ -232,14 +242,14 @@ class ScrapeRuntime:
                     return await self.run_site(slug, trigger=trigger)
                 except Exception as exc:
                     log.error("scrape.run_failed", "Run failed", exc_info=exc, site=slug)
-                    return RunOutcome(slug, "failed", _error_text(repr(exc)))
+                    return RunOutcome(slug, "failed", error_text(repr(exc)))
 
         return list(await asyncio.gather(*(one(s) for s in dict.fromkeys(slugs))))
 
     async def run_site(self, slug: str, *, trigger: str = "manual") -> RunOutcome:
         claiming = asyncio.ensure_future(self._claim(slug, trigger))
         try:
-            claim = await _to_the_end(claiming)
+            claim = await to_the_end(claiming)
         except asyncio.CancelledError:
             if not claiming.cancelled() and not claiming.exception():
                 made = claiming.result()
@@ -326,7 +336,7 @@ class ScrapeRuntime:
                     .values(
                         status="failed",
                         reason_code="cancelled" if cancelled else "error",
-                        error="the run was cancelled" if cancelled else _error_text(repr(exc)),
+                        error="the run was cancelled" if cancelled else error_text(repr(exc)),
                         finished_at=now,
                     )
                     .returning(ScrapeRun.id)
@@ -338,7 +348,7 @@ class ScrapeRuntime:
                     )
 
         try:
-            await _to_the_end(asyncio.ensure_future(close()))
+            await to_the_end(asyncio.ensure_future(close()))
         except Exception as failure:  # the first error matters more; a later run closes the row
             log.error("scrape.not_closed", "Could not close the run", exc_info=failure)
 
@@ -406,10 +416,10 @@ class ScrapeRuntime:
         }
         if not verdict.ok:
             voiding = self._void(claim, verdict.reason or "unknown", result.error, counts)
-            return await _to_the_end(asyncio.ensure_future(voiding))
+            return await to_the_end(asyncio.ensure_future(voiding))
         # To the end also when cancelled: the row must say what was done to the records.
         saving = self._save(claim, result, counts)
-        outcome = await _to_the_end(asyncio.ensure_future(saving))
+        outcome = await to_the_end(asyncio.ensure_future(saving))
         if self._embed and outcome.sync:
             try:
                 await embed_records(self._db, self._llm, self._kind, outcome.sync.embed_ids)
@@ -432,10 +442,7 @@ class ScrapeRuntime:
         await s.execute(
             _open_row(claim.run_id).values(
                 status="succeeded",
-                added=done.added,
-                updated=done.updated,
-                removed=done.removed,
-                reactivated=done.reactivated,
+                **result_values(done),
                 finished_at=self._clock.now(),
                 **counts,
             )
@@ -491,7 +498,7 @@ class ScrapeRuntime:
         """Record a run that is not trusted. No record is written."""
         site = claim.site
         now = self._clock.now()
-        error = None if error is None else _error_text(error)
+        error = None if error is None else error_text(error)
         threshold = self._settings.scrape_unreachable_streak
         review = True
         async with self._db.session() as s, s.begin():
