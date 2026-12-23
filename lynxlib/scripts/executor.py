@@ -71,15 +71,20 @@ class ExecResult:
     stderr_tail: str
 
 
-def _child_env(settings: ScriptSettings, folder: str) -> dict[str, str]:
+def inherited_env() -> dict[str, str]:
+    """The allowed part of this process's environment, for a child that reads what sites send."""
     names = _ENV_WINDOWS if sys.platform == "win32" else _ENV_POSIX
-    env = {
+    return {
         k: v
         for k, v in os.environ.items()
         if k.upper() in names
         or k == "PLAYWRIGHT_BROWSERS_PATH"
         or (sys.platform != "win32" and k.startswith("LC_"))
     }
+
+
+def _child_env(settings: ScriptSettings, folder: str) -> dict[str, str]:
+    env = inherited_env()
     for name in ScriptSettings.model_fields:
         value = getattr(settings, name)
         env[name.upper()] = ",".join(value) if isinstance(value, list) else str(value)
@@ -144,7 +149,7 @@ def _supervise(
     tail: bytearray,
 ) -> _Answer:
     """One script from its temporary folder to its removal. `command` is what to run there."""
-    _remove_stale()
+    remove_stale(FOLDER_PREFIX)
     folder = Path(tempfile.mkdtemp(prefix=FOLDER_PREFIX))
     try:
         out = folder / "out.json"
@@ -154,18 +159,18 @@ def _supervise(
             return [], "timeout", f"timed out after {limit}s"
         return _result(out, exit_code)
     finally:
-        _remove(folder)
+        remove_folder(folder)
 
 
-def _remove_stale() -> None:
+def remove_stale(prefix: str) -> None:
     """The folders of runs whose parent was killed: nothing else is left to remove them."""
-    for folder in Path(tempfile.gettempdir()).glob(f"{FOLDER_PREFIX}*"):
+    for folder in Path(tempfile.gettempdir()).glob(f"{prefix}*"):
         with contextlib.suppress(OSError):
             if time.time() - folder.stat().st_mtime > STALE_S:
                 shutil.rmtree(folder)
 
 
-def _remove(folder: Path) -> None:
+def remove_folder(folder: Path) -> None:
     """Windows lets go of a killed process's files a moment after it dies."""
     for _ in range(50):
         try:
@@ -174,7 +179,7 @@ def _remove(folder: Path) -> None:
             time.sleep(0.1)
         else:
             return
-    log.warning("executor.folder", "Could not remove a script's folder", folder=str(folder))
+    log.warning("executor.folder", "Could not remove a temporary folder", folder=str(folder))
 
 
 def _watch(

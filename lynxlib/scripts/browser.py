@@ -17,7 +17,7 @@ from lynxlib.scripts import barrier
 from lynxlib.scripts.settings import ScriptSettings
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Page, Playwright, Request, Route
+    from playwright.sync_api import Page, Playwright, ProxySettings, Request, Route
 
 BLOCKED_RESOURCES = frozenset({"image", "media", "font"})
 # Anything else is not fetched at all: `file:` above all.
@@ -35,11 +35,32 @@ IDLE_CAP_MS = 3000
 CLICK_TIMEOUT_MS = 5000
 
 
-def _top_level(request: Request) -> bool:
+def _top_level(request: Any) -> bool:
     try:
         return request.frame.parent_frame is None
     except Exception:  # a new window's first navigation has no frame yet
         return True
+
+
+def proxy_options(proxy: str) -> ProxySettings:
+    """Everything through `proxy` (host:port)."""
+    # `<-loopback>` takes away Chromium's way around a proxy for this machine.
+    return {"server": f"http://{proxy}", "bypass": "<-loopback>"}
+
+
+def refusal(request: Any, allowed: Sequence[str]) -> str | None:
+    """The route rule, for a request of either of Playwright's APIs: the error to abort it
+    with, or None to let it go."""
+    scheme = urlsplit(request.url).scheme.lower()
+    if scheme not in SCHEMES or request.resource_type in BLOCKED_RESOURCES:
+        return "failed"
+    if (
+        request.is_navigation_request()
+        and _top_level(request)
+        and not is_allowed_host(request.url, allowed)
+    ):
+        return "blockedbyclient"
+    return None
 
 
 class Browser:
@@ -81,10 +102,7 @@ class Browser:
                 channel="chromium",
                 headless=self._mode == "headless",
                 args=list(CHROMIUM_ARGS),
-                # `<-loopback>` takes away Chromium's way around a proxy for this machine.
-                proxy={"server": f"http://{self._proxy}", "bypass": "<-loopback>"}
-                if self._proxy
-                else None,
+                proxy=proxy_options(self._proxy) if self._proxy else None,
             )
             bctx = self._browser.new_context(
                 viewport={
@@ -99,15 +117,8 @@ class Browser:
         return self._page
 
     def _route(self, route: Route, request: Request) -> None:
-        scheme = urlsplit(request.url).scheme.lower()
-        if scheme not in SCHEMES or request.resource_type in BLOCKED_RESOURCES:
-            route.abort()
-        elif (
-            request.is_navigation_request()
-            and _top_level(request)
-            and not is_allowed_host(request.url, self._allowed)
-        ):
-            route.abort("blockedbyclient")
+        if error := refusal(request, self._allowed):
+            route.abort(error)
         else:
             route.continue_()
 
