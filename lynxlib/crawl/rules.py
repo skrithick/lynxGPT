@@ -43,7 +43,7 @@ class CrawlRules(BaseModel):
     https_only: bool = False
     dead_paths: tuple[str, ...] = ()  # exact paths, with or without the last "/"
     allowed_extensions: tuple[str, ...] = ("", ".html", ".htm", ".php", ".pdf", ".asp", ".aspx")
-    blocked_paths: tuple[str, ...] = ()  # matched on the unquoted, lowercase path and query
+    blocked_paths: tuple[str, ...] = ()  # unquoted path, query as written; lowercase
     pdf_allow: tuple[str, ...] = ()  # if given, a PDF's path must match one
     pdf_min_year: int | None = None  # drop a PDF whose file name holds an earlier year
     pdf_year_exempt: tuple[str, ...] = ()  # paths the year limit leaves alone
@@ -60,6 +60,30 @@ class CrawlRules(BaseModel):
     pdf_keep_names: tuple[str, ...] = ()
     min_text_chars: int = Field(80, ge=0)
     classify_prompt: str | None = None  # may use {url}, {title} and {content_preview}
+
+    @field_validator(
+        "start_urls",
+        "allowed_domains",
+        "blocked_paths",
+        "pdf_allow",
+        "pdf_year_exempt",
+        "blocked_link_text",
+        "dead_page_text",
+        "pdf_skip_names",
+        "pdf_keep_names",
+    )
+    @classmethod
+    def _no_blank_entry(cls, v: tuple[str, ...]) -> tuple[str, ...]:
+        if not all(entry.strip() for entry in v):
+            raise ValueError("a blank entry would match everything or nothing")
+        return v
+
+    @field_validator("allowed_extensions")
+    @classmethod
+    def _dotted(cls, v: tuple[str, ...]) -> tuple[str, ...]:
+        if not all(e == "" or e.startswith(".") for e in v):
+            raise ValueError('each is "" or starts with "."')
+        return v
 
     @field_validator(
         "blocked_paths",
@@ -123,7 +147,7 @@ def drop_reason(rules: CrawlRules, url: str, link_text: str = "") -> str | None:
     extension = f".{name.rsplit('.', 1)[-1]}" if "." in name else ""
     if extension not in (e.lower() for e in rules.allowed_extensions):
         return "extension not allowed"
-    query = f"?{unquote(parts.query).lower()}" if parts.query else ""
+    query = f"?{parts.query.lower()}" if parts.query else ""  # quoted: "%2F" is data
     if _matches(rules.blocked_paths, path + query):
         return "blocked path"
     if extension == ".pdf":

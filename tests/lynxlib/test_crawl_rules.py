@@ -310,11 +310,9 @@ def test_the_year_limit_reads_every_year_in_the_name() -> None:
     assert drop_reason(bare, f"{SITE}/report-2021.pdf") is None
 
 
-def test_the_query_is_matched_unquoted() -> None:
-    rules = CrawlRules(
-        start_urls=(SITE,), allowed_domains=("example.test",), blocked_paths=(r"\?view=old page",)
-    )
-    assert drop_reason(rules, f"{SITE}/a?View=Old%20Page") == "blocked path"
+def test_the_query_is_matched_as_written() -> None:
+    assert drop_reason(RULES, f"{SITE}/x.aspx?next=%2Flogin") is None
+    assert drop_reason(RULES, f"{SITE}/x.aspx?next=/LOGIN") == "blocked path"
 
 
 def test_http_is_rewritten_only_when_asked() -> None:
@@ -343,6 +341,16 @@ def test_rules_survive_json() -> None:
         {"allowed_domains": ()},
         {"start_urls": ()},
         {"blocked_path": ("/login",)},
+        {"start_urls": (" ",)},
+        {"allowed_domains": ("example.test", "")},
+        {"blocked_paths": ("",)},
+        {"pdf_allow": (" ",)},
+        {"pdf_year_exempt": ("",)},
+        {"blocked_link_text": ("",)},
+        {"dead_page_text": ("",)},
+        {"pdf_skip_names": ("",)},
+        {"pdf_keep_names": ("",)},
+        {"allowed_extensions": ("", "pdf")},
         {"classify_prompt": "{url} {body}"},
         {"classify_prompt": "{url.host}"},
         {"classify_prompt": "{}"},
@@ -575,6 +583,24 @@ def test_unusable_entries_are_skipped_with_one_warning(
     assert read == [entry(), entry(bare["url"], title="", relevance="low")]
     assert len(caplog.records) == 1
     assert path.exists()
+    copy = tmp_path / "sitemap.json.corrupt"
+    assert copy.read_bytes() == path.read_bytes()
+    assert "sitemap.json.corrupt" in str(caplog.records[0].__dict__["lynx"])
+    read_sitemap(path)  # the same damage again needs no second copy
+    assert sorted(os.listdir(tmp_path)) == ["sitemap.json", "sitemap.json.corrupt"]
+
+
+def test_an_earlier_set_aside_file_is_never_overwritten(tmp_path: Path) -> None:
+    path = tmp_path / "sitemap.json"
+    for content in (b"one", b"two", b"two", b"three"):
+        path.write_bytes(content)
+        assert read_sitemap(path) == []
+        assert not path.exists()
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == {
+        "sitemap.json.corrupt": b"one",
+        "sitemap.json.corrupt-2": b"two",
+        "sitemap.json.corrupt-3": b"three",
+    }
 
 
 def test_crawl_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

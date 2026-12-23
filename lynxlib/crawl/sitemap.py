@@ -23,11 +23,28 @@ class SitemapEntry(TypedDict):
     status_code: int
 
 
+def _set_aside(path: Path, content: bytes) -> Path:
+    """Keep the file's content as `<name>.corrupt`, `.corrupt-2` and so on, never over an
+    earlier copy; the newest copy serves again if it holds the same."""
+    newest: Path | None = None
+    copy = path.with_name(f"{path.name}.corrupt")
+    number = 1
+    while copy.exists():
+        newest, number = copy, number + 1
+        copy = path.with_name(f"{path.name}.corrupt-{number}")
+    if newest is not None and newest.read_bytes() == content:
+        return newest
+    with copy.open("xb") as f:
+        f.write(content)
+    return copy
+
+
 def read_sitemap(path: str | Path) -> list[SitemapEntry]:
     """The saved pages; none for a missing file.
 
-    A file that cannot be parsed also gives none, and is first moved aside to `<name>.corrupt`
-    so that the next write does not destroy it. An I/O error is raised: the pages may be there.
+    What cannot be used is set aside first, so that the next write does not destroy it: a file
+    that cannot be parsed is moved and gives no pages, and one with entries without a URL is
+    copied. An I/O error is raised: the pages may be there.
     """
     path = Path(path)
     try:
@@ -39,8 +56,8 @@ def read_sitemap(path: str | Path) -> list[SitemapEntry]:
         if not isinstance(data, list):
             raise ValueError(f"expected a JSON list, got {type(data).__name__}")
     except (ValueError, RecursionError) as exc:
-        aside = path.with_name(f"{path.name}.corrupt")
-        os.replace(path, aside)
+        aside = _set_aside(path, raw)
+        path.unlink()
         log.warning(
             "crawl.sitemap_corrupt",
             "Could not read the sitemap; moved it aside and starting fresh",
@@ -64,8 +81,9 @@ def read_sitemap(path: str | Path) -> list[SitemapEntry]:
     if len(entries) < len(data):
         log.warning(
             "crawl.sitemap_skipped",
-            "Skipped sitemap entries without a URL",
+            "Skipped sitemap entries without a URL; kept a copy of the file",
             path=str(path),
+            copied_to=str(_set_aside(path, raw)),
             skipped=len(data) - len(entries),
         )
     return entries
