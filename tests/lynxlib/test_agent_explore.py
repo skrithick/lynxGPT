@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Iterator
 from typing import Any
@@ -10,6 +11,8 @@ import pytest
 from agent_site import AgentSite, serve
 from test_scripts_browser import missing_browser
 
+from lynxlib.agent import explore as exploring
+from lynxlib.agent import network
 from lynxlib.agent.explore import ExploreResult, explore
 from lynxlib.agent.session import BrowserSession
 from lynxlib.agent.task import ScrapeTask
@@ -62,8 +65,7 @@ FINISH = tool_call("finish")
     [
         ("/api/", None, "api", "offset_param"),
         ("/cards/", None, "html", "page_param"),
-        ("/loadmore/", {"pagination_kind": "load_more", "load_more_selector": "#more"},
-         "browser", "load_more"),
+        ("/loadmore/", None, "browser", "load_more"),  # the button is found for the model
         ("/scroll/", {"pagination_kind": "infinite_scroll"}, "browser", "infinite_scroll"),
         ("/frame/", {"pagination_kind": "none"}, "browser", "none"),
     ],
@@ -157,3 +159,30 @@ async def test_no_tool_call_is_reminded_then_fails_and_an_outage_is_named(
     assert any("You called no tool" in m.content for m in fake.calls[1].messages)
     result, _, _ = await _run(site, "/cards/", [LLMQuotaError("out of quota")])
     assert (result.stop_reason, result.error) == ("llm_unavailable", "out of quota")
+
+
+@pytest.mark.parametrize(("path", "reason"), [("/stream/", None), ("/busy/", "agent_failed")])
+async def test_a_page_that_never_settles_or_answers_does_not_hold_a_run(
+    site: AgentSite, monkeypatch: pytest.MonkeyPatch, path: str, reason: str | None
+) -> None:
+    monkeypatch.setattr(network, "SETTLE_S", 0.5)
+    monkeypatch.setattr(exploring, "STEP_TIMEOUT_S", 8.0 if reason is None else 1.0)
+    script = (
+        [
+            tool_call("list_network"),
+            FIND,
+            tool_call("record_findings", pagination_kind="none"),
+            FINISH,
+        ]
+        if reason is None
+        else [tool_call("find_cards")] * 3
+    )
+    settings = _settings()
+    fake = FakeLLM(script, settings=settings)
+    url = site.url + path
+    async with asyncio.timeout(60):
+        async with BrowserSession.launch("headless", TASK, settings, ["127.0.0.1"]) as session:
+            result = await explore(
+                session, fake, TASK, settings, url=url, allowed_hosts=["127.0.0.1"]
+            )
+    assert result.stop_reason == reason, result.error

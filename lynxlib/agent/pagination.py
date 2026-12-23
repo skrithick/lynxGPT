@@ -5,6 +5,7 @@ Everything is fetched through the session, so only the allowed hosts are reached
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from dataclasses import dataclass
@@ -157,8 +158,9 @@ def _cards(html: str, f: Findings) -> list[str]:
 async def _check_html(session: BrowserSession, f: Findings, url: str) -> PaginationCheck:
     p = f.pagination
     html = (await session.fetch(url)).text
-    first = _cards(html, f)
-    soup = BeautifulSoup(html, "lxml")
+    # parsing a large page takes long enough to hold up everything else
+    first = await asyncio.to_thread(_cards, html, f)
+    soup = await asyncio.to_thread(BeautifulSoup, html, "lxml")
     if f.html.embedded:
         sample = json.dumps(embedded_items(html, f)[:2], ensure_ascii=False)
     else:
@@ -174,7 +176,7 @@ async def _check_html(session: BrowserSession, f: Findings, url: str) -> Paginat
         second_url = urljoin(url, href)
     else:
         second_url = _with_param(url, p.param or "page", _second_value(f, len(first)))
-    second = _cards((await session.fetch(second_url)).text, f)
+    second = await asyncio.to_thread(_cards, (await session.fetch(second_url)).text, f)
     ok = _differs(first, second)
     evidence = f"page1={len(first)} cards, page2={len(second)} cards at {second_url}, "
     return PaginationCheck(ok, f"{evidence}different={ok}", len(first), sample)

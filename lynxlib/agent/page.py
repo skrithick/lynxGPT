@@ -16,6 +16,29 @@ if TYPE_CHECKING:
 
 _TEXT_LEN_JS = "() => (document.body ? document.body.innerText.length : 0)"
 
+# The tags and classes under an element, alike neighbours once, for writing selectors.
+_OUTLINE_JS = """root => {
+  const name = e => e.tagName.toLowerCase()
+    + [...e.classList].slice(0, 3).map(c => '.' + CSS.escape(c)).join('');
+  const lines = [name(root)];
+  let size = 0;
+  const walk = (e, depth) => {
+    let last = '';
+    for (const child of e.children) {
+      if (size > 600) return;
+      if (/^(script|style|noscript|svg|nav|header|footer)$/i.test(child.tagName)) continue;
+      const line = '  '.repeat(depth) + name(child).slice(0, 80);
+      if (line === last) continue;
+      last = line;
+      lines.push(line);
+      size += line.length + 1;
+      if (depth < 5) walk(child, depth + 1);
+    }
+  };
+  walk(root, 1);
+  return lines.join('\\n').slice(0, 600);
+}"""
+
 # Obfuscated class names are kept (only per-item ids with 4+ digits are dropped); a candidate
 # must be >=90% link-bearing cards with >=80% distinct links, which rejects navigation and footer
 # lists; nested candidates are collapsed.
@@ -28,9 +51,16 @@ _CARDS_JS = """() => {
     const t = (e.innerText || '').trim();
     return l && e.getClientRects().length && t.length >= 8 && t.length <= 2000 ? l : null;
   };
+  // some sites wrap the whole page in one form
+  const chrome = el => {
+    const form = el.closest('form');
+    return el.closest('nav,header,footer,aside')
+      || (form && form.innerText.length <= document.body.innerText.length / 2);
+  };
+  const outline = OUTLINE;
   const selectors = new Set();
   for (const el of document.querySelectorAll('li,article,tr,div,section,a')) {
-    if (el.closest('nav,header,footer,aside,form') || !good(el)) continue;
+    if (chrome(el) || !good(el)) continue;
     const tag = el.tagName.toLowerCase();
     const parent = el.parentElement;
     const own = css(el);
@@ -63,8 +93,8 @@ _CARDS_JS = """() => {
     if (kept.some(k => k.el.contains(f.el) || f.el.contains(k.el))) continue;
     kept.push(f);
   }
-  return kept.map(({el, ...rest}) => rest);
-}"""
+  return kept.map(({el, ...rest}) => ({...rest, outline: outline(el)}));
+}""".replace("OUTLINE", _OUTLINE_JS)
 
 _NEXT_JS = r"""() => {
   const here = new URL(location.href);
@@ -85,6 +115,26 @@ _NEXT_JS = r"""() => {
     href: link.href,
     params: changed.map(([k, v]) => k + '=' + v),
   };
+}"""
+
+# A button that adds to the list, with a selector that finds it and nothing before it.
+_MORE_JS = r"""() => {
+  const all = document.querySelectorAll('button,a,[role=button],input[type=button]');
+  for (const el of all) {
+    const text = (el.innerText || el.value || '').replace(/\s+/g, ' ').trim();
+    if (text.length > 60 || !/\b(load|show|view)\s+more\b/i.test(text)) continue;
+    if (el.closest('nav,header,footer') || !el.getClientRects().length) continue;
+    const tag = el.tagName.toLowerCase();
+    const aria = el.getAttribute('aria-label');
+    const classes = [...el.classList].map(c => '.' + CSS.escape(c)).join('');
+    const selector = [
+      el.id && !/\d{4,}/.test(el.id) ? tag + '#' + CSS.escape(el.id) : null,
+      aria ? tag + '[aria-label=' + JSON.stringify(aria) + ']' : null,
+      classes ? tag + classes : null,
+    ].find(s => s && document.querySelector(s) === el);
+    if (selector) return selector;
+  }
+  return null;
 }"""
 
 _CHECK_JS = """([cardSel, fields]) => {
@@ -110,8 +160,12 @@ _CHECK_JS = """([cardSel, fields]) => {
     }
     res.fields[name] = {matched, samples};
   }
+  if (!cards.length || Object.values(res.fields).some(f => !f.matched)) {
+    const main = document.querySelector('main,[role=main],article') || document.body;
+    res.outline = (OUTLINE)(main);
+  }
   return res;
-}"""
+}""".replace("OUTLINE", _OUTLINE_JS)
 
 # The visible text, and the visible links, buttons and fields, both no longer than asked for.
 _VIEW_JS = """([chars, count]) => {
@@ -121,7 +175,10 @@ _VIEW_JS = """([chars, count]) => {
   const found = [], info = [];
   const sel = 'a[href],button,input:not([type=hidden]),select,textarea,summary,'
     + '[role=button],[role=link],[role=tab],[onclick]';
-  for (const el of document.querySelectorAll(sel)) {
+  // the page's own controls first, so that a long menu cannot crowd them out
+  const chrome = el => (el.closest('nav,header,footer') ? 1 : 0);
+  const all = [...document.querySelectorAll(sel)].sort((a, b) => chrome(a) - chrome(b));
+  for (const el of all) {
     if (found.length >= count) break;
     if (!shown(el)) continue;
     const tag = el.tagName;
@@ -151,6 +208,7 @@ _UNSAFE_WORDS = re.compile(
     r"|submit|create (?:an )?account|send (?:my |your )?application)",
     re.I,
 )
+_SEARCH_WORDS = re.compile(r"\b(search|find|filter)\b", re.I)
 # What a click or the Enter key on an element would reach: its kind and its words.
 _CONTROL_JS = """(element, enter) => {
   const el = element.closest('button,input,select,textarea,a,label,[role=button]') || element;
@@ -167,26 +225,36 @@ _CONTROL_JS = """(element, enter) => {
   const words = spoken.map(n => [n.tagName === 'FORM' ? '' : n.innerText,
     pressed(n) ? n.value : '', n.getAttribute('aria-label'), n.getAttribute('title'),
     n.getAttribute('alt')].filter(Boolean).join(' ')).join(' ');
+  // the forms that the click or the key would send, and whether each could be a search
+  const sent = form ? [form] : nodes.filter(submits).map(n => n.form);
+  const asks = f => !!f && ![...f.elements].some(n => n.tagName === 'TEXTAREA'
+    || ['password', 'file', 'email', 'tel'].includes(n.type));
+  const marked = f => !!f && (!!f.closest('[role=search]')
+    || [...f.elements].some(n => n.type === 'search'));
   return {secret, words: words.replace(/\\s+/g, ' '), submit: !form && nodes.some(submits),
-    post: !!form && (form.getAttribute('method') || '').toLowerCase() === 'post'};
+    post: !!form && (form.getAttribute('method') || '').toLowerCase() === 'post',
+    asks: sent.length > 0 && sent.every(asks), marked: sent.length > 0 && sent.every(marked)};
 }"""
 
 
 async def unsafe_control(handle: ElementHandle, *, enter: bool = False) -> str | None:
     """Why `handle` must not be clicked, or with `enter` have Enter pressed in it; None if it may.
 
-    Refused are submit, sign-in and apply controls, password and file fields, and Enter in a form
-    that posts, holds such a field or is sent by such a control.
+    Refused are sign-in and apply controls, password and file fields, and submit controls and
+    Enter in a form that posts unless they make a search: a form marked or worded as one, that
+    asks for no password, file, address, number or long text.
     """
     found: dict[str, Any] = await handle.evaluate(_CONTROL_JS, enter)
     if found["secret"]:
         return "it is a password or file field, or its form has one"
+    if word := _UNSAFE_WORDS.search(found["words"]):
+        return f"it is a '{word.group(0)}' control"
+    if found["asks"] and (found["marked"] or _SEARCH_WORDS.search(found["words"])):
+        return None
     if found["submit"]:
         return "it submits a form"
     if found["post"]:
         return "Enter would send a form"
-    if word := _UNSAFE_WORDS.search(found["words"]):
-        return f"it is a '{word.group(0)}' control"
     return None
 
 
@@ -198,6 +266,7 @@ class CardCandidate:
     samples: list[dict[str, str]]
     title_selector: str | None = None
     url_selector: str | None = None
+    outline: str = ""  # of the first card
 
 
 @dataclass
@@ -214,21 +283,22 @@ class SelectorReport:
     cards: int
     frame_url: str | None = None
     fields: list[FieldReport] = field(default_factory=list)
+    outline: str = ""  # of the page's main part, when a selector matched nothing
 
     def to_text(self, cap: int = 1500) -> str:
         where = f" in frame {self.frame_url}" if self.frame_url else ""
         lines = [f"cards {self.card_selector!r}: {self.cards}{where}"]
         for f in self.fields:
             lines.append(f"{f.name} {f.selector!r}: matched {f.matched}/{self.cards} {f.samples}")
+        if self.outline:
+            lines.append(f"The page's main part:\n{self.outline}")
         return "\n".join(lines)[:cap]
 
 
 @dataclass
 class Element:
     number: int
-    kind: str  # link, button, input or select
     label: str
-    href: str | None
     frame_url: str | None  # None in the page itself
     handle: ElementHandle
 
@@ -266,7 +336,15 @@ async def find_cards(page: Page, limit: int = 5) -> list[CardCandidate]:
             continue
         frame_url = None if f is page.main_frame else f.url
         out += [
-            CardCandidate(g["selector"], g["count"], frame_url, g["samples"], g["title"], g["url"])
+            CardCandidate(
+                g["selector"],
+                g["count"],
+                frame_url,
+                g["samples"],
+                g["title"],
+                g["url"],
+                g["outline"],
+            )
             for g in groups
         ]
     return sorted(out, key=lambda c: -c.count)[:limit]
@@ -283,6 +361,21 @@ async def find_next_link(page: Page) -> dict[str, Any] | None:
     return link
 
 
+async def find_load_more(page: Page, frame_url: str | None = None) -> str | None:
+    """A selector of the "load more" button of the page, or of the frame at `frame_url`."""
+    from playwright.async_api import Error as PlaywrightError
+
+    for f in _frames(page):
+        if frame_url and f.url != frame_url:
+            continue
+        with contextlib.suppress(PlaywrightError):
+            if selector := await f.evaluate(_MORE_JS):
+                return str(selector)
+        if not frame_url:
+            break  # the page itself only
+    return None
+
+
 async def check_selectors(
     page: Page, card: str, fields: dict[str, str], frame: str | None = None
 ) -> SelectorReport:
@@ -290,6 +383,7 @@ async def check_selectors(
     in the first child frame whose URL contains it."""
     from playwright.async_api import Error as PlaywrightError
 
+    missed = ""
     for f in _frames(page):
         if frame and (f is page.main_frame or frame not in f.url):
             continue
@@ -297,6 +391,7 @@ async def check_selectors(
             raw: dict[str, Any] = await f.evaluate(_CHECK_JS, [card, fields])
         except PlaywrightError:
             continue
+        missed = missed or raw.get("outline", "")
         if raw["cards"] or frame:
             return SelectorReport(
                 card,
@@ -306,8 +401,10 @@ async def check_selectors(
                     FieldReport(n, fields[n], v["matched"], v["samples"])
                     for n, v in raw["fields"].items()
                 ],
+                raw.get("outline", ""),
             )
-    return SelectorReport(card, 0, None, [FieldReport(n, s, 0, []) for n, s in fields.items()])
+    none = [FieldReport(n, s, 0, []) for n, s in fields.items()]
+    return SelectorReport(card, 0, None, none, missed)
 
 
 async def _on_screen(frame: Frame) -> bool:
@@ -364,9 +461,7 @@ async def view(page: Page, cap: int) -> View:
             room -= len(added) + 1
             heading = ""
             lines.append(added)
-            elements.append(
-                Element(number, item["kind"], item["label"], item["href"], frame_url, handle)
-            )
+            elements.append(Element(number, item["label"], frame_url, handle))
     listed = "\n".join(lines)
     body = "\n".join(texts)
     out = f"{head}elements:\n{listed}\ntext:\n{body}"[:cap]

@@ -16,6 +16,8 @@ if TYPE_CHECKING:
 
 MAX_ENTRIES = 300
 MAX_BODY_BYTES = 3_000_000
+MAX_KEPT_BYTES = 20_000_000  # of all the parsed bodies; the oldest are dropped
+SETTLE_S = 5.0  # a response may be a stream that never ends
 PAGE_PARAMS = frozenset(
     {
         "page", "offset", "start", "limit", "size", "per_page", "pagesize", "page_size", "cursor",
@@ -193,13 +195,23 @@ class NetworkLog:
                 "json" in entry.content_type or body.lstrip()[:1] in (b"{", b"[")
             ):
                 entry.json = json.loads(body)
+                self._trim()
         except Exception:  # the body is gone (navigation) or is not JSON
             return
 
+    def _trim(self) -> None:
+        parsed = [e for e in self.entries if e.json is not None]
+        kept = sum(e.size for e in parsed)
+        for entry in parsed:
+            if kept <= MAX_KEPT_BYTES:
+                return
+            entry.json = None
+            kept -= entry.size
+
     async def settle(self) -> None:
-        """Wait until every response seen so far has had its body read."""
-        while self._reading:
-            await asyncio.gather(*list(self._reading), return_exceptions=True)
+        """Give the responses seen so far a while to have their bodies read."""
+        if self._reading:
+            await asyncio.wait(list(self._reading), timeout=SETTLE_S)
 
     def list_text(self, limit: int = 10) -> str:
         lines = [

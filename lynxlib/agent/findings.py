@@ -263,6 +263,9 @@ def merge_findings(f: Findings, args: dict[str, Any], task: ScrapeTask) -> Merge
             by_field[argument.entry] = value
         out.changed.append(name)
         paged |= argument.section == "pagination"
+    # a site that shows records after all was not one to stop at
+    if {"card_selector", "api_endpoint"} & set(out.changed) and "early_stop" not in out.changed:
+        f.early_stop = None
     if paged or VERIFY_INPUTS.intersection(out.changed):
         f.pagination.verified = False
     return out

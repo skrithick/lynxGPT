@@ -139,6 +139,9 @@ def test_merge_ignores_what_is_unusable_and_unverifies_on_change() -> None:
     f.pagination.verified = True
     assert merge_findings(f, {"title_selector": "h2"}, LISTING).changed == []
     assert f.pagination.verified
+    f.early_stop = "no_listings"
+    merge_findings(f, {"card_selector": "li.found"}, LISTING)
+    assert f.early_stop is None
 
 
 PHENOM_HTML = (

@@ -8,7 +8,7 @@ import pytest
 from agent_site import AgentSite, serve
 from test_scripts_browser import missing_browser
 
-from lynxlib.agent.page import check_selectors, find_cards, find_next_link, view
+from lynxlib.agent.page import check_selectors, find_cards, find_next_link, unsafe_control, view
 from lynxlib.agent.session import BrowserSession
 from lynxlib.agent.settings import AgentSettings
 from lynxlib.agent.task import ScrapeTask
@@ -66,3 +66,28 @@ async def test_the_view_of_a_huge_page_keeps_to_its_cap(session: BrowserSession)
     assert "words and more words" in seen.text
     assert 0 < len(seen.elements) < 100
     assert all(f"[{e.number}] " in seen.text for e in seen.elements)
+
+
+async def test_a_search_may_be_sent_and_an_application_may_not(session: BrowserSession) -> None:
+    page = session.page
+    await page.set_content(
+        "<form method='post'><input id='q' name='q'><button id='go'>Search</button></form>"
+        "<form method='post'><input type='email'><input id='a' name='a'>"
+        "<button id='apply'>Apply</button><button id='find'>Find</button></form>"
+    )
+    refused = {}
+    for name, enter in (("go", False), ("q", True), ("apply", False), ("find", False), ("a", True)):
+        handle = await page.query_selector(f"#{name}")
+        assert handle
+        refused[name] = bool(await unsafe_control(handle, enter=enter))
+    assert refused == {"go": False, "q": False, "apply": True, "find": True, "a": True}
+
+
+async def test_cards_inside_a_form_that_wraps_the_page(session: BrowserSession) -> None:
+    cards = "".join(
+        f"<li class='row'><a href='/r/{n}'>Listing number {n}</a></li>" for n in (1, 2, 3)
+    )
+    await session.page.set_content(f"<form><ul>{cards}</ul></form>")
+    found = await find_cards(session.page)
+    assert (found[0].selector, found[0].count) == ("li.row", 3)
+    assert "a" in found[0].outline

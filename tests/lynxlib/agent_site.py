@@ -12,6 +12,8 @@
     /jsfill/    an empty shell that fills itself after a moment
     /traps/     controls an explorer must not use, and links that lead elsewhere
     /long/      a very long page
+    /stream/    fetches a response that never ends
+    /busy/      a script that never stops, soon after loading
     /redirect?u=URL   302 to URL ; /attack?u=URL frames and fetches URL
 
 Every listing has a detail page, /<section>/items/<n>, that shows its title. `TOTAL` listings.
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -181,6 +184,17 @@ class _Handler(BaseHTTPRequestHandler):
                     "<a href='/cards/' target='_blank'>Our cards</a>"
                 )
             )
+        elif path == "/stream/":
+            self._send(_page(f"<ul>{_cards('cards', 1)}</ul>", "fetch('/endless');"))
+        elif path == "/endless":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b"[")
+            self.wfile.flush()
+            time.sleep(60)  # a daemon thread: it does not hold up the shutdown
+        elif path == "/busy/":
+            self._send(_page("<p>Busy</p>", "setTimeout(()=>{while(1){}},300)"))
         elif path == "/long/":
             words = "<p>" + "many more words here " * 3000 + "</p>"
             links = "".join(f"<a href='/long/?n={n}'>Entry number {n}</a> " for n in range(500))
