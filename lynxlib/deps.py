@@ -19,6 +19,7 @@ from lynxlib.documents.settings import DocumentSettings
 from lynxlib.fetch.settings import FetchSettings
 from lynxlib.llm import LLMClient, LLMSettings, build_llm
 from lynxlib.llm.usage import DbUsageSink
+from lynxlib.registry.settings import RegistrySettings
 from lynxlib.retrieval.settings import RetrievalSettings
 from lynxlib.storage.settings import StorageSettings
 from lynxlib.web.settings import WebSettings
@@ -37,6 +38,7 @@ class Settings(
     RetrievalSettings,
     CrawlSettings,
     AccountSettings,
+    RegistrySettings,
 ):
     """Every block's settings; an app adds its own by subclassing."""
 
