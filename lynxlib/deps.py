@@ -9,6 +9,7 @@ from typing import Self
 from pydantic import field_validator
 
 from lynxlib.accounts.settings import AccountSettings
+from lynxlib.alerts.settings import AlertSettings
 from lynxlib.cache import Cache, CacheSettings
 from lynxlib.core.clock import Clock, SystemClock
 from lynxlib.core.log import configure_logging, get_logger
@@ -43,6 +44,7 @@ class Settings(
     RegistrySettings,
     SearchSettings,  # before RecordSettings, which it extends
     RecordSettings,
+    AlertSettings,
 ):
     """Every block's settings; an app adds its own by subclassing."""
 
