@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import itertools
 import json
+import logging
 import socket
 import subprocess
 import sys
@@ -28,7 +29,7 @@ from lynxlib.crawl.spider import RelevanceMiddleware, Seen
 from lynxlib.deps import Settings
 from lynxlib.llm.fake import FakeLLM
 from lynxlib.llm.models import LlmUsage
-from lynxlib.llm.types import Purpose
+from lynxlib.llm.types import LLMResponse, Purpose
 
 FILLER = "Ordinary text about the courses, the departments and the people who teach there. " * 2
 
@@ -383,7 +384,7 @@ async def test_the_model_labels_what_the_rules_leave_undecided() -> None:
     llm = FakeLLM(["SKIP"])
     assert await label(llm) == ("skip", "Page")
     (call,) = llm.calls
-    assert (call.purpose, call.temperature, call.max_output_tokens) == (Purpose.REVIEW, 0, 10)
+    assert (call.purpose, call.temperature, call.max_output_tokens) == (Purpose.REVIEW, 0, 512)
     assert call.messages[0].content == f"{URL} Page"
 
 
@@ -392,6 +393,25 @@ async def test_a_failed_model_call_keeps_the_page() -> None:
     assert await label(llm) == ("low", "Page")
     assert len(llm.calls) == 1
     assert await label(FakeLLM(enabled=False)) == ("low", "Page")
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected", "warned"),
+    [
+        (LLMResponse(finish_reason="length"), "low", True),
+        (LLMResponse(text="The page is", finish_reason="length"), "low", True),
+        (LLMResponse(text="  "), "low", True),
+        (LLMResponse(text="SKIP, since", finish_reason="length"), "skip", False),
+        (LLMResponse(text="It is hard to say."), "low", False),
+    ],
+)
+async def test_a_reply_without_a_label_is_a_failed_call(
+    reply: LLMResponse, expected: str, warned: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="lynx"):
+        assert await label(FakeLLM([reply])) == (expected, "Page")
+    events = [r.__dict__["lynx"][1] for r in caplog.records if r.name == "lynx.crawl"]
+    assert events == (["crawl.label_failed"] if warned else [])
 
 
 async def test_the_model_is_not_asked_without_need() -> None:

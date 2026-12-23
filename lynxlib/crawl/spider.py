@@ -36,6 +36,7 @@ from lynxlib.llm import LLMClient, Message, Purpose
 log = get_logger("crawl")
 
 _LLM_TIMEOUT_S = 30
+_LABEL_TOKENS = 512  # for a one-word reply: thinking may count towards the limit
 _MAX_BYTES = 32 * 1024 * 1024  # a page larger than this is not read into memory
 
 
@@ -197,10 +198,14 @@ class RelevanceMiddleware:
                     [Message("user", prompt)],
                     purpose=Purpose.REVIEW,
                     temperature=0,
-                    max_output_tokens=10,
+                    max_output_tokens=_LABEL_TOKENS,
                 ),
                 _LLM_TIMEOUT_S,
             )
+            words = reply.text.upper()
+            clear = any(word in words for word in ("HIGH", "LOW", "SKIP"))
+            if not words.strip() or (reply.finish_reason == "length" and not clear):
+                raise ValueError(f"no label in the reply (finish_reason {reply.finish_reason!r})")
         except Exception as exc:
             log.warning("crawl.label_failed", "Keeping the page as low", url=url, error=repr(exc))
             return "low", title
