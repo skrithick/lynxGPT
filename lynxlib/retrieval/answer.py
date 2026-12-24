@@ -12,6 +12,7 @@ from lynxlib.cache import Cache
 from lynxlib.core.clock import Clock
 from lynxlib.core.errors import LLMBudgetError, LLMCallError, LynxError, UsageError
 from lynxlib.core.log import get_logger
+from lynxlib.core.timing import Stopwatch
 from lynxlib.llm import LLMClient, LLMResponse, Message, Purpose
 from lynxlib.retrieval.citations import (
     Citation,
@@ -94,24 +95,50 @@ class Answerer:
         self._tz = tz
 
     async def ask(self, question: str, history: Sequence[Turn] = ()) -> Answer:
-        """Answer `question`, asked after the turns of `history`, oldest first."""
+        """Answer `question`, asked after the turns of `history`, oldest first.
+
+        Logs how long each step took, as `retrieval.timing`, without the question.
+        """
         if not question.strip():
             raise UsageError("the question is empty")
+        watch = Stopwatch()
+        outcome = "failed"
+        try:
+            answer, outcome = await self._ask(question, history, watch)
+            return answer
+        finally:
+            log.info(
+                "retrieval.timing",
+                "Handled a question",
+                corpus=self._corpus.name,
+                outcome=outcome,
+                **watch.fields(),
+            )
+
+    async def _ask(
+        self, question: str, history: Sequence[Turn], watch: Stopwatch
+    ) -> tuple[Answer, str]:
+        """The answer, and what became of the question: a word for the log."""
         earlier = compact_history(history)
         # Both read once: an answer built while the content or the day changes is stored under
         # what it started from, and so is not served for the newer one.
-        version = await self._corpus.version()
-        today = self._clock.now().astimezone(self._tz).date()
-        key = self._key(question, earlier, version, today)
-        cached = _from_cache(await self._cache.get_json(key))
+        with watch.step("cache"):
+            version = await self._corpus.version()
+            today = self._clock.now().astimezone(self._tz).date()
+            key = self._key(question, earlier, version, today)
+            cached = _from_cache(await self._cache.get_json(key))
         if cached is not None:
-            return cached
+            return cached, "cached"
 
-        query = await self._standalone(question, earlier)
-        hits = await self._find(question, question if query is None else query)
+        query: str | None = question
+        if earlier and needs_rewrite(question):
+            with watch.step("rewrite"):
+                query = await self._standalone(question, earlier)
+        hits = await self._find(question, question if query is None else query, watch)
         if not hits:
-            return Answer(self._prompt.no_answer, ())
-        reply, groups = await self._generate(question, earlier, today, hits)
+            return Answer(self._prompt.no_answer, ()), "nothing_found"
+        with watch.step("model"):
+            reply, groups = await self._generate(question, earlier, today, hits)
         if not reply.text.strip():
             raise LLMCallError("the model returned an empty answer")
         # Each passage is described by its best hit.
@@ -131,7 +158,7 @@ class Answerer:
             await self._cache.set_json(
                 key, asdict(answer), self._settings.answer_cache_ttl_s, local=True
             )
-        return answer
+        return answer, "answered"
 
     async def _generate(
         self, question: str, earlier: str, today: date, hits: list[Hit]
@@ -187,15 +214,19 @@ class Answerer:
         digest = hashlib.sha256(json.dumps(made_from).encode()).hexdigest()
         return self._cache.key("answer", self._corpus.name, version, today.isoformat(), digest)
 
-    async def _find(self, question: str, query: str) -> list[Hit]:
+    async def _find(self, question: str, query: str, watch: Stopwatch) -> list[Hit]:
         """The extra hits, then what a search finds, each chunk once."""
         asked = query if self._extra_hits_take_query else question
-        extra = await self._extra_hits(asked) if self._extra_hits else []
+        extra: list[Hit] = []
+        if self._extra_hits:
+            with watch.step("extra"):
+                extra = await self._extra_hits(asked)
         # The limits in the cache key, so that the two cannot differ.
         found = await self._corpus.search(
             query,
             top_k=self._settings.rag_top_k,
             max_distance=self._settings.rag_max_distance,
+            watch=watch,
         )
         unique: dict[tuple[str, int, int], Hit] = {}
         for hit in [*extra, *found]:
@@ -203,10 +234,7 @@ class Answerer:
         return list(unique.values())
 
     async def _standalone(self, question: str, earlier: str) -> str | None:
-        """A follow-up rewritten so that search can find it on its own. The question as asked if
-        there is no history or it already stands alone; None if the rewrite fails."""
-        if not earlier or not needs_rewrite(question):
-            return question
+        """A follow-up rewritten so that search can find it on its own; None if that fails."""
         try:
             reply = await self._llm.generate(
                 [

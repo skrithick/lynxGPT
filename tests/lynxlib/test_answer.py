@@ -736,3 +736,48 @@ async def test_extra_hits_can_be_given_the_query_instead_of_the_question(
     bench.llm.push("The fees of the hostel", "Friday [1].")
     await answerer.ask("and that?", [Turn("Who runs the hostel?", "The warden.")])
     assert given == ["The fees of the hostel"]
+
+
+# --- timings --------------------------------------------------------------------------------------
+
+
+def timings(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
+    """The fields of each timing line, in order."""
+    found = [r.lynx for r in caplog.records if hasattr(r, "lynx")]
+    return [fields for _, event, fields in found if event == "retrieval.timing"]
+
+
+async def test_each_step_of_an_answer_is_timed(
+    db: Database, app_tables: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="lynx")
+    bench = Bench(db, extra=[hit(1)])
+    bench.llm.push("fees of PG", "a [1]")
+    history = [Turn("Who runs it?", "The dean.")]
+    await bench.answerer.ask("and that?", history)
+    await bench.answerer.ask("and that?", history)
+    answered, cached = timings(caplog)
+    assert answered["outcome"] == "answered"
+    steps = {"cache_ms", "rewrite_ms", "extra_ms", "embed_ms", "search_ms", "model_ms"}
+    assert set(answered) == {"outcome", "corpus", "total_ms", *steps}
+    assert all(answered[step] >= 0 for step in steps)
+    assert answered["total_ms"] >= max(answered[step] for step in steps)
+    assert cached["outcome"] == "cached"
+    assert set(cached) == {"outcome", "corpus", "cache_ms", "total_ms"}
+
+
+async def test_a_question_with_nothing_found_or_that_fails_is_timed_too(
+    db: Database, app_tables: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="lynx")
+    await Bench(db).answerer.ask(QUESTION)
+    broken = Bench(db, extra=[hit(1)])
+    broken.llm.push(LLMQuotaError("used up"))
+    with pytest.raises(LLMQuotaError):
+        await broken.answerer.ask(QUESTION)
+    nothing, failed = timings(caplog)
+    assert nothing["outcome"] == "nothing_found"
+    assert "model_ms" not in nothing
+    assert failed["outcome"] == "failed"
+    assert "model_ms" in failed
+    assert QUESTION not in caplog.text

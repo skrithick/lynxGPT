@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hmac
-from typing import Annotated
+from collections.abc import Callable, Coroutine
+from typing import Annotated, Any
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Header, HTTPException, Request, Response
+from fastapi.routing import APIRoute
+from starlette.types import Message
 
 from lynxlib.core.errors import Forbidden, TooManyRequests, Unauthorized
 from lynxlib.deps import Deps
@@ -55,3 +58,34 @@ async def enforce(deps: Deps, bucket: str, ident: str, limit: int, window_s: int
         raise TooManyRequests(
             f"Too many requests. Try again in {retry_after} seconds.", retry_after=retry_after
         )
+
+
+def limited_body(max_bytes: int) -> type[APIRoute]:
+    """Routes that answer 413 to a larger body: `APIRouter(route_class=limited_body(65_536))`.
+
+    It is refused while it arrives, before it is held in memory or parsed. A dependency could
+    not do this: they run after the body was read.
+    """
+
+    class LimitedBodyRoute(APIRoute):
+        def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+            handle = super().get_route_handler()
+
+            async def limited(request: Request) -> Response:
+                received = 0
+
+                async def receive() -> Message:
+                    nonlocal received
+                    message = await request.receive()
+                    # What arrives is counted: Content-Length may be missing or untrue.
+                    received += len(message.get("body", b""))
+                    if received > max_bytes:
+                        # An HTTPException, which FastAPI passes on while it reads a body.
+                        raise HTTPException(413, "The request is too large")
+                    return message
+
+                return await handle(Request(request.scope, receive))
+
+            return limited
+
+    return LimitedBodyRoute

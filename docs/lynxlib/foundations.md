@@ -44,6 +44,8 @@ Prefix an app's settings with the app's name: all share one environment. `Deps.s
   409, `ValidationFailed` 422, `TooManyRequests` 429, `ServiceUnavailable` 503, `ConfigError` 503.
   **Its message is shown to users**, so write it for them. Pass `code="..."` for a more exact code.
 - `clock`: `SystemClock`, and `FixedClock` for tests (`advance(hours=1)`).
+- `timing`: `Stopwatch` times the steps of one piece of work: `with watch.step("fetch"):`, then
+  `log.info(..., **watch.fields())` gives `fetch_ms` and `total_ms`.
 - `log`: JSON lines on stderr. `with bind(run_id=1):` adds fields to every line inside it. `scrub`
   hides the login inside a URL; logging applies it, storing text in a table does not. It finds no
   other secrets, so never log a key.
@@ -163,6 +165,8 @@ def main() -> None:
   the route answers 403.
 - Limit a route with `await enforce(deps, "bucket", client_ip(request, deps), limit, window_s)`, both
   from `web.guards`.
+- `APIRouter(route_class=limited_body(max_bytes))`, also from `web.guards`, answers 413 to a larger
+  body while it arrives. Without it a route reads a body of any size into memory.
 - uvicorn needs `proxy_headers=False`, or a caller can choose its own IP address and escape the
   limits, and `log_config=None`, or it replaces the JSON logs. Behind a proxy set
   `TRUST_PROXY_HEADERS=true`.

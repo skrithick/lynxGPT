@@ -27,7 +27,8 @@ from lynxlib.llm import GatedLLM
 from lynxlib.llm.fake import FakeLLM
 from lynxlib.llm.usage import DbUsageSink
 from lynxlib.web.app import create_app
-from lynxlib.web.guards import DepsDep, client_ip, enforce, require_admin_token
+from lynxlib.web.errors import install_error_handlers
+from lynxlib.web.guards import DepsDep, client_ip, enforce, limited_body, require_admin_token
 
 # Nothing listens on port 1, so every connection is refused.
 UNREACHABLE = "postgresql://user:hunter2@127.0.0.1:1/nothing"
@@ -432,3 +433,62 @@ async def test_a_silent_database_is_given_up_on(caplog: pytest.LogCaptureFixture
     assert response.status_code == 503
     assert response.json() == {"status": "error", "db": "down", "redis": "off"}
     assert "db.warm_failed" in [r.__dict__["lynx"][1] for r in caplog.records]
+
+
+# --- body size ------------------------------------------------------------------------------
+
+
+def body_client(handled: list[int]) -> httpx.AsyncClient:
+    small = APIRouter(route_class=limited_body(100))
+
+    @small.post("/typed")
+    async def typed(body: dict[str, str]) -> dict[str, int]:
+        handled.append(1)
+        return {"fields": len(body)}
+
+    outer = APIRouter()
+    outer.include_router(small)
+    app = FastAPI()
+    install_error_handlers(app)
+    app.include_router(outer, prefix="/x")
+    return client_for(app)
+
+
+async def test_a_body_up_to_the_limit_is_read() -> None:
+    handled: list[int] = []
+    exact = b'{"a": "' + b"x" * 91 + b'"}'
+    assert len(exact) == 100
+    async with body_client(handled) as client:
+        headers = {"Content-Type": "application/json"}
+        reply = await client.post("/x/typed", content=exact, headers=headers)
+        assert (reply.status_code, reply.json()) == (200, {"fields": 1})
+        over = await client.post("/x/typed", content=exact + b" ", headers=headers)
+    assert over.status_code == 413
+    assert over.json()["error"]["code"] == "too_large"
+    assert handled == [1]
+
+
+async def test_a_body_of_unstated_length_is_not_read_past_the_limit() -> None:
+    handled: list[int] = []
+    sent: list[int] = []
+
+    async def endless() -> AsyncIterator[bytes]:
+        for n in range(1000):
+            sent.append(n)
+            yield b"x" * 60
+
+    async with body_client(handled) as client:
+        reply = await client.post(
+            "/x/typed", content=endless(), headers={"Content-Type": "application/json"}
+        )
+    assert reply.status_code == 413
+    assert handled == []
+    assert len(sent) <= 3
+
+
+@pytest.mark.parametrize("length", ["nonsense", "-5"])
+async def test_a_false_content_length_does_not_get_around_the_limit(length: str) -> None:
+    async with body_client([]) as client:
+        headers = {"Content-Type": "application/json", "Content-Length": length}
+        reply = await client.post("/x/typed", content=b"x" * 101, headers=headers)
+    assert reply.status_code == 413

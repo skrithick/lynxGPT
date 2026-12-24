@@ -17,6 +17,7 @@ from sqlalchemy.orm import InstrumentedAttribute
 
 from lynxlib.core.errors import ConfigError, LLMBudgetError, UsageError
 from lynxlib.core.log import get_logger
+from lynxlib.core.timing import Stopwatch
 from lynxlib.db import Database
 from lynxlib.llm import LLMClient
 from lynxlib.llm.types import EmbedTask
@@ -185,13 +186,23 @@ class Corpus:
         await session.execute(delete(Chunk).where(Chunk.source.in_(self._sources)))
 
     async def search(
-        self, query: str, *, top_k: int | None = None, max_distance: float | None = None
+        self,
+        query: str,
+        *,
+        top_k: int | None = None,
+        max_distance: float | None = None,
+        watch: Stopwatch | None = None,
     ) -> list[Hit]:
-        """The chunks closest in meaning to `query`, nearest first."""
+        """The chunks closest in meaning to `query`, nearest first.
+
+        `watch` times the steps `embed` (the query's vector) and `search` (the database).
+        """
+        watch = watch or Stopwatch()
         top_k = self._settings.rag_top_k if top_k is None else top_k
         if max_distance is None:
             max_distance = self._settings.rag_max_distance
-        [vector] = await self._vectors([query], "query")
+        with watch.step("embed"):
+            [vector] = await self._vectors([query], "query")
         distance = Chunk.embedding.cosine_distance(vector).label("distance")
         # The nearest rows come off the index first; only those few are joined to their items.
         top = (
@@ -223,11 +234,12 @@ class Corpus:
             func.coalesce(*(s.id for s in sources)).is_not(None),  # the item is still there
         ).order_by(top.c.distance)
         # A write session, never committed: ending it rolls back, which undoes the setting below.
-        async with self._db.session() as s:
-            # The index filters only after picking its nearest rows; without this, rows of
-            # another model or corpus could use up every pick and leave few hits or none.
-            await s.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
-            rows = (await s.execute(statement)).all()
+        with watch.step("search"):
+            async with self._db.session() as s:
+                # The index filters only after picking its nearest rows; without this, rows of
+                # another model or corpus could use up every pick and leave few hits or none.
+                await s.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+                rows = (await s.execute(statement)).all()
         return [
             Hit(
                 r.source,
