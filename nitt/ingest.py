@@ -21,6 +21,7 @@ from sqlalchemy import Update, select, update
 from lynxlib.core.errors import (
     ConfigError,
     LLMAuthError,
+    LLMCallError,
     LLMDisabledError,
     LLMQuotaError,
     LynxError,
@@ -60,6 +61,9 @@ WORKERS = 6
 PROGRESS_EVERY = 10
 INCOMPLETE = "incomplete:"  # before the hash of a document that still needs converting
 GIVE_UP_AFTER = 3  # runs in which a document could not be read, until `redo_scans` asks again
+# This many items in a row failing on a model call end the run: a used-up quota is not always
+# worded so that it can be told from a passing error, and each further item costs a conversion.
+MODEL_FAILURES_IN_A_ROW = 5
 _HTML_TYPES = ("text/html", "application/xhtml+xml")
 _HTML_TAG = re.compile(rb"<(!doctype html|html|head|body)\b", re.IGNORECASE)
 _LIST_URLS = frozenset({NOTICES_URL, PREVIOUS_NOTICES_URL})
@@ -236,6 +240,8 @@ class _Run:
     ) -> None:
         """`save` every item in order, counting what it says became of each."""
         seen = 0
+        # Items are saved one at a time, also while several are being fetched.
+        model_failures = 0
         # Closing drops the downloads that have not started.
         async with aclosing(prefetch(items, load, workers=WORKERS)) as loaded:
             async for item, future in loaded:
@@ -246,6 +252,7 @@ class _Run:
                     log.info("ingest.progress", "Ingesting", done=seen, total=len(items))
                 try:
                     self.counts[await save(item, future.result())] += 1
+                    model_failures = 0
                 except ObjectTooLargeError as exc:  # one file's fault, unlike other storage errors
                     await self._failed(item, exc)
                 except _STOPS:
@@ -255,6 +262,10 @@ class _Run:
                     log.warning("ingest.left_out", "Left out a link", reason=exc.message)
                 except Exception as exc:
                     await self._failed(item, exc)
+                    if isinstance(exc, LLMCallError):
+                        model_failures += 1
+                        if model_failures >= MODEL_FAILURES_IN_A_ROW:
+                            raise
 
     async def _failed(self, item: object, exc: Exception) -> None:
         """Count and log an item that failed; end the run if the database is what is gone."""

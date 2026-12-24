@@ -270,3 +270,13 @@ async def test_the_content_type_follows_what_the_page_now_is(world: World) -> No
 
     [row] = await world.rows(SitePage)
     assert row.content_type == "pdf"
+
+
+async def test_five_model_failures_in_a_row_end_the_run(world: World) -> None:
+    put_pages(world, *"abcdefgh")
+    world.llm.fail = LLMCallError("unfamiliar words")
+
+    with pytest.raises(LLMCallError):
+        await run(world)
+
+    assert len(world.llm.calls) == 0 and await world.rows(SitePage) == []

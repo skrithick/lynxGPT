@@ -807,3 +807,57 @@ async def test_a_capped_scan_that_cannot_be_read_is_given_up_too(world: World) -
         await run(world)
 
     assert len(world.ocr) == 3
+
+
+# --- a model that keeps failing -----------------------------------------------------------
+
+
+def fail_except(world: World, *handled: int) -> None:
+    """Every embedding fails but the calls of these numbers, counted from 1."""
+    calls = 0
+
+    def decide() -> None:
+        nonlocal calls
+        calls += 1
+        world.llm.fail = None if calls in handled else LLMCallError("unfamiliar words")
+
+    world.llm.on_call = decide
+
+
+async def test_five_model_failures_in_a_row_end_the_run(world: World) -> None:
+    urls = scans(world, 40)
+    fail_except(world)
+
+    with pytest.raises(LLMCallError, match="unfamiliar words"):
+        await run(world)
+
+    assert world.converted == urls[:5]
+    assert await world.rows(Notice) == []
+    assert len(world.site.asked) < 41
+
+
+async def test_scattered_model_failures_do_not_end_the_run(world: World) -> None:
+    scans(world, 10)
+    fail_except(world, 5, 10)
+
+    assert await run(world) == summary(new=2, failed=8)
+
+
+async def test_an_unchanged_item_resets_the_count(world: World) -> None:
+    urls = scans(world, 9)
+    digest = hashlib.sha256(scan_pdf("scan 5")).hexdigest()
+    await stored_by_geese(world, urls[4], geese_hash(digest))
+    fail_except(world)
+
+    assert await run(world) == summary(unchanged=1, failed=8)
+
+
+async def test_another_kind_of_failure_does_not_reset_the_count(world: World) -> None:
+    urls = scans(world, 8)
+    world.site.put(urls[4], "gone", HTML, 404)
+    fail_except(world)
+
+    with pytest.raises(LLMCallError):
+        await run(world)
+
+    assert world.converted == [*urls[:4], urls[5]]
