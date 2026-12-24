@@ -75,6 +75,7 @@ def open_http(
             intervals=PLATFORM_INTERVAL_S,
         ),
         "parallel": settings.jobs_http_concurrency,
+        "cookies_per_host": True,
     }
     return AsyncFetcher(
         FetchSettings(

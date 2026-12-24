@@ -51,10 +51,11 @@ async def read(settings: FetchSettings) -> list[dict[str, object]]:
             servers,
             interval_s=0.5,  # known to be safe: the start, and the slowest it gets
             pause_s=15.0,  # for the whole group after a 429
-            fastest_s=0.15,  # adapts like a host's; left out, the pace stays at interval_s
+            fastest_s=0.15,  # adapts, slower for 3 minutes at a 429; left out, it stays at interval_s
             intervals={"old.shops.example": 1.0},  # fixed, for the groups named here
         ),
         parallel=200,
+        cookies_per_host=True,  # one store for hundreds of hosts makes every request slow
     )
     try:
         return await http.get_json("https://api.example.org/items", {"page": 1})

@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
+import lynxlib.fetch.transport as transport_module
 from lynxlib.fetch import (
     AsyncFetcher,
     BlockedError,
@@ -284,6 +285,30 @@ async def test_the_pace_of_shared_servers_adapts_between_its_limits() -> None:
     assert await pace("s1.test", 3) == pytest.approx(0.5)  # and never slower than the safe one
 
 
+async def test_shared_servers_are_tried_faster_again_some_minutes_after_a_refusal() -> None:
+    now = 0.0
+
+    async def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    http = client(
+        [429, 200], sleep=sleep, monotonic=lambda: now, delay_s=0, fastest_s=None,
+        shared=SharedPace(group_of, 0.5, 15.0, fastest_s=0.1),
+    )  # fmt: skip
+
+    async def seconds_for(count: int) -> float:
+        start = now
+        for _ in range(count):
+            await http.get_text("https://a.s1.test/x")
+        return now - start
+
+    await seconds_for(1)
+    assert await seconds_for(300) == pytest.approx(150, rel=0.02)  # 0.5 s each
+    await seconds_for(300)
+    assert await seconds_for(100) == pytest.approx(10, rel=0.02)
+
+
 async def test_a_host_that_answers_quickly_is_read_faster_until_it_refuses() -> None:
     http = client([*[httpx.Response(200)] * 100, 429, 200])
     for _ in range(100):
@@ -497,3 +522,67 @@ def test_sitemap_urls() -> None:
         assert sitemap_urls(body, max_bytes=1000) == (urls, False)
     assert sitemap_urls(gzip.compress(pages), max_bytes=50) == (urls[:1], False)
     assert sitemap_urls(b"\x1f\x8bbroken", max_bytes=1000) == ([], False)
+
+
+# --- many hosts ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("per_host", "sent"), [(False, [None, "a=1", "a=1; b=1"]), (True, [None, None, "a=1"])]
+)
+async def test_cookies_per_host_stay_with_the_host_that_was_asked(
+    per_host: bool, sent: list[str | None]
+) -> None:
+    asked: list[httpx.Request] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, headers={"Set-Cookie": f"{request.url.host[0]}=1; Domain=x.com"})
+
+    http = AsyncFetcher(
+        settings(), delay_s=0, cookies_per_host=per_host, transport=httpx.MockTransport(reply)
+    )
+    for host in ("a.x.com", "b.x.com", "a.x.com"):
+        await http.request("GET", f"https://{host}/")
+    await http.aclose()
+    assert [r.headers.get("Cookie") for r in asked] == sent
+
+
+async def test_a_host_keeps_its_connection_while_it_is_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Also when a reply takes longer than unused connections are kept."""
+    monkeypatch.setattr(transport_module, "KEEP_OPEN_S", 0.2)
+    closed = asyncio.Event()
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                slow = b"/slow" in await reader.readuntil(b"\r\n\r\n")
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\no")
+                await asyncio.sleep(0.6 if slow else 0)
+                writer.write(b"k")
+        except asyncio.IncompleteReadError:  # the client closed it
+            closed.set()
+        finally:
+            writer.close()
+
+    listening = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = listening.sockets[0].getsockname()[1]
+    opened = names(monkeypatch, {n: ["127.0.0.1"] for n in ("a.example.com", "b.example.com")})
+    a, b = (f"http://{n}.example.com:{port}" for n in "ab")
+    http = AsyncFetcher(settings(), delay_s=0, private_hosts=["a.example.com", "b.example.com"])
+    for url in (a, b, a, b):
+        assert await http.get_text(url) == "ok"
+    assert opened == ["a.example.com", "b.example.com"]
+    slow = asyncio.create_task(http.get_text(f"{a}/slow"))
+    await asyncio.sleep(0.4)
+    assert await http.get_text(b) == "ok"
+    assert await slow == "ok"
+    closed.clear()
+    await asyncio.sleep(0.3)
+    await http.get_text(b)  # and now nobody has used a's for long enough
+    async with asyncio.timeout(5):
+        await closed.wait()
+    await http.aclose()
+    listening.close()

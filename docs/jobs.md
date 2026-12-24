@@ -62,8 +62,8 @@ Each board is read in the cheapest way that works, and what worked is remembered
 - A job is removed after two complete runs without it; a failed or partial run removes nothing. A
   failing board waits longer each time, up to 14 days.
 - The pace is per host. Companies on the same servers share one: Workday's on one server group, all of
-  Eightfold's, and all of Phenom's (`http.py`). Workday's groups speed up until they refuse; the other two
-  have a fixed pace. When a new platform refuses many companies at once, that is what it lacks.
+  Eightfold's, and all of Phenom's (`http.py`). Workday's groups speed up until they refuse, and try
+  again after 3 minutes; the other two have a fixed pace. When a new platform refuses many companies at once, that is what it lacks.
 - When 5 job pages in a row fail, whatever the error, the rest are not asked for: the jobs are kept, and
   the next run reads their texts. A page that is gone (404, 410, Workday's 403) is a closed job, not a
   failure.

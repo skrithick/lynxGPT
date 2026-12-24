@@ -26,6 +26,7 @@ QUICK_S = 2.0  # a slower answer means the host has enough to do
 SLOWEST_DELAY_S = 2.0  # what refusals slow a host down to
 SHARED_PAUSE_CAP_S = 60.0
 SHARED_FASTER, SHARED_SLOWER = 0.99, 1.25  # a group's pace after an answer, after a refusal
+SHARED_CAREFUL_S = 180.0  # after a refusal, before a group is tried at a faster pace again
 
 
 @dataclass(frozen=True)
@@ -35,8 +36,9 @@ class SharedPace:
     A group's requests start `interval_s` apart. A 429 to one host holds back the whole group for
     `pause_s`, twice as long with each further attempt.
 
-    With `fastest_s` this adapts: down to `fastest_s` while the group answers, and up for good at
-    each 429 or 503, but never above `interval_s`, which must be a pace known to be safe.
+    With `fastest_s` this adapts: down to `fastest_s` while the group answers, and up at each 429 or
+    503, but never above `interval_s`, which must be a pace known to be safe. For some minutes
+    after a refusal it stays there.
     `intervals` fixes the pace of the groups it names.
     """
 
@@ -69,7 +71,9 @@ class AsyncFetcher:
     the delay of the hosts it names and of their subdomains.
 
     It connects to public addresses only, redirects included; `private_hosts` are exact names that
-    may be private. A `transport` passed in replaces that check. Cookies are kept.
+    may be private. A `transport` passed in replaces that check. Cookies are kept: in one store, or
+    with `cookies_per_host` in one for each host asked, which hundreds of hosts need. All cookies of
+    a store are looked through at each request, so that one store for all makes a long run slow.
     """
 
     def __init__(
@@ -81,6 +85,7 @@ class AsyncFetcher:
         intervals: Mapping[str, float] | None = None,
         shared: SharedPace | None = None,
         parallel: int = 20,
+        cookies_per_host: bool = False,
         private_hosts: Iterable[str] = (),
         transport: httpx.AsyncBaseTransport | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -100,20 +105,32 @@ class AsyncFetcher:
         self._gaps: dict[str, float] = {}  # of the hosts whose pace adapts
         self._floors: dict[str, float] = {}
         self._group_gaps: dict[str, float] = {}  # the same for groups, which can be named as a host
-        self._group_floors: dict[str, float] = {}
         self._group_slowed: dict[str, float] = {}  # when a group's pace last went up
         self._turn: dict[str, asyncio.Lock] = {}
-        self._client = httpx.AsyncClient(
-            follow_redirects=True,
-            timeout=settings.fetch_timeout_s,
-            headers={"User-Agent": settings.fetch_user_agent},
-            transport=transport
-            or AsyncPublicTransport(
-                max_connections=parallel,
-                private_hosts=private_hosts,
-                verify=settings.fetch_verify_tls,
-            ),
+        self._transport = transport or AsyncPublicTransport(
+            max_connections=parallel,
+            private_hosts=private_hosts,
+            verify=settings.fetch_verify_tls,
         )
+        self._settings = settings
+        self._client = self._new_client()
+        # One client is one store of cookies. All use the one transport, closed with `_client`.
+        self._clients: dict[str, httpx.AsyncClient] | None = {} if cookies_per_host else None
+
+    def _new_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=self._settings.fetch_timeout_s,
+            headers={"User-Agent": self._settings.fetch_user_agent},
+            transport=self._transport,
+        )
+
+    def _client_of(self, host: str) -> httpx.AsyncClient:
+        if self._clients is None:
+            return self._client
+        if host not in self._clients:
+            self._clients[host] = self._new_client()
+        return self._clients[host]
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -194,12 +211,12 @@ class AsyncFetcher:
             return
         now = self._group_gap(group)
         if not refused:
-            floor = self._group_floors.get(group, shared.fastest_s)
-            self._group_gaps[group] = max(now * SHARED_FASTER, floor)
+            slowed = self._group_slowed.get(group)
+            if slowed is None or self._mono() - slowed > SHARED_CAREFUL_S:
+                self._group_gaps[group] = max(now * SHARED_FASTER, shared.fastest_s)
         elif sent_at >= self._group_slowed.get(group, sent_at):
             # Requests sent before the last slowing may be refused with it; they count once.
-            slower = min(now * SHARED_SLOWER, shared.interval_s)
-            self._group_gaps[group] = self._group_floors[group] = slower
+            self._group_gaps[group] = min(now * SHARED_SLOWER, shared.interval_s)
             self._group_slowed[group] = self._mono()
 
     def _hold(self, host: str, seconds: float, attempt: int) -> None:
@@ -232,7 +249,7 @@ class AsyncFetcher:
             try:
                 async with self._slots:
                     sent = self._mono()
-                    resp = await self._client.request(
+                    resp = await self._client_of(host).request(
                         method, url, params=params, headers=headers, json=json, content=content
                     )
             except (httpx.InvalidURL, httpx.UnsupportedProtocol) as exc:

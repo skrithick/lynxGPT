@@ -67,8 +67,11 @@ uv run python server.py             # http://127.0.0.1:8000
 - **Parallel and polite.** Up to 256 boards and 200 requests at once, with a lane per platform and per
   Workday server group, and a pace per host that speeds up while answers are quick and slows at a refusal.
   Some platforms count all companies on their servers together, so those share a pace. Workday, by server
-  group: from 2 a second up to 6.7, until it refuses (wd1 bears about 3, wd3 all of it). Eightfold:
+  group: from 2 a second up to 6.7, slower for 3 minutes when it refuses (wd1 bears about 3). Eightfold:
   2 a second. Phenom: 4 a second, as 6.7 were refused after 4 minutes.
+- **One processor core is the other limit.** A run is one process. With 200 hosts at once it managed 61
+  requests a second, most of it spent on new connections, cookies of other sites and looking through the
+  connections. Each host now has its own connections and cookies: 206 a second in the same test.
 - **Refused job pages.** After 5 failures in a row, whatever the error, the rest are left for the next
   run. The jobs are kept, and none counts as closed. Workday's 403 on one job means that it is closed.
 - **Time limits.** 30 minutes for a list, then 90 for its texts. Before, both shared one limit, so that
@@ -217,6 +220,6 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
 On 2026-12-25:
 
 - `ruff check`, `ruff format --check` and `mypy` (strict) pass.
-- All tests pass: 2,557 in `tests/lynxlib`, 464 in `tests/nitt`, 598 in `tests/jobs`. Skipped: 0.
+- All tests pass: 2,560 in `tests/lynxlib`, 464 in `tests/nitt`, 598 in `tests/jobs`. Skipped: 0.
 - The pages were clicked through in a browser with made-up data, at desktop and phone size. The real server
   serves them all. Real jobs and real NITT answers were not looked at in the new design.
