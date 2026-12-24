@@ -16,6 +16,7 @@ from lynxlib.core.errors import (
     LLMDisabledError,
     LynxError,
     NotFound,
+    TooManyRequests,
 )
 from lynxlib.core.log import get_logger
 from lynxlib.crawl import CrawlError
@@ -24,7 +25,7 @@ from lynxlib.documents.text import storable
 from lynxlib.fetch import FetchError
 from lynxlib.retrieval import Turn as EarlierTurn
 from lynxlib.retrieval.history import HISTORY_TURNS
-from lynxlib.web.guards import require_admin_token
+from lynxlib.web.guards import client_ip, enforce, limited_body, require_admin_token
 from nitt import models, operations
 from nitt.answers import NEWEST_NOTICES, build_answerer
 from nitt.app import Nitt
@@ -35,7 +36,9 @@ log = get_logger("nitt.routes")
 UNAVAILABLE = "This is unavailable at the moment; try again later"
 SITE_UNREADABLE = "The institute's site could not be read"
 CRAWL_FAILED = "The crawl failed; see the server's log"
+DAY_USED_UP = "Today's limit on questions is reached; try again tomorrow"
 QUESTION_CHARS = 1_000
+BODY_BYTES = 1_048_576  # far more than a question with a long chat needs
 _SOURCE_TYPES = {"notices": "notice", "site_pages": "page"}
 
 
@@ -164,11 +167,23 @@ async def _for_admin(request: Request) -> AsyncIterator[None]:
 
 def router(nitt: Nitt) -> APIRouter:
     """The routes of one `Nitt`, to be mounted under a prefix."""
-    anyone = APIRouter(dependencies=[Depends(_for_anyone)])
+    anyone = APIRouter(dependencies=[Depends(_for_anyone)], route_class=limited_body(BODY_BYTES))
     # In this order: a refused caller gets no further than the token.
     admin = APIRouter(dependencies=[Depends(require_admin_token), Depends(_for_admin)])
     answerer = build_answerer(nitt)
     db = nitt.deps.db
+
+    async def allow_question(request: Request) -> None:
+        """Count a question against the caller's limit, then against everybody's."""
+        limits, deps = nitt.settings, nitt.deps
+        ip = client_ip(request, deps)
+        # The caller's own first: one who is over it must not use up the others' day.
+        await enforce(deps, "nitt_question", ip, limits.nitt_questions_per_minute, 60)
+        try:
+            await enforce(deps, "nitt_day", "all", limits.nitt_questions_per_day, 86_400)
+        except TooManyRequests as exc:
+            log.warning("nitt.day_used_up", "The day's limit on questions is reached")
+            raise TooManyRequests(DAY_USED_UP, retry_after=exc.retry_after) from exc
 
     async def find[T: Base](table: type[T], item_id: int, missing: str) -> T:
         row = None
@@ -180,7 +195,8 @@ def router(nitt: Nitt) -> APIRouter:
         return row
 
     @anyone.post("/query", response_model=QueryResponse)
-    async def query(body: QueryRequest) -> QueryResponse:
+    async def query(body: QueryRequest, request: Request) -> QueryResponse:
+        await allow_question(request)
         history = [
             EarlierTurn(t.question, t.answer) for t in body.history if t.question or t.answer
         ]

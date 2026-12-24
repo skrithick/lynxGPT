@@ -10,6 +10,7 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -46,6 +47,8 @@ from nitt import operations
 from nitt.app import Nitt
 from nitt.ingest import IngestSummary, SiteIngestSummary
 from nitt.models import NoticeVersion
+from nitt.routes import BODY_BYTES, DAY_USED_UP
+from nitt.settings import NittSettings
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -608,3 +611,84 @@ def test_running_the_file_serves_on_this_machine_only(monkeypatch: pytest.Monkey
             {"host": "127.0.0.1", "port": 8000, "proxy_headers": False, "log_config": None},
         )
     ]
+
+
+# --- limits on questions --------------------------------------------------------------------
+
+
+def limited(nitt: Nitt, monkeypatch: pytest.MonkeyPatch, **limits: int) -> Nitt:
+    """`nitt` with these limits, at a time that stands still, so that no window ends midway."""
+    monkeypatch.setattr("lynxlib.cache.cache.time", SimpleNamespace(time=NOW.timestamp))
+    return Nitt(nitt.deps, NittSettings(**limits))
+
+
+async def test_a_caller_may_ask_so_many_questions_a_minute(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    llm = FakeLLM()
+    plain = nitt_of(db, llm, trust_proxy_headers=True)
+    nitt = limited(plain, monkeypatch, nitt_questions_per_minute=2)
+    async with client_of(nitt) as client:
+
+        async def status(ip: str) -> int:
+            reply = await client.post(
+                "/query", json={"question": QUESTION}, headers={"X-Forwarded-For": ip}
+            )
+            return int(reply.status_code)
+
+        assert [await status("203.0.113.1") for _ in range(3)] == [200, 200, 429]
+        assert await status("203.0.113.2") == 200  # somebody else is not held up
+        made = len(llm.calls)
+        refused = await client.post(
+            "/query", json={"question": "New?"}, headers={"X-Forwarded-For": "203.0.113.1"}
+        )
+        assert len(llm.calls) == made
+        assert (await client.get("/notices")).status_code == 200
+    assert refused.json()["error"]["code"] == "rate_limited"
+    assert int(refused.headers["retry-after"]) == 60
+
+
+async def test_all_callers_together_may_ask_so_many_questions_a_day(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain = nitt_of(db, FakeLLM(), trust_proxy_headers=True)
+    nitt = limited(plain, monkeypatch, nitt_questions_per_minute=1, nitt_questions_per_day=2)
+    async with client_of(nitt) as client:
+
+        async def ask_from(ip: str) -> httpx.Response:
+            return await client.post(
+                "/query", json={"question": QUESTION}, headers={"X-Forwarded-For": ip}
+            )
+
+        assert (await ask_from("203.0.113.1")).status_code == 200
+        # Refused for its own limit, so it does not use up what is left for the others.
+        assert (await ask_from("203.0.113.1")).status_code == 429
+        assert (await ask_from("203.0.113.2")).status_code == 200
+        refused = await ask_from("203.0.113.3")
+    assert refused.status_code == 429
+    assert refused.json()["error"] == {"code": "rate_limited", "message": DAY_USED_UP}
+    assert int(refused.headers["retry-after"]) == 18 * 3600  # from 06:00 to midnight, UTC
+
+
+async def test_limits_of_zero_are_off(db: Database, monkeypatch: pytest.MonkeyPatch) -> None:
+    nitt = limited(
+        nitt_of(db, FakeLLM()), monkeypatch, nitt_questions_per_minute=0, nitt_questions_per_day=0
+    )
+    async with client_of(nitt) as client:
+        for _ in range(40):
+            assert (await client.post("/query", json={"question": QUESTION})).status_code == 200
+
+
+async def test_the_limits_are_on_unless_set_otherwise() -> None:
+    fields = NittSettings.model_fields
+    assert fields["nitt_questions_per_minute"].default == 30
+    assert fields["nitt_questions_per_day"].default == 5_000
+
+
+async def test_a_huge_body_is_refused(db: Database) -> None:
+    llm = FakeLLM()
+    history = [{"question": "q", "answer": "a" * BODY_BYTES}]
+    reply = await ask(nitt_of(db, llm), QUESTION, history)
+    assert reply.status_code == 413
+    assert reply.json()["error"]["code"] == "too_large"
+    assert llm.calls == []

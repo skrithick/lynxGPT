@@ -109,6 +109,5 @@ A new app must also be added to:
 | Docker | all settings come from the environment, and there is one entry point |
 | NITT logins, stored chats | `accounts` and `chat` exist |
 | NITT email alerts | ingestion reports what is new or changed |
-| NITT rate limits | `enforce` from `lynxlib.web.guards` |
 
 No stubs for these. They are listed so that nobody builds against them, or makes them harder.

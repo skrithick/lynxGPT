@@ -51,7 +51,9 @@ Every error is `{"error": {"code", "message", "details"?}}`.
 | 403 | `forbidden` | a guarded route while `ADMIN_TOKEN` is empty |
 | 404 | `not_found` | no such notice or page |
 | 409 | `conflict` | an update while another one runs, from the server or a command |
+| 413 | `too_large` | a question whose body is over 1 MiB |
 | 422 | `invalid` | a wrong body: no question, one over 1,000 characters, an id that is no number |
+| 429 | `rate_limited` | too many questions (see [limits](#limits-on-questions)); `Retry-After` says when to ask again |
 | 429 | `llm_quota`, `llm_rate_limited` | the model provider's limit |
 | 502 | `llm_error`, `storage`, `crawl` | a model call, the bucket or the crawl failed |
 | 502 | `fetch`, `fetch_http`, `fetch_blocked`, `fetch_unreachable` | the notice list cannot be read |
@@ -181,6 +183,25 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
   version of the stored content and the model. Differently worded questions never share an answer.
   An answer that cites nothing is not cached.
 
+### Limits on questions
+
+| Variable | Default | |
+| --- | --- | --- |
+| `NITT_QUESTIONS_PER_MINUTE` | `30` | per IP address; 0: no limit |
+| `NITT_QUESTIONS_PER_DAY` | `5000` | of everybody together, by UTC day; 0: no limit |
+
+- Cached answers count too. A question refused for the first limit does not count for the second.
+- Students behind one campus or hostel network share an address, and so its limit. Raise it if they
+  are refused.
+- Behind a proxy set `TRUST_PROXY_HEADERS=true`, or everybody counts as one address.
+- With `REDIS_URL` the counts are shared by all server processes and outlive a restart. Without it
+  each process counts for itself.
+
+### How long answers take
+
+Each question logs a `retrieval.timing` line with its steps in milliseconds; see
+[content](lynxlib/content.md).
+
 ## Data
 
 | Table | Columns |
@@ -222,8 +243,6 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
 - Stopping the server waits until a running update has finished, which can take many minutes. A
   second Ctrl+C ends it at once. An ingest then leaves whole items only; an interrupted flush is
   finished by running it again.
-- `/query` has no rate limit and no limit on the size of its body. Put one in front of it before
-  it is open to the internet.
 - The list routes return every row at once.
 - The sitemap is a local file. Run the server and the commands from the same directory, on the same
   machine, or they see different lists.

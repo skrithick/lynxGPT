@@ -20,8 +20,8 @@ uv sync
 
 Make a file `.env` in the repository's root, one `NAME=value` per line. It is git-ignored: keep
 secrets there and nowhere else. Environment variables work too. Every library setting and its
-default is in [settings](docs/lynxlib/settings.md); the app's own, `NITT_SITEMAP_PATH`, is on [its
-page](docs/nitt.md#data).
+default is in [settings](docs/lynxlib/settings.md); the app's own, `NITT_*`, are on [its
+page](docs/nitt.md).
 
 | Needed for | Settings |
 | --- | --- |
@@ -64,8 +64,8 @@ uv run uvicorn server:app --no-proxy-headers --host 0.0.0.0 --port 8000
 
 Keep `--no-proxy-headers`: without it uvicorn takes a local caller's address from the
 `X-Forwarded-For` header, so a caller can pick its own. Behind a proxy of yours, keep it and
-also set `TRUST_PROXY_HEADERS=true`. `/api/nitt/query` has no rate limit: add one in front before
-opening it to the internet.
+also set `TRUST_PROXY_HEADERS=true`. Questions are
+limited per address and per day: see [limits](docs/nitt.md#limits-on-questions).
 
 ## Update the data
 
