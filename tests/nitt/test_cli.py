@@ -41,6 +41,8 @@ class Calls:
         self.made: list[tuple[str, dict[str, Any]]] = []
         self.fail: BaseException | None = None
         self.failed = 0
+        self.pages = SiteIngestSummary(scraped=1, unchanged=2, skipped=3, failed=0)
+        self.notices = IngestSummary(new=4, changed=5, unchanged=6, failed=0)
         self.changed = 3
         self.flushed = operations.FlushSummary(tables_cleared=["notice"], objects_removed=4)
         for name in ("crawl", "update_site", "update_notices", "refresh", "flush", "reembed"):
@@ -51,8 +53,8 @@ class Calls:
         if self.fail:
             raise self.fail
         crawl = operations.CrawlSummary(pages_found=12)
-        pages = SiteIngestSummary(scraped=1, unchanged=2, skipped=3, failed=self.failed)
-        notices = IngestSummary(new=4, changed=5, unchanged=6, failed=self.failed)
+        pages = self.pages.model_copy(update={"failed": self.failed or self.pages.failed})
+        notices = self.notices.model_copy(update={"failed": self.failed or self.notices.failed})
         return {
             "crawl": crawl,
             "update_site": pages,
@@ -133,6 +135,77 @@ async def test_failures_are_counted_and_will_be_tried_again(
     assert "2 failed; the next run tries them again" in capsys.readouterr().out
 
 
+def pages(scraped: int, unchanged: int, skipped: int, failed: int) -> SiteIngestSummary:
+    return SiteIngestSummary(scraped=scraped, unchanged=unchanged, skipped=skipped, failed=failed)
+
+
+def notices(new: int, changed: int, unchanged: int, failed: int) -> IngestSummary:
+    return IngestSummary(new=new, changed=changed, unchanged=unchanged, failed=failed)
+
+
+@pytest.mark.parametrize(
+    ("command", "summary", "code", "line"),
+    [
+        ("ingest-site", pages(1, 1, 0, 2), 0, ""),  # as many handled as failed
+        ("ingest-site", pages(1, 0, 9, 2), 1, "Pages: more items failed than were handled"),
+        ("ingest-site", pages(0, 0, 0, 1), 1, "Pages: more items failed than were handled"),
+        ("ingest-site", pages(0, 0, 0, 0), 0, ""),
+        ("ingest-site", pages(0, 0, 5, 0), 0, ""),
+        ("ingest-notices", notices(0, 1, 1, 2), 0, ""),
+        ("ingest-notices", notices(1, 0, 0, 2), 1, "Notices: more items failed than were handled"),
+        (
+            "ingest-notices",
+            notices(0, 0, 0, 0),
+            1,
+            "Notices: nothing was handled; the notice list gave no usable link",
+        ),
+    ],
+)
+async def test_a_run_that_mostly_failed_fails_the_command(
+    world: World,
+    calls: Calls,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    summary: SiteIngestSummary | IngestSummary,
+    code: int,
+    line: str,
+) -> None:
+    if isinstance(summary, SiteIngestSummary):
+        calls.pages = summary
+    else:
+        calls.notices = summary
+    assert await run(world, command) == code
+    seen = capsys.readouterr()
+    assert f"{summary.failed} failed" in seen.out  # the summary is printed all the same
+    assert seen.err == (f"error: {line}\n" if line else "")
+
+
+@pytest.mark.parametrize("step", ["pages", "notices"])
+async def test_refresh_reports_every_step_then_fails(
+    world: World, calls: Calls, capsys: pytest.CaptureFixture[str], step: str
+) -> None:
+    if step == "pages":
+        calls.pages = pages(0, 0, 0, 3)
+    else:
+        calls.notices = notices(0, 0, 0, 0)
+    assert await run(world, "refresh") == ExitCode.FAILURE
+    seen = capsys.readouterr()
+    assert "Crawl:" in seen.out and "Pages:" in seen.out and "Notices:" in seen.out
+    assert seen.err.startswith(f"error: {step.title()}:") and seen.err.count("\n") == 1
+
+
+async def test_a_flush_that_could_not_empty_the_sitemap_says_so_and_fails(
+    world: World, calls: Calls, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls.flushed = operations.FlushSummary(
+        tables_cleared=["notice"], objects_removed=4, sitemap_reset=False
+    )
+    assert await run(world, "flush", "--yes") == ExitCode.FAILURE
+    seen = capsys.readouterr()
+    assert "Emptied the tables notice." in seen.out and "4 stored files" in seen.out
+    assert "sitemap could not be emptied" in seen.err
+
+
 async def test_a_flush_that_left_files_says_so_and_fails(
     world: World, calls: Calls, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -141,11 +214,13 @@ async def test_a_flush_that_left_files_says_so_and_fails(
     assert "4 stored files" in out and "converted/ are kept" in out
 
     calls.flushed = operations.FlushSummary(
-        tables_cleared=["notice"], objects_removed=0, storage_error="Storage list failed"
+        tables_cleared=["notice"], objects_removed=None, storage_error="Storage delete failed"
     )
     assert await run(world, "flush", "--yes") == ExitCode.FAILURE
     seen = capsys.readouterr()
-    assert "database is cleared" in seen.err and "Storage list failed" in seen.err
+    assert "database is cleared" in seen.err and "Storage delete failed" in seen.err
+    assert "How many stored files were deleted is not known" in seen.err
+    assert "Deleted" not in seen.out
 
 
 async def test_flush_without_yes_only_says_what_it_would_delete(
@@ -218,6 +293,40 @@ async def test_a_stopped_reembed_says_that_the_work_is_kept(
     err = capsys.readouterr().err
     assert "What was already embedded again is kept" in err and "(llm_quota)" in err
     assert "PROVIDER-WORDS" not in err
+
+
+async def test_the_help_of_the_options(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+    async def help_of(command: str) -> str:
+        assert await run(world, command, "--help") == ExitCode.OK
+        return " ".join(capsys.readouterr().out.split())
+
+    assert "notices are not limited" in await help_of("refresh")
+    assert "notices are not limited" not in await help_of("ingest-site")
+    for command in ("ingest-site", "ingest-notices", "refresh"):
+        text = await help_of(command)
+        assert "free where a conversion is stored" in text and "given-up" in text
+
+
+async def test_what_is_safe_to_know_of_a_system_error_is_logged(
+    world: World, calls: Calls, caplog: pytest.LogCaptureFixture
+) -> None:
+    class UndefinedTableError(Exception):
+        pass
+
+    driver = Exception("PROVIDER-WORDS")
+    driver.__cause__ = UndefinedTableError("PROVIDER-WORDS")
+    calls.fail = OperationalError("SELECT hunter2", {"p": "hunter2"}, driver)
+    await run(world, "ingest-site")
+    calls.fail = FileNotFoundError(2, "PROVIDER-WORDS", "data/sitemap.json")
+    await run(world, "ingest-site")
+
+    logged = [r.__dict__["lynx"] for r in caplog.records if "lynx" in r.__dict__]
+    fields = [f for _, event, f in logged if event == "nitt.command_failed"]
+    assert fields == [
+        {"error": "OperationalError", "cause": "UndefinedTableError"},
+        {"error": "FileNotFoundError", "errno": 2, "file": "data/sitemap.json"},
+    ]
+    assert "hunter2" not in caplog.text and "PROVIDER-WORDS" not in str(logged)
 
 
 async def test_redo_scans_says_what_it_costs(

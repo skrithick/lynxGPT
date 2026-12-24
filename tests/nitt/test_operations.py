@@ -16,9 +16,16 @@ import pytest
 from botocore.exceptions import ClientError
 from ingest_fakes import Bucket, World, page, paragraph
 from sqlalchemy import update
+from sqlalchemy.exc import OperationalError
 
 from lynxlib.cache import Cache
-from lynxlib.core.errors import Conflict, LLMDisabledError, LLMQuotaError
+from lynxlib.core.errors import (
+    Conflict,
+    LLMDisabledError,
+    LLMQuotaError,
+    LynxError,
+    UsageError,
+)
 from lynxlib.crawl import CrawlError, CrawlResult, CrawlRules, read_sitemap
 from lynxlib.db import Database
 from lynxlib.retrieval import Answerer, AnswerPrompt
@@ -179,6 +186,21 @@ async def test_an_interrupted_run_lets_go_of_the_lock_and_leaves_whole_items(wor
             await task
     assert await counts(world) == before  # no row without its chunks
     await operations.flush(nitt)
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+@pytest.mark.parametrize(
+    ("name", "argument"),
+    [("crawl", "max_pages"), ("refresh", "max_pages"), ("update_site", "max_new")],
+)
+async def test_a_limit_below_1_is_refused_before_the_lock(
+    world: World, crawls: Crawls, name: str, argument: str, limit: int
+) -> None:
+    world.map()
+    async with world.db.exclusive("NITT update"):  # so a later check would say Conflict
+        with pytest.raises(UsageError, match=argument):
+            await getattr(operations, name)(world.nitt(), **{argument: limit})
+    assert (crawls.asked, world.site.asked) == ([], [])
 
 
 # --- crawl and refresh --------------------------------------------------------------------
@@ -396,9 +418,45 @@ async def test_flush_clears_the_database_when_storage_fails(world: World, troubl
     done = await operations.flush(nitt)
 
     assert await counts(world) == [0, 0, 0, 0]
-    assert done.objects_removed == 0 and done.sitemap_reset
+    # A listing that fails deletes nothing; a delete that fails may have deleted others.
+    assert done.objects_removed == (0 if trouble == "down" else None)
+    assert done.sitemap_reset
     assert done.storage_error and "AccessDenied" in done.storage_error
     assert "PROVIDER-WORDS" not in done.storage_error and "AKIA1" not in done.storage_error
+
+
+async def test_an_interrupted_flush_leaves_only_files_that_the_next_one_removes(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nitt = await fill(world)
+
+    async def interrupted(prefix: str = "") -> list[str]:
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(nitt.store, "list_keys", interrupted)
+        with pytest.raises(asyncio.CancelledError):
+            await operations.flush(nitt)
+
+    assert await counts(world) == [0, 0, 0, 0]
+    assert json.loads(world.sitemap.read_text(encoding="utf-8")) == []
+    assert (await operations.flush(nitt)).objects_removed == 2
+
+
+async def test_a_sitemap_that_cannot_be_written_is_reported_and_the_files_still_go(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nitt = await fill(world)
+
+    def refuse(path: Path, entries: Any) -> None:
+        raise PermissionError(13, "SYSTEM-WORDS", str(path))
+
+    monkeypatch.setattr(operations, "write_sitemap", refuse)
+    done = await operations.flush(nitt)
+
+    assert (done.sitemap_reset, done.objects_removed, done.storage_error) == (False, 2, None)
+    assert await counts(world) == [0, 0, 0, 0]
+    assert "SYSTEM-WORDS" not in done.model_dump_json()
 
 
 async def test_flush_without_configured_storage(world: World) -> None:
@@ -505,3 +563,67 @@ async def test_reembed_without_a_model_changes_nothing(world: World) -> None:
         await operations.reembed(nitt)
 
     assert rebuilt == []
+
+
+def broken_index() -> OperationalError:
+    return OperationalError("REINDEX", {}, Exception("DRIVER-WORDS"))
+
+
+async def stale_rows(world: World, count: int) -> None:
+    async with world.db.session() as s, s.begin():
+        s.add_all(
+            Chunk(
+                source="site_pages",
+                item_id=i,
+                chunk_index=0,
+                content=f"text number-{i:02}",
+                headings="",
+                embedding=[1.0] * 768,
+                embedded_with="an older model",
+            )
+            for i in range(count)
+        )
+
+
+async def test_a_failed_rebuild_says_that_the_embedding_was_stored(world: World) -> None:
+    await stale_rows(world, 2)
+    nitt = world.nitt()
+
+    async def reindex() -> None:
+        raise broken_index()
+
+    nitt.corpus.reindex = reindex  # type: ignore[method-assign]
+    with pytest.raises(LynxError, match="stored and searches stay correct") as caught:
+        await operations.reembed(nitt)
+
+    assert "DRIVER-WORDS" not in caught.value.message
+    assert all(c.embedded_with == world.llm.embed_id for c in await world.rows(Chunk))
+
+
+async def test_a_failed_rebuild_does_not_hide_why_the_run_stopped(world: World) -> None:
+    await stale_rows(world, 60)
+    nitt = world.nitt()
+
+    async def reindex() -> None:
+        raise broken_index()
+
+    nitt.corpus.reindex = reindex  # type: ignore[method-assign]
+    world.llm.fail, world.llm.fail_on = LLMQuotaError("out of quota"), "number-55"
+
+    with pytest.raises(LLMQuotaError):
+        await operations.reembed(nitt)
+
+
+async def test_a_database_error_after_stored_batches_still_rebuilds_the_index(
+    world: World,
+) -> None:
+    await stale_rows(world, 60)
+    nitt = world.nitt()
+    rebuilt = watch_reindex(world, nitt)
+    lost = OperationalError("UPDATE", {}, Exception("gone"))
+    world.llm.fail, world.llm.fail_on = lost, "number-55"
+
+    with pytest.raises(OperationalError):
+        await operations.reembed(nitt)
+
+    assert rebuilt == ["index"]
