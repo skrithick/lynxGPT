@@ -89,6 +89,10 @@ async def text_of(
 - OCR covers every page of a PDF by default (`FIRECRAWL_MAX_PAGES=0`). Keep it so: a cut-off scan
   loses content silently.
 - `DocumentError` means a damaged or password-protected file.
+- `Reading.unreadable` is True when Firecrawl was asked and could not read this very document (a
+  scan too long for it, or a refusal that is not about the key, the credits or the rate limit).
+  Asking again is likely to fail the same way: count such answers and stop asking. Outages, wrong
+  keys and missing credits leave it False.
 - Parsers of scraped values, which never raise: `clean_text`, `clean_list`, `parse_salary`,
   `parse_posted` (relative dates too), `detect_remote`, `parse_country`, `find_date`.
 - `documents.text.storable` removes what Postgres refuses (NUL, lone surrogates). Use it on any
@@ -101,6 +105,8 @@ async def text_of(
 
 - `get(key)` returns the whole object as bytes, in memory, or None if there is no such object. Any
   other failure raises `StorageError`.
+- `put` raises `ObjectTooLargeError`, a `StorageError`, when the provider refuses that one object
+  for its size, so a run over many files can leave it out and go on.
 
 ## `lynxlib.retrieval`
 

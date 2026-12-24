@@ -17,7 +17,7 @@ import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError, ResponseStreamingError
 
 from lynxlib.core.errors import ConfigError, LynxError
-from lynxlib.storage import FileStore, StorageError, StorageSettings
+from lynxlib.storage import FileStore, ObjectTooLargeError, StorageError, StorageSettings
 
 
 def settings(**over: Any) -> StorageSettings:
@@ -187,6 +187,30 @@ async def test_a_failed_call_is_one_library_error(error: Exception, code: str) -
         assert all(part in exc.message for part in (operation, target, code))
         assert "the-secret-key" not in exc.message
         assert "the-access-key" not in exc.message
+
+
+def too_large(code: str, status: int) -> ClientError:
+    return ClientError(
+        {"Error": {"Code": code}, "ResponseMetadata": {"HTTPStatusCode": status}}, "PutObject"
+    )
+
+
+@pytest.mark.parametrize(
+    "error", [too_large("EntityTooLarge", 400), too_large("413", 413), too_large("Other", 413)]
+)
+async def test_an_object_too_large_to_put_has_its_own_error(error: ClientError) -> None:
+    with pytest.raises(ObjectTooLargeError) as caught:
+        await store(FakeS3(failing={"put_object": error})).put("a.pdf", b"x")
+    assert isinstance(caught.value, StorageError)
+    assert (caught.value.code, caught.value.http_status) == ("storage", 502)
+    assert caught.value.__cause__ is error
+
+
+async def test_only_a_put_is_too_large() -> None:
+    s3 = FakeS3(failing={"paginate": too_large("EntityTooLarge", 413)})
+    with pytest.raises(StorageError) as caught:
+        await store(s3).list_keys()
+    assert type(caught.value) is StorageError
 
 
 # --- the bucket -----------------------------------------------------------------------------------

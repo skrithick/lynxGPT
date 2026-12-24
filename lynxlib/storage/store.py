@@ -25,6 +25,18 @@ class StorageError(LynxError):
     http_status = 502
 
 
+class ObjectTooLargeError(StorageError):
+    """The provider refused this one object for its size; other calls may well succeed."""
+
+
+def _too_large(exc: BaseException) -> bool:
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return False
+    status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return status == 413 or _error_code(exc) == "EntityTooLarge"
+
+
 def _error_code(exc: BaseException | None) -> str:
     """The provider's code, or the kind of failure when it gave none."""
     response = getattr(exc, "response", None)
@@ -131,9 +143,8 @@ class FileStore:
             return request(s3)
         except (BotoCoreError, ClientError) as exc:
             # The exception's own text stays out: it can quote the endpoint or a key id.
-            raise StorageError(
-                f"Storage {operation} of '{target}' failed ({_error_code(exc)})"
-            ) from exc
+            kind = ObjectTooLargeError if operation == "put" and _too_large(exc) else StorageError
+            raise kind(f"Storage {operation} of '{target}' failed ({_error_code(exc)})") from exc
 
     def _s3(self) -> Any:
         with self._building:  # threads asking at once get the same client

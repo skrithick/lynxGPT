@@ -260,6 +260,53 @@ async def test_a_page_that_timed_out_is_retried() -> None:
         assert len(sent) == 3
 
 
+# --- documents the service cannot read -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("status", [400, 404, 413, 415, 422])
+async def test_a_refused_document_is_reported_unreadable(status: int) -> None:
+    _, reply = replies(httpx.Response(status))
+    async with converter(reply) as c:
+        reading = await c.read(SCAN)
+    assert (reading.text, reading.complete, reading.unreadable) == ("local bits", False, True)
+
+
+@pytest.mark.parametrize(
+    "answering",
+    [partial(replies, httpx.Response(408)), partial(failing, httpx.ReadTimeout)],
+    ids=["408", "read-timeout"],
+)
+async def test_a_scan_that_takes_too_long_is_unreadable(
+    answering: Callable[[], tuple[list[httpx.Request], Reply]],
+) -> None:
+    _, reply = answering()
+    async with converter(reply) as c:
+        assert (await c.read(SCAN)).unreadable
+
+
+@pytest.mark.parametrize(
+    "answering",
+    [
+        *(partial(replies, httpx.Response(s)) for s in (401, 402, 403, 429, 500, 501, 503, 520)),
+        partial(failing, httpx.ConnectError),
+        partial(failing, httpx.ConnectTimeout),
+    ],
+)
+async def test_a_failing_service_says_nothing_about_the_document(
+    answering: Callable[[], tuple[list[httpx.Request], Reply]],
+) -> None:
+    _, reply = answering()
+    async with converter(reply) as c:
+        reading = await c.read(SCAN)
+    assert (reading.complete, reading.unreadable) == (False, False)
+
+
+async def test_a_page_that_timed_out_is_not_unreadable() -> None:
+    _, reply = failing(httpx.ReadTimeout)
+    async with converter(reply) as c:
+        assert not (await c.read(replace(SCAN, convert="render"))).unreadable
+
+
 # --- retries and pacing -------------------------------------------------------------------------
 
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Self
 
 import httpx
@@ -34,6 +34,15 @@ OCR_TIMEOUT_S = 330.0  # a long scan can take Firecrawl its own limit of 300 s
 class Reading:
     text: str
     complete: bool  # False: the document still needs converting
+    # True: the service was asked and could not read this very document. It does not count in
+    # comparisons: two readings are equal when they give the same text.
+    unreadable: bool = field(default=False, compare=False)
+
+
+def _refuses_the_document(status: int) -> bool:
+    """A refusal that another document would not get: not the key, the credits, the rate limit
+    or a fault of the service."""
+    return 400 <= status < 500 and status not in (401, 402, 403, 429)
 
 
 def _report_missing_pages(url: str, metadata: object) -> None:
@@ -96,7 +105,7 @@ class Converter:
         if not self._key.get_secret_value() or self._out_of_credits:
             return Reading(doc.text, complete=False)
         try:
-            markdown = await self._scrape(doc)
+            markdown, unreadable = await self._scrape(doc)
         except Exception as exc:
             # Only the type: an error's message can quote the header that holds the key.
             log.warning(
@@ -104,7 +113,7 @@ class Converter:
             )
             return Reading(doc.text, complete=False)
         if markdown is None:
-            return Reading(doc.text, complete=False)
+            return Reading(doc.text, complete=False, unreadable=unreadable)
         # An empty answer is complete: asking again would spend credits for the same nothing.
         return Reading(markdown or doc.text, complete=True)
 
@@ -131,8 +140,9 @@ class Converter:
             body["includeTags"] = [doc.selector]
         return body
 
-    async def _scrape(self, doc: Document) -> str | None:
-        """The main content as Markdown, perhaps empty, or None if Firecrawl did not answer."""
+    async def _scrape(self, doc: Document) -> tuple[str | None, bool]:
+        """The main content as Markdown, perhaps empty, or None if Firecrawl did not give it, and
+        then whether it could not read this document."""
         body = self._body(doc)
         key = self._key.get_secret_value()
         headers = {"Authorization": f"Bearer {key}"}
@@ -145,7 +155,7 @@ class Converter:
                 # Paced here, not before the slot, or a turn is spent while still queueing.
                 await self._pacer.acquire()
                 if self._out_of_credits:  # found out while this one waited
-                    return None
+                    return None, False
                 try:
                     response = await self._client.post(
                         FIRECRAWL_URL, json=body, headers=headers, timeout=timeout
@@ -159,7 +169,7 @@ class Converter:
                         markdown = storable(data.get("markdown") or "").strip()
                         log.info("convert.done", "Converted", url=doc.url, chars=len(markdown))
                         _report_missing_pages(doc.url, data.get("metadata"))
-                        return markdown
+                        return markdown, False
                     if status == 402:
                         if not self._out_of_credits:
                             self._out_of_credits = True
@@ -169,7 +179,7 @@ class Converter:
                                 url=doc.url,
                                 status=status,
                             )
-                        return None
+                        return None, False
                     if status not in RETRY_STATUSES:
                         reason = response.text.replace(key, "***")[:200]
                         log.warning(
@@ -179,7 +189,7 @@ class Converter:
                             status=status,
                             reason=reason,
                         )
-                        return None
+                        return None, _refuses_the_document(status)
                     retry_after = response.headers.get("retry-after", "")
                     wait = (
                         min(float(retry_after), MAX_RETRY_AFTER_S)
@@ -195,7 +205,7 @@ class Converter:
                     status=status,
                     reason="the scan took too long",
                 )
-                return None
+                return None, True
             if attempt < MAX_ATTEMPTS:
                 log.info(
                     "convert.retry",
@@ -213,4 +223,4 @@ class Converter:
             status=status,
             reason=f"gave up after {MAX_ATTEMPTS} attempts",
         )
-        return None
+        return None, False
