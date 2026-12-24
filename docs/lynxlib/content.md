@@ -160,8 +160,8 @@ async def ask(deps: Deps, question: str) -> Answer:
   by what a follow-up means instead ("any more of those?"), pass `extra_hits_take_query=True`: it
   is then given the query that is searched for (the rewritten follow-up; the question itself where
   nothing was rewritten or the rewrite failed).
-- Two answerers of one corpus that differ only in `extra_hits` need different prompts or names, or
-  they share cached answers.
+- Two answerers of one corpus that differ only in `extra_hits` or `extra_hits_take_query` need
+  different prompts or names, or they share cached answers.
 - A follow-up costs one extra small call, to rewrite it. The caller passes the history; the server
   keeps none.
 - Run one writing command per corpus at a time: wrap it in `db.exclusive` (see

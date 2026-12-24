@@ -1,17 +1,24 @@
-"""The NITT app's open routes, and the server that mounts them."""
+"""The NITT app's routes, and the server that mounts them."""
 
 from __future__ import annotations
 
 import importlib
+import logging
 import runpy
 import sys
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 import uvicorn
+from botocore.exceptions import ClientError
+from ingest_fakes import World, page, paragraph
+from pydantic import SecretStr
+from sqlalchemy import text
 from test_answers import (
     FEES,
+    NOW,
     QUESTION,
     add_notice,
     add_page,
@@ -21,10 +28,20 @@ from test_answers import (
     nitt_of,
     stored,
 )
+from test_operations import Files
 
+from lynxlib.cache import Cache
+from lynxlib.core.clock import FixedClock
+from lynxlib.core.errors import LLM_UNAVAILABLE, LLMQuotaError
+from lynxlib.core.log import JsonFormatter
+from lynxlib.crawl import CrawlResult, read_sitemap
 from lynxlib.db import Database
+from lynxlib.deps import Deps, Settings
 from lynxlib.llm.fake import FakeLLM
+from lynxlib.storage import FileStore
+from nitt import operations
 from nitt.app import Nitt
+from nitt.ingest import IngestSummary, SiteIngestSummary
 from nitt.models import NoticeVersion
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -197,6 +214,247 @@ async def test_text_that_cannot_be_encoded_does_not_fail(db: Database) -> None:
     assert reply.status_code == 200
 
 
+# --- the admin's routes -----------------------------------------------------------------------
+
+TOKEN = "let-me-in"
+GUARDED = {
+    "/ingest": "update_notices",
+    "/ingest/site": "update_site",
+    "/crawl": "crawl",
+    "/flush": "flush",
+}
+OPEN = [
+    ("POST", "/query"),
+    ("GET", "/notices"),
+    ("GET", "/notices/1"),
+    ("GET", "/pages"),
+    ("GET", "/pages/1"),
+]
+ANSWERS = {
+    "/ingest": IngestSummary(new=1, changed=2, unchanged=3, failed=4),
+    "/ingest/site": SiteIngestSummary(scraped=1, unchanged=2, skipped=3, failed=4),
+    "/crawl": operations.CrawlSummary(pages_found=5),
+    "/flush": operations.FlushSummary(tables_cleared=["notice"], objects_removed=6),
+}
+
+
+async def call(nitt: Nitt, method: str, path: str, token: str | None = TOKEN) -> httpx.Response:
+    headers = {} if token is None else {"X-Admin-Token": token}
+    body = {"question": QUESTION} if path == "/query" else None
+    async with client_of(nitt) as client:
+        return await client.request(method, path, headers=headers, json=body)
+
+
+def unreachable(database: Database, admin_token: str = TOKEN) -> Nitt:
+    """An app whose every part refuses to be used, but for the database given."""
+
+    def refuse() -> Any:
+        raise AssertionError("opened")
+
+    settings = Settings(admin_token=admin_token)
+    deps = Deps(settings, database, Cache.disabled(), FakeLLM(), FixedClock(NOW))
+    return Nitt(deps, store=FileStore(settings, client=object()), fetcher=refuse, converter=refuse)
+
+
+def admin_world(db: Database, tmp_path: Path) -> tuple[World, Nitt]:
+    """An app on the ingestion's fakes, with the token set."""
+    world = World(db, tmp_path)
+    world.bucket = Files()
+    nitt = world.nitt()
+    nitt.deps.settings = nitt.deps.settings.model_copy(update={"admin_token": SecretStr(TOKEN)})
+    return world, nitt
+
+
+@pytest.fixture
+def ran(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, tuple[Any, ...], dict[str, Any]]]:
+    """Stands in for the four operations, noting which ran and with what."""
+    calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+    for path, name in GUARDED.items():
+
+        async def operation(*args: Any, _name: str = name, _path: str = path, **kwargs: Any) -> Any:
+            calls.append((_name, args, kwargs))
+            return ANSWERS[_path]
+
+        monkeypatch.setattr(operations, name, operation)
+    return calls
+
+
+@pytest.mark.parametrize("path", GUARDED)
+@pytest.mark.parametrize(
+    ("configured", "sent", "status"),
+    [("", None, 403), ("", TOKEN, 403), (TOKEN, None, 401), (TOKEN, "wrong", 401)],
+    ids=["off", "off, with a token", "no token", "wrong token"],
+)
+async def test_a_refused_call_runs_and_opens_nothing(
+    ran: list[Any], path: str, configured: str, sent: str | None, status: int
+) -> None:
+    nitt = unreachable(Database.unconfigured(), configured)
+    reply = await call(nitt, "POST", path, sent)
+    assert reply.status_code == status
+    assert ran == []
+
+
+@pytest.mark.parametrize("path", GUARDED)
+async def test_the_token_runs_the_operation_and_returns_its_summary(
+    ran: list[Any], path: str
+) -> None:
+    nitt = unreachable(Database.unconfigured())
+    reply = await call(nitt, "POST", path)
+    assert reply.status_code == 200
+    assert reply.json() == ANSWERS[path].model_dump()
+    assert ran == [(GUARDED[path], (nitt,), {})]
+
+
+@pytest.mark.parametrize("path", GUARDED)
+async def test_an_update_started_during_another_is_409(
+    db: Database, tmp_path: Path, path: str
+) -> None:
+    world, nitt = admin_world(db, tmp_path)
+    async with db.exclusive(operations.LOCK):
+        reply = await call(nitt, "POST", path)
+    assert reply.status_code == 409
+    assert reply.json() == {
+        "error": {"code": "conflict", "message": "NITT update is already running"}
+    }
+    assert world.site.asked == []
+
+
+async def test_the_routes_update_and_flush_what_the_open_ones_show(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def crawl_site(*args: Any, **kwargs: Any) -> CrawlResult:
+        return CrawlResult(pages=read_sitemap(nitt.settings.nitt_sitemap_path), new=0)
+
+    monkeypatch.setattr(operations, "crawl_site", crawl_site)
+    world, nitt = admin_world(db, tmp_path)
+    world.site.notices(world.site.put("/n/exam", page(paragraph("the examinations"), "Exams")))
+    world.map(world.site.put("/home/hostel/", page(paragraph("the hostels"), "Hostels")))
+
+    assert (await call(nitt, "POST", "/crawl")).json() == {"pages_found": 1}
+    assert (await call(nitt, "POST", "/ingest/site")).json() == {
+        "scraped": 1,
+        "unchanged": 0,
+        "skipped": 0,
+        "failed": 0,
+    }
+    assert (await call(nitt, "POST", "/ingest")).json() == {
+        "new": 1,
+        "changed": 0,
+        "unchanged": 0,
+        "failed": 0,
+    }
+    assert [n["title"] for n in (await call(nitt, "GET", "/notices")).json()] == ["Exams"]
+    files = len(world.bucket.objects)
+
+    flushed = (await call(nitt, "POST", "/flush")).json()
+
+    assert set(flushed) == set(operations.FlushSummary.model_fields)
+    assert flushed["tables_cleared"] == ["chunk", "noticeversion", "notice", "sitepage"]
+    assert (flushed["objects_removed"], flushed["sitemap_reset"]) == (files, True)
+    assert flushed["storage_error"] is None
+    assert (await call(nitt, "GET", "/notices")).json() == []
+
+
+async def test_storage_that_is_down_gives_no_provider_text(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, nitt = admin_world(db, tmp_path)
+    assert isinstance(world.bucket, Files)
+    world.bucket.down = True
+    flushed = await call(nitt, "POST", "/flush")
+    assert flushed.status_code == 200
+    assert flushed.json()["storage_error"].endswith("failed (AccessDenied)")
+    assert "PROVIDER-WORDS" not in flushed.text
+
+    def refuse(**kwargs: Any) -> None:
+        error = {"Error": {"Code": "AccessDenied", "Message": "PROVIDER-WORDS"}}
+        raise ClientError(error, "HeadBucket")
+
+    monkeypatch.setattr(world.bucket, "head_bucket", refuse)
+    for path in ("/ingest", "/ingest/site"):
+        reply = await call(nitt, "POST", path)
+        assert reply.status_code == 502
+        assert reply.json()["error"]["code"] == "storage"
+        assert "PROVIDER-WORDS" not in reply.text
+
+
+async def test_a_model_outage_during_an_update_gives_the_fixed_message(
+    db: Database, tmp_path: Path
+) -> None:
+    world, nitt = admin_world(db, tmp_path)
+    world.site.notices(world.site.put("/n/exam", page(paragraph("the examinations"), "Exams")))
+    world.llm.fail = LLMQuotaError("PROVIDER-WORDS")
+    reply = await call(nitt, "POST", "/ingest")
+    assert reply.status_code == 429
+    assert reply.json() == {"error": {"code": "llm_quota", "message": LLM_UNAVAILABLE}}
+
+
+INTERNAL = {"error": {"code": "internal", "message": "internal server error"}}
+EVERY_ROUTE = [*OPEN, *(("POST", path) for path in GUARDED)]
+
+
+@pytest.mark.parametrize(("method", "path"), EVERY_ROUTE)
+async def test_a_database_that_went_away_shows_no_driver_text(method: str, path: str) -> None:
+    url = "postgresql://user:hunter2@127.0.0.1:1/nothing"
+    database = Database.from_settings(Settings(database_url=url))
+    try:
+        reply = await call(unreachable(database), method, path)
+    finally:
+        await database.dispose()
+    assert (reply.status_code, reply.json()) == (500, INTERNAL)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"), [("GET", "/notices"), ("GET", "/notices/1"), ("POST", "/flush")]
+)
+async def test_a_failed_statement_shows_no_sql(db: Database, method: str, path: str) -> None:
+    async with db.session() as s:
+        await s.execute(text("ALTER TABLE notice RENAME TO moved"))  # rolled back with the test
+        await s.commit()
+    reply = await call(unreachable(db), method, path)
+    assert (reply.status_code, reply.json()) == (500, INTERNAL)
+
+
+@pytest.mark.parametrize(("method", "path"), OPEN)
+async def test_anyone_is_not_told_which_setting_is_missing(
+    caplog: pytest.LogCaptureFixture, method: str, path: str
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="lynx"):
+        reply = await call(unreachable(Database.unconfigured()), method, path, None)
+    assert reply.status_code == 503
+    assert reply.json() == {
+        "error": {
+            "code": "config",
+            "message": "This is unavailable at the moment; try again later",
+        }
+    }
+    assert any("DATABASE_URL" in JsonFormatter().format(r) for r in caplog.records)
+
+
+@pytest.mark.parametrize("path", GUARDED)
+async def test_the_admin_is_told_which_setting_is_missing(path: str) -> None:
+    reply = await call(unreachable(Database.unconfigured()), "POST", path)
+    assert reply.status_code == 503
+    assert "DATABASE_URL" in reply.json()["error"]["message"]
+
+
+async def test_the_schema_has_the_earlier_backend_s_summaries() -> None:
+    async with client_of(unreachable(Database.unconfigured())) as client:
+        schema = (await client.get("http://test/api/openapi.json")).json()
+    fields = {
+        "/ingest": {"new", "changed", "unchanged", "failed"},
+        "/ingest/site": {"scraped", "unchanged", "skipped", "failed"},
+        "/crawl": {"pages_found"},
+        "/flush": {"tables_cleared", "objects_removed", "storage_error", "sitemap_reset"},
+    }
+    for path, expected in fields.items():
+        route = schema["paths"][f"/api/nitt{path}"]["post"]
+        assert "requestBody" not in route
+        assert [p["name"] for p in route["parameters"]] == ["x-admin-token"]
+        ref = route["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
+        assert expected <= set(schema["components"]["schemas"][ref.rsplit("/", 1)[1]]["properties"])
+
+
 # --- server.py ------------------------------------------------------------------------------
 
 
@@ -215,6 +473,10 @@ async def test_the_server_imports_without_a_database_or_a_key() -> None:
             ("/api/nitt/notices/{notice_id}", "get"),
             ("/api/nitt/pages", "get"),
             ("/api/nitt/pages/{page_id}", "get"),
+            ("/api/nitt/ingest", "post"),
+            ("/api/nitt/ingest/site", "post"),
+            ("/api/nitt/crawl", "post"),
+            ("/api/nitt/flush", "post"),
         }
     finally:
         await server.app.state.deps.aclose()

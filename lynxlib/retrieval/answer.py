@@ -66,8 +66,8 @@ class Answerer:
     come before the search's own. It is given the question as asked, or with
     `extra_hits_take_query` the query that is searched for, which for a follow-up is the
     rewritten one. Days are those of `tz`.
-    `extra_hits` is not in the cache key: answerers of one corpus that differ in it need
-    different corpus names or prompts.
+    Neither `extra_hits` nor `extra_hits_take_query` is in the cache key: answerers of one corpus
+    that differ in either need different corpus names or prompts.
     """
 
     def __init__(

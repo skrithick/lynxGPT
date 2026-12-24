@@ -2,22 +2,35 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 
-from lynxlib.core.errors import LLM_UNAVAILABLE, LLMDisabledError, NotFound, ServiceUnavailable
+from lynxlib.core.errors import (
+    LLM_UNAVAILABLE,
+    ConfigError,
+    LLMDisabledError,
+    NotFound,
+    ServiceUnavailable,
+)
+from lynxlib.core.log import get_logger
 from lynxlib.db import Base
 from lynxlib.documents.text import storable
 from lynxlib.retrieval import Turn as EarlierTurn
 from lynxlib.retrieval.history import HISTORY_TURNS
-from nitt import models
+from lynxlib.web.guards import require_admin_token
+from nitt import models, operations
 from nitt.answers import NEWEST_NOTICES, build_answerer
 from nitt.app import Nitt
+from nitt.ingest import IngestSummary, SiteIngestSummary
 
+log = get_logger("nitt.routes")
+
+UNAVAILABLE = "This is unavailable at the moment; try again later"
 QUESTION_CHARS = 1_000
 _SOURCE_TYPES = {"notices": "notice", "site_pages": "page"}
 
@@ -112,9 +125,25 @@ class SitePage(_Row):
     last_scraped_at: datetime
 
 
+async def _for_anyone(request: Request) -> AsyncIterator[None]:
+    """For the open routes: what an error says about the server's setup stays in the log."""
+    try:
+        yield
+    except (ConfigError, LLMDisabledError) as exc:
+        log.error(
+            "api.not_set_up",
+            "A request could not be served",
+            path=request.url.path,
+            reason=exc.message,
+        )
+        message = LLM_UNAVAILABLE if isinstance(exc, LLMDisabledError) else UNAVAILABLE
+        raise ServiceUnavailable(message, code=exc.code) from exc
+
+
 def router(nitt: Nitt) -> APIRouter:
     """The routes of one `Nitt`, to be mounted under a prefix."""
-    routes = APIRouter(tags=["nitt"])
+    anyone = APIRouter(dependencies=[Depends(_for_anyone)])
+    admin = APIRouter(dependencies=[Depends(require_admin_token)])
     answerer = build_answerer(nitt)
     db = nitt.deps.db
 
@@ -127,26 +156,23 @@ def router(nitt: Nitt) -> APIRouter:
             raise NotFound(missing)
         return row
 
-    @routes.post("/query", response_model=QueryResponse)
+    @anyone.post("/query", response_model=QueryResponse)
     async def query(body: QueryRequest) -> QueryResponse:
         history = [
             EarlierTurn(t.question, t.answer) for t in body.history if t.question or t.answer
         ]
-        try:
-            answer = await answerer.ask(body.question, history)
-        except LLMDisabledError as exc:  # its message names a setting, which is not for students
-            raise ServiceUnavailable(LLM_UNAVAILABLE, code=exc.code) from exc
+        answer = await answerer.ask(body.question, history)
         sources = [
             Source(type=_SOURCE_TYPES[c.source], title=c.title, url=c.url) for c in answer.sources
         ]
         return QueryResponse(answer=answer.text, sources=sources)
 
-    @routes.get("/notices", response_model=list[Notice])
+    @anyone.get("/notices", response_model=list[Notice])
     async def notices() -> Any:
         async with db.read() as s:
             return list(await s.scalars(select(models.Notice).order_by(*NEWEST_NOTICES)))
 
-    @routes.get("/notices/{notice_id}", response_model=NoticeDetail)
+    @anyone.get("/notices/{notice_id}", response_model=NoticeDetail)
     async def notice(notice_id: int) -> Any:
         found = await find(models.Notice, notice_id, "Notice not found")
         versions = (
@@ -157,15 +183,34 @@ def router(nitt: Nitt) -> APIRouter:
         async with db.read() as s:
             return {"notice": found, "versions": list(await s.scalars(versions))}
 
-    @routes.get("/pages", response_model=list[SitePage])
+    @anyone.get("/pages", response_model=list[SitePage])
     async def pages() -> Any:
         # An ingest dates every page it saw, so pages of one run tie: the later added one first.
         newest = (models.SitePage.last_scraped_at.desc(), models.SitePage.id.desc())
         async with db.read() as s:
             return list(await s.scalars(select(models.SitePage).order_by(*newest)))
 
-    @routes.get("/pages/{page_id}", response_model=SitePage)
+    @anyone.get("/pages/{page_id}", response_model=SitePage)
     async def page(page_id: int) -> Any:
         return await find(models.SitePage, page_id, "Page not found")
 
+    @admin.post("/ingest")
+    async def ingest() -> IngestSummary:
+        return await operations.update_notices(nitt)
+
+    @admin.post("/ingest/site")
+    async def ingest_site() -> SiteIngestSummary:
+        return await operations.update_site(nitt)
+
+    @admin.post("/crawl")
+    async def crawl() -> operations.CrawlSummary:
+        return await operations.crawl(nitt)
+
+    @admin.post("/flush")
+    async def flush() -> operations.FlushSummary:
+        return await operations.flush(nitt)
+
+    routes = APIRouter(tags=["nitt"])
+    routes.include_router(anyone)
+    routes.include_router(admin)
     return routes

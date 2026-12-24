@@ -354,6 +354,23 @@ async def test_another_error_is_counted_and_the_rest_goes_on(world: World) -> No
     assert [n.canonical_url for n in await world.rows(Notice)] == [urls[0], urls[2]]
 
 
+async def test_case_and_spacing_alone_do_not_embed_an_incomplete_notice_again(
+    world: World,
+) -> None:
+    link = "<a href='/f/a.pdf'>A</a>"
+    url = world.site.put("/n/1", page(f"<p>{'The fees are due. ' * 12}</p>{link}"))
+    world.site.put("/f/a.pdf", scan_pdf("a scan"))
+    world.site.notices(url)
+    world.key = ""
+    assert await run(world) == summary(new=1)
+    done = (len(world.llm.calls), len(world.bucket.puts))
+
+    world.site.put("/n/1", page(f"<p>{'THE  fees are DUE. ' * 12}</p>{link}"))
+
+    assert await run(world) == summary(unchanged=1)
+    assert (len(world.llm.calls), len(world.bucket.puts)) == done
+
+
 # --- conversions --------------------------------------------------------------------------
 
 

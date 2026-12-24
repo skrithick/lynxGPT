@@ -121,9 +121,23 @@ def queries(llm: FakeLLM, question: str) -> list[Any]:
 
 
 def test_the_wording_is_the_earlier_backend_s() -> None:
-    assert PROMPT.system.startswith("You are LinksGPT, an assistant answering questions about")
-    assert PROMPT.system.endswith("list them strictly newest first by date, each with its date.")
-    assert PROMPT.rewrite.startswith("Rewrite the user's last question as one standalone search")
+    assert PROMPT.system == (
+        "You are LinksGPT, an assistant answering questions about NIT Trichy using only the "
+        "numbered context passages provided below. Format your answer in Markdown: use short "
+        "paragraphs, bullet points when listing multiple items (notices, dates, deadlines), "
+        "and bold key terms like dates and deadlines. Cite passages inline like [1], [2], "
+        "but only the passages a statement is actually taken from: you may read every passage "
+        "for context, but never cite one you didn't draw the answer from. "
+        "If the passages don't contain the answer, say so plainly in one sentence — never "
+        "answer from general knowledge, and never invent a citation number you weren't given. "
+        'Passages starting with "Notice, issued <date>" are official NIT Trichy notices or '
+        "circulars; refer to them by title, without that label. When asked for recent or latest "
+        "notices, list them strictly newest first by date, each with its date."
+    )
+    assert PROMPT.rewrite == (
+        "Rewrite the user's last question as one standalone search query about NIT Trichy, using "
+        "the conversation only to resolve what it refers to. Reply with the query only."
+    )
     assert PROMPT.no_answer == "I don't have enough information to answer that."
 
 

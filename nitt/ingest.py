@@ -318,7 +318,9 @@ async def ingest_notices(nitt: Nitt, *, redo_scans: bool = False) -> IngestSumma
                 NoticeVersion.notice_id == notice_id, NoticeVersion.version_no == number
             )
             async with nitt.deps.db.read() as s:
-                return await s.scalar(query) == text
+                stored = await s.scalar(query)
+            # As the change hash compares: case and spacing alone are no new text.
+            return stored is not None and content_hash(stored) == content_hash(text)
 
         async def save(url: str, download: _Download) -> str:
             notice_id, stored, versions = known.get(url, (None, None, 0))

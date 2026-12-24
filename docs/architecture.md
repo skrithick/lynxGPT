@@ -1,6 +1,6 @@
 # Architecture
 
-Status: `lynxlib` is built. `server.py` serves the open routes of the NITT app; the rest is
+Status: `lynxlib` is built. `server.py` serves the routes of the NITT app; the rest is
 planned. `docs/nitt.md` has the plan of the NITT app and `docs/jobs-api.md` the routes of the Jobs app.
 The rules are in `docs/guidelines.md`.
 
