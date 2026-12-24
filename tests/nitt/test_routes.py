@@ -5,7 +5,10 @@ from __future__ import annotations
 import importlib
 import logging
 import runpy
+import subprocess
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -436,6 +439,118 @@ async def test_the_admin_is_told_which_setting_is_missing(path: str) -> None:
     reply = await call(unreachable(Database.unconfigured()), "POST", path)
     assert reply.status_code == 503
     assert "DATABASE_URL" in reply.json()["error"]["message"]
+
+
+def withheld(caplog: pytest.LogCaptureFixture) -> str:
+    """What the route logged of an error whose words it did not send."""
+    records = [r for r in caplog.records if r.__dict__["lynx"][1] == "api.error_withheld"]
+    return " ".join(JsonFormatter().format(r) for r in records)
+
+
+async def test_a_list_that_cannot_be_reached_shows_no_system_text(
+    db: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    world, nitt = admin_world(db, tmp_path)
+
+    def fail(self: object, request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("[SSL: INJECTED-WORDS] certificate verify failed")
+
+    monkeypatch.setattr(type(world.site), "__call__", fail)
+
+    reply = await call(nitt, "POST", "/ingest")
+
+    assert reply.status_code == 502
+    assert reply.json() == {
+        "error": {"code": "fetch_unreachable", "message": "The institute's site could not be read"}
+    }
+    assert "INJECTED-WORDS" in withheld(caplog)
+
+
+@pytest.mark.parametrize(
+    "child",
+    [
+        "print('File /srv/app/INJECTED-WORDS.py, line 3', file=sys.stderr); sys.exit(1)",
+        "import json; reply = {'error': 'OSError(INJECTED-WORDS)'};"
+        " print('LYNX_CRAWL_RESULT ' + json.dumps(reply)); sys.exit(1)",
+    ],
+    ids=["its last line", "its reply"],
+)
+async def test_a_crawl_that_fails_shows_no_process_text(
+    db: Database,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    child: str,
+) -> None:
+    _, nitt = admin_world(db, tmp_path)
+
+    def start() -> subprocess.Popen[str]:
+        return subprocess.Popen(
+            [sys.executable, "-c", f"import sys; sys.stdin.read(); {child}"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+        )
+
+    monkeypatch.setattr("lynxlib.crawl.run._start", start)
+
+    reply = await call(nitt, "POST", "/crawl")
+
+    assert reply.status_code == 502
+    assert reply.json() == {
+        "error": {"code": "crawl", "message": "The crawl failed; see the server's log"}
+    }
+    assert "INJECTED-WORDS" in withheld(caplog)
+
+
+@pytest.mark.parametrize("path", ["/ingest", "/ingest/site"])
+async def test_a_database_lost_during_an_ingest_gives_the_fixed_message(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    world, nitt = admin_world(db, tmp_path)
+    world.site.notices(world.site.put("/n/exam", page(paragraph("the examinations"), "Exams")))
+    world.map(world.site.put("/home/hostel/", page(paragraph("the hostels"), "Hostels")))
+    lost: list[bool] = []
+
+    def lose() -> None:  # at the first embedding, so with the lock taken and the run under way
+        lost.append(True)
+        world.lose_database(monkeypatch)
+
+    world.llm.on_call = lose
+
+    reply = await call(nitt, "POST", path)
+
+    assert lost
+    assert reply.status_code == 503
+    assert reply.json() == {
+        "error": {
+            "code": "unavailable",
+            "message": "The database is unavailable; the run was stopped",
+        }
+    }
+
+
+async def test_a_database_lost_during_a_flush_shows_no_driver_text(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, nitt = admin_world(db, tmp_path)
+    exclusive = db.exclusive
+
+    @asynccontextmanager
+    async def lose_after(name: str) -> AsyncIterator[None]:
+        async with exclusive(name):
+            world.lose_database(monkeypatch)
+            yield
+
+    monkeypatch.setattr(db, "exclusive", lose_after)
+
+    reply = await call(nitt, "POST", "/flush")
+
+    assert (reply.status_code, reply.json()) == (500, INTERNAL)
 
 
 async def test_the_schema_has_the_earlier_backend_s_summaries() -> None:

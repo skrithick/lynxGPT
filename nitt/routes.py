@@ -14,12 +14,14 @@ from lynxlib.core.errors import (
     LLM_UNAVAILABLE,
     ConfigError,
     LLMDisabledError,
+    LynxError,
     NotFound,
-    ServiceUnavailable,
 )
 from lynxlib.core.log import get_logger
+from lynxlib.crawl import CrawlError
 from lynxlib.db import Base
 from lynxlib.documents.text import storable
+from lynxlib.fetch import FetchError
 from lynxlib.retrieval import Turn as EarlierTurn
 from lynxlib.retrieval.history import HISTORY_TURNS
 from lynxlib.web.guards import require_admin_token
@@ -31,6 +33,8 @@ from nitt.ingest import IngestSummary, SiteIngestSummary
 log = get_logger("nitt.routes")
 
 UNAVAILABLE = "This is unavailable at the moment; try again later"
+SITE_UNREADABLE = "The institute's site could not be read"
+CRAWL_FAILED = "The crawl failed; see the server's log"
 QUESTION_CHARS = 1_000
 _SOURCE_TYPES = {"notices": "notice", "site_pages": "page"}
 
@@ -125,25 +129,44 @@ class SitePage(_Row):
     last_scraped_at: datetime
 
 
+def _withheld(request: Request, exc: LynxError, message: str) -> LynxError:
+    """`exc` as the caller gets it: its code and status, with `message`. Its own is only logged."""
+    log.error(
+        "api.error_withheld",
+        "An error's detail was kept from the caller",
+        path=request.url.path,
+        code=exc.code,
+        reason=exc.message,
+    )
+    error = LynxError(message, code=exc.code)
+    error.http_status = exc.http_status
+    return error
+
+
 async def _for_anyone(request: Request) -> AsyncIterator[None]:
     """For the open routes: what an error says about the server's setup stays in the log."""
     try:
         yield
     except (ConfigError, LLMDisabledError) as exc:
-        log.error(
-            "api.not_set_up",
-            "A request could not be served",
-            path=request.url.path,
-            reason=exc.message,
-        )
         message = LLM_UNAVAILABLE if isinstance(exc, LLMDisabledError) else UNAVAILABLE
-        raise ServiceUnavailable(message, code=exc.code) from exc
+        raise _withheld(request, exc, message) from exc
+
+
+async def _for_admin(request: Request) -> AsyncIterator[None]:
+    """For the admin's routes: what the site, the network or the crawl's process said stays in
+    the log. Errors in this server's own words, such as a missing setting, are passed on."""
+    try:
+        yield
+    except (FetchError, CrawlError) as exc:
+        message = CRAWL_FAILED if isinstance(exc, CrawlError) else SITE_UNREADABLE
+        raise _withheld(request, exc, message) from exc
 
 
 def router(nitt: Nitt) -> APIRouter:
     """The routes of one `Nitt`, to be mounted under a prefix."""
     anyone = APIRouter(dependencies=[Depends(_for_anyone)])
-    admin = APIRouter(dependencies=[Depends(require_admin_token)])
+    # In this order: a refused caller gets no further than the token.
+    admin = APIRouter(dependencies=[Depends(require_admin_token), Depends(_for_admin)])
     answerer = build_answerer(nitt)
     db = nitt.deps.db
 
