@@ -10,15 +10,16 @@ page of `docs/lynxlib/` that covers what you are working on.
 | --- | --- |
 | [guidelines](docs/guidelines.md) | always: how apps use the library, and how to extend it |
 | [architecture](docs/architecture.md) | adding an app, a route, a table or `server.py` |
-| [NITT plan](docs/nitt.md) | working on the NITT app |
+| [NITT app](docs/nitt.md) | working on the NITT app, or running it |
 | [Jobs API](docs/jobs-api.md) | working on the Jobs app's routes |
 
 ## State of the repository
 
-- `lynxlib/`: the shared library. Complete, and all there is so far.
-- `migrations/`: Alembic migrations. `tests/`: the library's tests, and shared fixtures.
-- Two apps will use the library: `nitt/` (institute data) and `jobs/`, served by one `server.py` on
-  one port under `/api/nitt` and `/api/jobs`. They do not exist yet. Do not assume they do.
+- `lynxlib/`: the shared library.
+- `nitt/`: the NITT app (institute data). `server.py` serves it under `/api/nitt`.
+- `jobs/`: the second app, to be mounted beside it under `/api/jobs`. It does not exist yet. Do not
+  assume it does. Account routes (`/api/auth`) do not exist either.
+- `migrations/`: Alembic migrations. `tests/`: `lynxlib/`, `nitt/` and shared fixtures.
 - There is no frontend, no Docker and no admin dashboard here. Do not add them unasked.
 
 ## Rules in short
@@ -68,7 +69,8 @@ page of `docs/lynxlib/` that covers what you are working on.
 | have a model explore a site and write its scraper | `lynxlib.agent` | scraping |
 | queue failures for a person | `lynxlib.review` | scraping |
 
-Every environment variable is in [settings](docs/lynxlib/settings.md). How to test, and what fakes
+The library's environment variables are in [settings](docs/lynxlib/settings.md); an app's own are
+on its page. How to test, and what fakes
 exist, is in [testing](docs/lynxlib/testing.md).
 
 ### Two pairs that are easy to confuse
@@ -91,6 +93,7 @@ uv run playwright install chromium       # once, for browser scripts, the agent 
 uv run pytest tests/lynxlib/test_cache.py    # one file; the whole suite takes many minutes
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 uv run lynx --help
+uv run python server.py                   # the web server, on 127.0.0.1:8000
 uv run lynx db upgrade                   # writes to DATABASE_URL; works from the repository only
 ```
 
@@ -112,7 +115,7 @@ uv run lynx db upgrade                   # writes to DATABASE_URL; works from th
 
 ## Not proven yet
 
-Tests cover all of the library, but with fakes and local servers. Never run against the real
-thing so far: a model provider (chat and embeddings), OCR, the bucket, SMTP, a crawl of a live site,
+Tests cover the library and the NITT app, but with fakes and local servers. Never run against
+the real thing so far: a model provider (chat and embeddings), OCR, the bucket, SMTP, a crawl of a live site,
 the agent on a live site. Expect to adjust when they first are. Known limits are listed at the end of
 each page.

@@ -4,8 +4,9 @@ Status: planned for this repository. This page fixes only the routes; how the ap
 whoever builds it, within `docs/guidelines.md`.
 
 Everything of the Jobs app is under `/api/jobs`, so that it shares a port with the NITT app without
-clashes. Account routes are shared by all apps, under `/api/auth`. "Before" is the path in the
-standalone Jobs backend; bodies and answers stay as they were there unless noted.
+clashes. Account routes are to be shared by all apps, under `/api/auth`; they are not built yet.
+"Before" is the path in the standalone Jobs backend; bodies and answers stay as they were there
+unless noted.
 
 All routes need a signed-in user (`Authorization: Bearer <token>`), except register and login.
 
@@ -58,7 +59,7 @@ taken for a job.
 
 ## Not carried over
 
-- `/api/notices/*`: it passed requests on to the NITT backend. Both now run in one process, and a
+- `/api/notices/*`: it passed requests on to the NITT backend. Both are to run in one process, and a
   frontend calls `/api/nitt` itself.
 - `/api/admin/*`: there is no admin dashboard for now. Operators use commands.
 - `/api/me/resume`: it was never implemented.

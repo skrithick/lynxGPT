@@ -1,40 +1,164 @@
-# NITT app: plan
+# NITT app
 
-Status: planned, not built. It does everything the earlier NITT backend (the `geese` repository) did, as
-a thin app on `lynxlib`, with less model use. It adds only an answer cache and an admin token. Where
-this page and the library differ by then, follow the library's pages.
+Answers questions from the notices and site pages of nitt.edu, and lists them. It is built on
+`lynxlib`, in `nitt/`, and served by `server.py` under `/api/nitt`. Setup, settings and how to
+start the server are in the [README](../README.md). Coming from the earlier backend (geese)? Read
+[switching](#switching-from-the-earlier-backend-geese) first.
 
-Read `docs/guidelines.md` and `docs/architecture.md` first.
+Nothing has run against the real services yet (model, OCR, bucket, nitt.edu itself): tests use
+fakes. Start with a small `--max-pages` and check one scan of more than 10 pages.
 
 ## Routes, under `/api/nitt`
 
 | Route | Access | Body → answer |
 | --- | --- | --- |
 | `POST /query` | open | `{question, history: [{question, answer}]}` → `{answer, sources: [{type, title, url}]}` |
-| `GET /notices` | open | notices, newest first |
-| `GET /notices/{id}` | open | `{notice, versions}` |
-| `GET /pages`, `GET /pages/{id}` | open | site pages, newest first |
-| `POST /crawl` | admin token | `{pages_found}` |
+| `GET /notices` | open | all notices, newest first by publication date, undated last |
+| `GET /notices/{id}` | open | `{notice, versions}`, versions with their text, oldest first |
+| `GET /pages`, `GET /pages/{id}` | open | site pages, last checked first |
+| `POST /crawl` | admin token | `{pages_found}`: the size of the whole sitemap |
 | `POST /ingest` | admin token | notices: `{new, changed, unchanged, failed}` |
 | `POST /ingest/site` | admin token | pages: `{scraped, unchanged, skipped, failed}` |
-| `POST /flush` | admin token | what was deleted |
+| `POST /flush` | admin token | `{tables_cleared, objects_removed, storage_error, sitemap_reset}` |
 
-- `type` of a source is `notice` or `page`.
-- A question has 1 to 1,000 characters. The history may have any length: only the last 3 turns are read,
-  so a long chat never fails.
-- An update started while another runs is refused with 409.
+- The admin token is the `X-Admin-Token` header, equal to `ADMIN_TOKEN`.
+- The routes take no options: `--max-pages` and `--redo-scans` exist only as commands.
+- `type` of a source is `notice` or `page`. Times are UTC, written without a time zone.
+- A question has 1 to 1,000 characters. The history may have any length: only the last 3 turns are
+  read, and a turn that is odd or incomplete is read as far as it goes.
+- A `current_hash` or `content_hash` that starts with `incomplete:` marks a document that still
+  needs converting.
+
+The flush answer is 200 even when it could not do everything. The tables are cleared in any case.
+
+- `sitemap_reset: false`: the sitemap file could not be emptied.
+- `storage_error` not null: stored files may be left.
+- `objects_removed`: how many files were deleted. It is null when the files were listed but not
+  all could be deleted, so the number is not known.
+
+In the last two cases of trouble, flush again.
+
+## Errors
+
+Every error is `{"error": {"code", "message", "details"?}}`.
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `usage` | a question of spaces only |
+| 401 | `unauthorized` | a guarded route without the right token |
+| 403 | `forbidden` | a guarded route while `ADMIN_TOKEN` is empty |
+| 404 | `not_found` | no such notice or page |
+| 409 | `conflict` | an update while another one runs, from the server or a command |
+| 422 | `invalid` | a wrong body: no question, one over 1,000 characters, an id that is no number |
+| 429 | `llm_quota`, `llm_rate_limited` | the model provider's limit |
+| 502 | `llm_error`, `storage`, `crawl` | a model call, the bucket or the crawl failed |
+| 502 | `fetch`, `fetch_http`, `fetch_blocked`, `fetch_unreachable` | the notice list cannot be read |
+| 503 | `config`, `llm_disabled`, `llm_unconfigured`, `llm_auth` | a setting or a key is wrong |
+| 503 | `unavailable` | the database was lost during an ingest |
+| 504 | `llm_timeout` | the model took too long |
+| 500 | `internal` | anything else, a database that cannot be reached included |
+
+A failed model call, crawl or site read shows one fixed sentence; the detail is in the server's
+log. On the open routes a `config` or `llm_*` error does not name the setting either.
 
 ## Commands
 
-`uv run lynx nitt crawl | ingest-site | ingest-notices | refresh | flush | reembed`
+Each is `uv run lynx nitt <command>`, run from the repository.
 
-- `refresh` crawls, then ingests pages, then notices. It stops at the first step that fails.
-- `--max-pages N` limits new pages. `--redo-scans` converts old scans again (costs credits).
-- `flush` deletes only with `--yes`; without it, it says what it would delete.
+| Command | Does | Options |
+| --- | --- | --- |
+| `crawl` | adds the site's new pages to the sitemap | `--max-pages N` |
+| `ingest-site` | fetches the sitemap's pages and stores them | `--max-pages N`, `--redo-scans` |
+| `ingest-notices` | fetches the notice list and every notice on it | `--redo-scans` |
+| `refresh` | `crawl`, then `ingest-site`, then `ingest-notices` | `--max-pages N`, `--redo-scans` |
+| `flush` | deletes the stored notices, pages and files | `--yes` |
+| `reembed` | embeds again what another model embedded | |
 
-## Tables
+- `--max-pages N`: at most N new pages (for a crawl: not in the sitemap; for an ingest: not in the
+  database, and stored pages are not checked again). Notices are not limited. Without it a crawl
+  stops at `CRAWL_MAX_PAGES`.
+- `--redo-scans`: reads unchanged scans again and tries given-up ones. It is free where a
+  conversion is stored, and costs OCR credits where not. A notice whose text comes out different
+  gets a new version.
+- `flush` deletes only with `--yes`; without it, it says what it would delete and exits 2.
+- `refresh` stops at the first step that fails with an error. Failed items do not stop it.
 
-Existing data stays valid: the names, columns and hashes are those of `geese`.
+### Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | done; a few failed items are normal and are tried again next run |
+| 1 | failed: another update is running, a database, model, storage or crawl error, an incomplete flush, or a bad ingest (below) |
+| 2 | a wrong argument, a missing or unusable setting, or `flush` without `--yes` |
+| 3 | model calls are off or `LLM_API_KEYS` is empty |
+
+An ingest is bad when more items failed than were handled (new, changed, unchanged or stored), or
+when the notice list gave no usable link. With `--max-pages`, only pages not yet stored are tried,
+so old dead links alone can give 1. **Schedule plain `refresh`.**
+
+## What an update does
+
+Only one update (crawl, ingest, refresh, flush, reembed) runs at a time, against every process that
+uses the database. One that stops partway leaves whole items only, and the next run goes on.
+
+1. It checks the model's settings and the bucket before the first item, so that a wrong setting
+   costs nothing. The bucket is created if missing.
+2. An unchanged document is neither converted nor embedded. Rows of the earlier backend count as
+   unchanged.
+3. A scan or a page built by JavaScript is converted by Firecrawl. A complete conversion is stored
+   under `converted/` before anything is embedded, and looked up there first, so it is paid for
+   once. A scan is read whole unless `FIRECRAWL_MAX_PAGES` says otherwise.
+4. Then the raw file is uploaded (under `notices/` or `pages/`), unchanged chunks keep their
+   vectors, and one short transaction writes the row, the version and the chunks.
+
+Without a Firecrawl key, without credits, or after a failed conversion, the local text is stored and
+the row is marked `incomplete:`. A later run converts it, and embeds again only then. If Firecrawl
+cannot read a particular document in 3 runs, it is not sent again until `--redo-scans`. The count is
+kept under `converted/`.
+
+### What stops a run
+
+- A missing or refused model key, a used-up daily quota, model calls switched off.
+- A missing or unusable setting, or a vector of the wrong width.
+- A storage failure, except a file too large for the bucket (below).
+- A database that can no longer be read.
+- For notices, a notice list that cannot be fetched.
+
+Anything else (a rate limit or timeout that outlasts the retries, a broken file) fails that item
+only: it is logged, counted as `failed` and tried next run. Running out of Firecrawl credits or a
+refused Firecrawl key does not stop a run; documents stay incomplete.
+
+### Items that are left out or fail
+
+- A file larger than the bucket accepts fails that item, on every run, until the bucket's limit is
+  raised.
+- A link to a host outside nitt.edu is not fetched. A page like that counts as `skipped`; a notice
+  like that is only logged. Neither counts as failed.
+- A linked PDF of a notice that is gone (404, 410), damaged or outside nitt.edu is left out with a
+  warning. Another error on it fails the whole notice.
+- An error page served as 200 is never stored. A file that is neither HTML nor PDF fails.
+- Notice pages are left to the notice ingest: the site ingest skips the notice lists and what was
+  found through them.
+
+### Flush and reembed
+
+- `flush` deletes the four tables' rows, empties the sitemap and deletes the files under `notices/`
+  and `pages/`. It keeps `converted/`: those conversions were paid for. It also drops cached
+  answers. The database is cleared even if the files cannot be deleted.
+- `reembed` embeds the stored chunk texts that another model embedded, in batches that are each
+  kept, then rebuilds the vector index. It reads no documents. Searches wait during the rebuild.
+
+## Answers
+
+- Only cited sources are listed, renumbered to match the text. With nothing found, the answer is "I
+  don't have enough information to answer that."
+- A question about the latest notices also gets the opening of the 8 newest, by publication date.
+- A follow-up is rewritten into a search query with one small extra model call.
+- Answers are cached for `ANSWER_CACHE_TTL_S` (a day), by question, shortened history, day, the
+  version of the stored content and the model. Differently worded questions never share an answer.
+  An answer that cites nothing is not cached.
+
+## Data
 
 | Table | Columns |
 | --- | --- |
@@ -42,10 +166,16 @@ Existing data stays valid: the names, columns and hashes are those of `geese`.
 | `noticeversion` | `id`, `notice_id`, `version_no` (unique per notice), `content_hash`, `raw_snapshot_key`, `text`, `created_at` |
 | `sitepage` | `id`, `url` (unique), `title`, `content_type`, `snapshot_key`, `content_hash`, `last_scraped_at` |
 
-- Chunks and vectors are the library's `chunk` table: corpus `nitt`, sources `notices` and `site_pages`.
-- Stored times are naive UTC here, as in the old data. "Today" is that of `Asia/Kolkata`.
-- The migration creates a table only if it is missing, turns on row level security, and sets up Supabase
-  Realtime for notices only where Supabase's roles exist. Its downgrade leaves the tables alone.
+- Names, columns and hashes are those of the earlier backend, so its rows stay valid.
+- Chunks and vectors are the library's `chunk` table: corpus `nitt`, sources `notices` and
+  `site_pages`.
+- Stored times are naive UTC. "Today" is that of `Asia/Kolkata`.
+- The list of pages the crawl found is a file, `NITT_SITEMAP_PATH` (default `data/sitemap.json`,
+  relative to the working directory).
+- Migration 0003 creates a table only if it is missing and turns on row level security. Where
+  Supabase's roles `anon` and `authenticated` exist, browsers may read `id`, `title`,
+  `canonical_url`, `published_at` and `first_seen_at` of `notice`, and Realtime announces new rows.
+  Its downgrade leaves the tables alone.
 
 ## Modules
 
@@ -53,74 +183,113 @@ Existing data stays valid: the names, columns and hashes are those of `geese`.
 | --- | --- |
 | `models.py` | the three tables |
 | `rules.py` | site addresses, `CrawlRules`, the check for an error page served as 200 |
-| `parse.py` | links of the notice lists, attachments, a notice's heading |
-| `settings.py` | `NittSettings`, such as the path of the sitemap file |
+| `parse.py` | links of the notice list, attachments, a notice's heading |
+| `settings.py` | `NittSettings` |
 | `app.py` | `Nitt`: deps, store, corpus, fetcher and converter in one object; building it connects to nothing |
-| `ingest.py` | `ingest_notices`, `ingest_site` |
-| `operations.py` | `crawl`, `update_notices`, `update_site`, `refresh`, `flush`, `reembed` |
+| `ingest.py` | `ingest_notices`, `ingest_site`, without the lock |
+| `operations.py` | `crawl`, `update_notices`, `update_site`, `refresh`, `flush`, `reembed`, `stored_counts` |
 | `answers.py` | the prompts, the "latest notices" rule, `build_answerer` |
 | `routes.py`, `cli.py` | thin, over the above |
 
-It uses `fetch`, `crawl`, `documents`, `storage`, `retrieval`, `db`, `cache`, `llm`, `web`, `cli` and `core`.
+## Known limits
 
-### Three additions the library still needs
+- An update started over HTTP runs inside its request. If the client disconnects it carries on: a
+  retry gets 409, and the summary never reaches the client (an ingest logs its counts). Prefer the
+  commands for long updates.
+- Stopping the server waits until a running update has finished, which can take many minutes. A
+  second Ctrl+C ends it at once. An ingest then leaves whole items only; an interrupted flush is
+  finished by running it again.
+- `/query` has no rate limit and no limit on the size of its body. Put one in front of it before
+  it is open to the internet.
+- The list routes return every row at once.
+- The sitemap is a local file. Run the server and the commands from the same directory, on the same
+  machine, or they see different lists.
+- A database that accepts reads but refuses writes does not stop a run: items are converted and
+  embedded, then fail to be stored.
+- Notices and pages that leave the site are never removed. Only `flush` deletes.
 
-1. `Database.exclusive(name)`: one holder per name across all processes, `Conflict` at once if taken. A
-   transaction-level advisory lock on a connection of its own.
-2. `FileStore.get(key)`: a stored file's bytes, or None.
-3. `Corpus.reindex()`: rebuilds the vector index, needed after embedding everything again.
+## Switching from the earlier backend (geese)
 
-## Ingestion rules
+These steps **write to the real database and cost credits**. A person starts them, not a tool on
+its own.
 
-1. **Fail before spending.** Check the model's settings and the bucket before the first item.
-2. **Stop or go on.** A missing or refused key, a used-up quota, bad settings and a storage failure end
-   the run, and what is done is kept. Any other error is logged, counted, and left for the next run.
-3. **Unchanged is free.** A document whose hash is the same is neither converted nor embedded. The first
-   run on old data must find it unchanged.
-4. **OCR is paid for once, and covers every page.** A complete conversion is stored in the bucket, under
-   `converted/`, before anything is embedded, and looked up there first.
-5. **An incomplete conversion is marked** `incomplete:<hash>`: usable now, converted once that is
-   possible, and not embedded again on every run until then.
-6. **Order for one item:** convert, upload the raw file, embed (reusing unchanged chunks), then one short
-   transaction for the row, the version and the chunks.
-7. **Bad files.** An error page is never stored as a notice. A dead or damaged attachment is left out with
-   a warning; other attachment errors fail the notice. A file that is neither HTML nor PDF fails.
-8. Raw files keep their old keys, under `notices/` and `pages/`.
-9. A flush raises the corpus version, so that cached answers go too. It clears the database even when
-   storage is down, and says so.
+### Before
 
-## Answers
+1. Stop the old backend. It does not take the lock that keeps updates apart.
+2. Back up the database and the bucket, and keep the old `data/sitemap.json`. Copy it to the same
+   place here to keep the list of pages.
+3. Rename the settings (below). **A name that is not known is ignored without a message.**
+4. **Unset `FIRECRAWL_MAX_PAGES`, or set it to 0.** The old setup used 10, so long scans were cut
+   off. A conversion made under a cap is stored as complete and reused.
+5. Compare the live tables `notice`, `noticeversion`, `sitepage` and `chunk` with migrations 0002
+   and 0003. A table that exists is left as it is, whatever its columns. pgvector 0.8 or newer is
+   needed.
+6. `DATABASE_URL` starts with `postgresql://` (or `postgres://`), without a driver such as
+   `+psycopg2`. On Supabase use the session pooler, port 5432.
 
-- Only cited sources are listed, renumbered to match the text.
-- A question about the latest notices also gets the opening of the 8 newest, by publication date.
-- The answer cache goes by the question, the shortened history, the day and the corpus version. Entries
-  last 24 hours. "I don't know" is not cached. Differently worded questions never share an answer.
+### Settings
 
-| Waste in the old backend | Now |
+| Old | New |
 | --- | --- |
-| a repeated question is embedded and answered again | answer cache |
-| a repeated search is embedded again | cached query vectors |
-| "latest notices" can send one chunk twice | duplicates removed |
-| title and headings repeated on every chunk | sent once per source |
-| a changed document embeds all its chunks | vectors of unchanged chunks reused |
-| no limit on answer length or reasoning | output limit, reasoning off |
-| retries after the daily quota is gone | the library's retry rules |
+| `GEMINI_API_KEYS` | `LLM_API_KEYS` |
+| `GEMINI_CHAT_MODEL` | `LLM_MODEL` |
+| `GEMINI_EMBED_MODEL` | `LLM_EMBED_MODEL` |
+| `GEMINI_EMBED_DIM` | `LLM_EMBED_DIM` (must be 768) |
+| `LLM_NUM_RETRIES` | `LLM_MAX_RETRIES` |
+| `LLM_COOLDOWN_SECONDS` | `LLM_KEY_COOLDOWN_S` |
+| `LLM_ROUTING_STRATEGY`, `LLM_ALLOWED_FAILS` | gone |
+| `EMBED_SECONDS_PER_CHUNK` | `LLM_EMBED_DOCS_PER_MINUTE` = 60 / the old value (1.5 → 40; 0 stays 0) |
+| `SCRAPY_MAX_PAGES` | `CRAWL_MAX_PAGES` |
+| `SCRAPY_MAX_DEPTH` | `CRAWL_MAX_DEPTH` |
+| `SCRAPY_RELEVANCE_THRESHOLD` | `CRAWL_THRESHOLD` |
+| `SCRAPY_MAX_NEW_PAGES` | gone: `--max-pages` |
+| `SCRAPY_URL_PREFILTER_ENABLED` | gone: the URL rules always apply |
+| `SITEMAP_PATH` | `NITT_SITEMAP_PATH` |
+| `DEBUG_DASHBOARD` | gone, with the dashboard |
 
-## Order of work
+`DATABASE_URL`, `STORAGE_*`, `CORS_ORIGINS`, `CHUNK_MAX_TOKENS`, `RAG_TOP_K`, `RAG_MAX_DISTANCE`,
+`RAG_TEMPERATURE`, `FIRECRAWL_API_KEY`, `FIRECRAWL_REQUESTS_PER_MINUTE` and
+`PDF_MIN_CHARS_PER_PAGE` keep their names. New: `ADMIN_TOKEN` for the guarded routes.
 
-1. The three library additions, and, beside them, tables, rules and parsing.
-2. Ingestion; answers and routes.
-3. Operations and commands.
-4. Run instructions, a review of the whole app, and a live check.
+The old backend did not check nitt.edu's TLS certificate; this one does. If fetches fail on the
+certificate, set `FETCH_VERIFY_TLS=false`.
 
-Each step comes with tests, against a fake site, a fake model and a fake store. Most important to test:
-two updates at once, keys that fail partway, error pages and damaged files, scans without an OCR key,
-and long chats or questions while the model is down.
+If two deployments share one Redis, give each database its own `REDIS_PREFIX`.
 
-## Before the first live run
+### Order
 
-- It costs credits and writes to the real database: a person starts it.
-- The old vectors came from another embedding call, so everything is embedded again once: migrate, ingest,
-  then `reembed`. Until that is done, search finds only new rows.
-- Settings have new names (`GEMINI_*` and `SCRAPY_*` are ignored): see `docs/lynxlib/settings.md`.
-- Start with a small `--max-pages`, and check one scan of more than 10 pages.
+```sh
+uv run lynx db upgrade
+uv run lynx nitt refresh        # or ingest-site and ingest-notices
+uv run lynx nitt reembed
+```
+
+- The old vectors are not searched: they do not say which model made them. After the upgrade, search
+  finds only what the ingest stored or changed. Questions about the latest notices still get the
+  openings of the 8 newest. The rest is found again once `reembed` has finished.
+- `reembed` can be interrupted and run again.
+- Old documents count as unchanged. A PDF with a text layer may get one extra version, because a
+  newer PDF reader can extract its text a little differently.
+- Scans that the old backend cut at 10 pages, or stored without OCR, stay so. `--redo-scans` reads
+  them again; on old data that costs credits for every scan.
+
+### What costs credits
+
+- Model: `reembed` embeds every old chunk; an ingest embeds new and changed text; every question not
+  in the cache; `CRAWL_THRESHOLD=high` asks about undecided pages.
+- Firecrawl: new and changed scans (by page) and pages built by JavaScript; `--redo-scans`.
+
+### What clients must change
+
+| Old | Now |
+| --- | --- |
+| `/query`, `/api/query` | `/api/nitt/query` |
+| `/notices`, `/pages`, `/crawl`, `/ingest`, `/ingest/site`, `/flush` | the same, under `/api/nitt` |
+| `/docs` | `/api/docs`; `/api/health` is new |
+| anyone may crawl, ingest and flush | they need `X-Admin-Token` |
+| `{"detail": ...}` | `{"error": {"code", "message"}}`, with the statuses above |
+| any question | 1 to 1,000 characters |
+| lists in no set order | newest first |
+| `/ingest` answers `{new, changed, unchanged}` | and `failed` |
+| `flush` deletes every file in the bucket | only `notices/` and `pages/` |
+| `storage_error` quotes the provider | it does not; `objects_removed` can be null |

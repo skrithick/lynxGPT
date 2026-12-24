@@ -1,18 +1,18 @@
 # Architecture
 
-Status: `lynxlib` is built. `server.py` serves the routes of the NITT app; the rest is
-planned. `docs/nitt.md` has the plan of the NITT app and `docs/jobs-api.md` the routes of the Jobs app.
-The rules are in `docs/guidelines.md`.
+Status: `lynxlib`, the NITT app and `server.py` are built. The Jobs app and the account routes are
+planned. [nitt.md](nitt.md) describes the NITT app, [jobs-api.md](jobs-api.md) the routes of the
+Jobs app. The rules are in [guidelines.md](guidelines.md).
 
 ## Shape
 
 ```text
 lynxlib/         building blocks, organised by capability; knows no app
 nitt/            answers and notices from institute data
-jobs/            job openings, alerts and assistant
+jobs/            job openings, alerts and assistant (not built)
 server.py        one FastAPI process that mounts the apps
 migrations/      one history for all tables
-tests/lynxlib/   tests/nitt/   tests/jobs/
+tests/lynxlib/   tests/nitt/
 docs/
 ```
 
@@ -33,25 +33,36 @@ All apps are served on one port. Each has its own prefix:
 | `/api/nitt` | the NITT app |
 | `/api/jobs` | the Jobs app |
 
+`server.py` is:
+
 ```python
 import uvicorn
 
 from lynxlib.deps import Settings, build_deps
 from lynxlib.web.app import create_app
+from nitt.app import Nitt
+from nitt.routes import router
 
-deps = build_deps(Settings(), database_optional=True)  # starts, and /api/health says it is down
-app = create_app(deps, mounts=[])  # ("auth", ...), ("nitt", ...), ("jobs", ...)
+# Without a database it still starts, so that /api/health can say what is missing.
+deps = build_deps(Settings(), database_optional=True)
+app = create_app(deps, mounts=[("nitt", router(Nitt(deps)))])
 
 if __name__ == "__main__":
+    # Both off: see `lynxlib.web` in docs/lynxlib/foundations.md.
     uvicorn.run(app, host="127.0.0.1", port=8000, proxy_headers=False, log_config=None)
 ```
 
-`server.py` only puts things together: no routes, no logic. Whoever builds the first app creates it, and
-the next one adds a line. Importing it must not connect to
-anything.
+It only puts things together: no routes, no logic. Importing it connects to nothing, and must stay
+so.
+
+A second app goes beside the first: it shares `deps` and adds one entry to `mounts`.
+
+```python
+mounts = [("nitt", router(Nitt(deps))), ("jobs", jobs_router(Jobs(deps)))]  # names are examples
+```
 
 The account routes serve every app, so they are not part of one. They belong beside
-`lynxlib.accounts`, as a router that `server.py` mounts under `auth`. NITT itself has no logins for now.
+`lynxlib.accounts`, as a router that `server.py` mounts under `auth`. NITT itself has no logins.
 
 ## Inside an app
 
@@ -67,9 +78,14 @@ The account routes serve every app, so they are not part of one. They belong bes
 Routes and commands hold no logic. So a command, a route, a scheduler or a later dashboard can all do the
 same thing in the same way.
 
-When the first app is added, `pyproject.toml` must list its folder in the wheel's `packages`, in ruff's
-`src` and `known-first-party`, and in mypy's `files`, along with `server.py`; its commands go in the
-`lynx.commands` entry points.
+`nitt/` is the example to follow. Its operations take one object (`Nitt`) that holds what they
+need, and its settings are a `BaseConfig` of their own.
+
+A new app must also be added to:
+
+- `pyproject.toml`: the wheel's `packages`, ruff's `src` and `known-first-party`, mypy's `files`,
+  and its commands in the `lynx.commands` entry points (then `uv sync`).
+- `migrations/env.py` and `tests/conftest.py`: an import of its `models`.
 
 ## Shared conventions
 

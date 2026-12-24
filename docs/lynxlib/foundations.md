@@ -93,9 +93,10 @@ async def names(db: Database) -> list[str]:
    public HTTP API can read it.
 4. `alembic` uses `DATABASE_URL`, the real database, unless given `-x url=...`.
 
-**Migrations exist only for `llm_usage` (0001) and `chunk` + `corpus_version` (0002).** The tables of
-accounts, chat, alerts, registry, scripts, agent and review have models but no migration. The first
-app that uses a block writes it. An app's record tables also need `CREATE EXTENSION pg_trgm`
+**Of the library's tables, only `llm_usage` (0001) and `chunk` + `corpus_version` (0002) have
+migrations.** (0003 holds the NITT app's tables.) The tables of accounts, chat, alerts, registry,
+scripts, agent and review have models but no migration. The first app that uses a block writes it.
+An app's record tables also need `CREATE EXTENSION pg_trgm`
 for keyword search, and any SQL function their `tsvector` column uses.
 
 ## `lynxlib.cache`

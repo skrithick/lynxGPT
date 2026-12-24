@@ -1,0 +1,99 @@
+# LynxGPT
+
+A platform for students of NIT Trichy. It has a shared library, `lynxlib`, and on it the NITT app:
+it collects the institute's notices and site pages and answers questions from them. A Jobs app is
+planned and not built. There is no frontend here.
+
+Nothing has run against the real services yet (model, OCR, bucket, live site): tests use fakes.
+
+## Setup
+
+You need [uv](https://docs.astral.sh/uv/) and nothing else: it installs Python 3.12 and the
+packages. To run the app you also need a Postgres with pgvector 0.8 or newer (such as Supabase),
+an S3-compatible bucket and a model API key. Windows and Linux use the same commands.
+
+```sh
+uv sync
+```
+
+## Settings
+
+Make a file `.env` in the repository's root, one `NAME=value` per line. It is git-ignored: keep
+secrets there and nowhere else. Environment variables work too. Every setting and its default is in
+[settings](docs/lynxlib/settings.md).
+
+| Needed for | Settings |
+| --- | --- |
+| everything | `DATABASE_URL` |
+| answering questions | `LLM_API_KEYS` |
+| ingesting | `LLM_API_KEYS`, `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, `STORAGE_BUCKET` |
+| the crawl, ingest and flush routes | `ADMIN_TOKEN` (empty: the routes are off) |
+
+Optional:
+
+- `FIRECRAWL_API_KEY`: reads scanned PDFs and pages built by JavaScript. Without it they are stored
+  with what text they have, and converted by a later run that has a key.
+- `STORAGE_REGION` (default `us-east-1`), `REDIS_URL` and `REDIS_PREFIX` (shared cache),
+  `CORS_ORIGINS`, `NITT_SITEMAP_PATH` (default `data/sitemap.json`), `LLM_BASE_URL`, `LLM_MODEL`.
+
+On Supabase use the session pooler's URL (port 5432).
+
+## Database
+
+```sh
+uv run lynx db upgrade
+```
+
+This writes to `DATABASE_URL`. If that database was used by the earlier backend (geese), read
+[switching](docs/nitt.md#switching-from-the-earlier-backend-geese) before this step.
+
+## Run the server
+
+```sh
+uv run python server.py
+```
+
+It listens on `127.0.0.1:8000`. API docs are at `/api/docs`, health at `/api/health`, the app under
+`/api/nitt`. For another address:
+
+```sh
+uv run uvicorn server:app --no-proxy-headers --host 0.0.0.0 --port 8000
+```
+
+Keep `--no-proxy-headers`: without it uvicorn takes a local caller's address from the
+`X-Forwarded-For` header, so a caller can pick its own. Behind a proxy of yours, set
+`TRUST_PROXY_HEADERS=true` instead. `/api/nitt/query` has no rate limit: add one in front before
+opening it to the internet.
+
+## Update the data
+
+These write to the database, and most cost model or OCR credits.
+
+```sh
+uv run lynx nitt refresh --max-pages 20   # a small first run
+uv run lynx nitt refresh                  # everything; use this one in schedules
+uv run lynx nitt --help                   # crawl, ingest-site, ingest-notices, flush, reembed
+```
+
+Run them from the repository's root, on the machine of the server: the crawl keeps its list of pages
+in a local file. Options, exit codes and what stops a run are in [the app's page](docs/nitt.md).
+
+## Checks
+
+```sh
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy
+uv run pytest
+```
+
+Tests use no real service. The whole suite takes many minutes; browser tests are skipped without
+Chromium (`uv run playwright install chromium`). See [testing](docs/lynxlib/testing.md).
+
+## Docs
+
+- [The NITT app](docs/nitt.md): routes, errors, commands, limits, switching from geese
+- [Architecture](docs/architecture.md): how the apps and the server fit together
+- [Guidelines](docs/guidelines.md): binding rules for writing code here
+- [Jobs API](docs/jobs-api.md): the planned routes of the Jobs app
+- `docs/lynxlib/`: one page per part of the library; [AGENTS.md](AGENTS.md) says which

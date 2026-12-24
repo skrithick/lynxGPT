@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ENTRY = ROOT / "AGENTS.md"
 PAGES = [
     ENTRY,
+    ROOT / "README.md",
     *sorted((ROOT / "docs").glob("*.md")),
     *sorted((ROOT / "docs/lynxlib").glob("*.md")),
 ]
