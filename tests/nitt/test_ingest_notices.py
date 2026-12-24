@@ -1,0 +1,543 @@
+# ruff: noqa: DTZ001 - stored times are naive UTC
+"""Notices: what is new, changed or unchanged, what it costs, and what one bad file or a missing
+key does to a run."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from ingest_fakes import (
+    HOST,
+    HTML,
+    NAIVE_NOW,
+    World,
+    geese_hash,
+    geese_html,
+    geese_pdf,
+    make_pdf,
+    page,
+    paragraph,
+    scan_pdf,
+    text_pdf,
+)
+
+from lynxlib.core.errors import (
+    ConfigError,
+    LLMAuthError,
+    LLMCallError,
+    LLMDisabledError,
+    LLMQuotaError,
+)
+from lynxlib.db import Database
+from lynxlib.documents import content_hash
+from lynxlib.fetch import FetchError
+from lynxlib.retrieval.models import Chunk
+from lynxlib.storage import StorageError
+from nitt.ingest import IngestSummary, ingest_notices
+from nitt.models import Notice, NoticeVersion
+from nitt.rules import NOTICES_URL
+
+LONG_AGO = datetime(2026, 1, 1)
+
+
+@pytest.fixture
+def world(db: Database, tmp_path: Path) -> World:
+    return World(db, tmp_path)
+
+
+def summary(new: int = 0, changed: int = 0, unchanged: int = 0, failed: int = 0) -> IngestSummary:
+    return IngestSummary(new=new, changed=changed, unchanged=unchanged, failed=failed)
+
+
+async def run(world: World, **kw: Any) -> IngestSummary:
+    return await ingest_notices(world.nitt(), **kw)
+
+
+def one_notice(world: World, topic: str, *, title: str = "Fees", name: str = "n1") -> str:
+    url = world.site.put(f"/n/{name}", page(paragraph(topic), title))
+    world.site.notices(url)
+    return url
+
+
+def scans(world: World, count: int) -> list[str]:
+    """Notices that are scans, each to be converted."""
+    urls = [world.site.put(f"/n/{i}.pdf", scan_pdf(f"scan {i}")) for i in range(1, count + 1)]
+    world.site.notices(*urls)
+    return urls
+
+
+async def stored_by_geese(world: World, url: str, hash_: str, text: str = "stored text") -> None:
+    async with world.db.session() as s, s.begin():
+        notice = Notice(
+            canonical_url=url, title="Old", current_hash=hash_, version_count=1,
+            first_seen_at=LONG_AGO, last_checked_at=LONG_AGO,
+        )  # fmt: skip
+        s.add(notice)
+        await s.flush()
+        s.add(NoticeVersion(
+            notice_id=notice.id, version_no=1, content_hash=hash_,
+            raw_snapshot_key="notices/old", text=text, created_at=LONG_AGO,
+        ))  # fmt: skip
+
+
+async def test_new_then_unchanged_then_changed(world: World) -> None:
+    urls = [world.site.put(f"/n/{i}", page(paragraph(f"first {i}"), "Fees")) for i in (1, 2)]
+    world.site.notices(*urls)
+
+    assert await run(world) == summary(new=2)
+    assert len(world.bucket.puts) == 2
+    sent = len(world.llm.embedded)
+    assert sent
+
+    world.clock.advance(hours=1)
+    assert await run(world) == summary(unchanged=2)
+    assert (len(world.llm.embedded), len(world.bucket.puts)) == (sent, 2)
+    later = NAIVE_NOW + timedelta(hours=1)
+    assert [n.last_checked_at for n in await world.rows(Notice)] == [later, later]
+
+    for i, url in enumerate(urls, start=1):
+        world.site.put(url, page(paragraph(f"second {i}"), "Fees"))
+    assert await run(world) == summary(changed=2)
+    assert [n.version_count for n in await world.rows(Notice)] == [2, 2]
+    assert sorted(v.version_no for v in await world.rows(NoticeVersion)) == [1, 1, 2, 2]
+
+
+async def test_what_is_stored_for_a_notice(world: World) -> None:
+    html = page(f"<p>Date: 07.05.2026</p>{paragraph('fees')}", "Hostel fees")
+    url = one_notice(world, "unused")
+    world.site.put(url, html)
+
+    await run(world)
+
+    [notice] = await world.rows(Notice)
+    [version] = await world.rows(NoticeVersion)
+    expected = geese_hash(geese_html(html, url))
+    assert (notice.canonical_url, notice.title) == (url, "Hostel fees")
+    assert notice.published_at == datetime(2026, 5, 7)
+    assert notice.current_hash == version.content_hash == expected
+    assert (notice.first_seen_at, notice.last_checked_at, version.created_at) == (NAIVE_NOW,) * 3
+    assert version.text == geese_html(html, url)
+    assert version.raw_snapshot_key == f"notices/{expected}.html"
+    assert world.bucket.objects[version.raw_snapshot_key] == html.encode()
+    chunks = await world.rows(Chunk)
+    assert {(c.source, c.item_id) for c in chunks} == {("notices", notice.id)}
+    assert chunks[0].content.startswith("Notice, issued 07 May 2026: Hostel fees\n")
+
+
+async def test_the_title_is_the_own_one_else_the_first_line_else_the_file_name(
+    world: World,
+) -> None:
+    own = world.site.put("/n/own", page(paragraph("one"), "Own title"))
+    untitled = world.site.put("/n/untitled", page(f"<h3>First line</h3>{paragraph('two')}", ""))
+    empty = world.site.put("/n/empty", page("", ""))
+    pdf = world.site.put("/n/Fee%20Policy_2026.pdf", text_pdf("fees"))
+    world.site.notices(own, untitled, empty, pdf)
+    world.key = ""
+
+    await run(world)
+
+    assert [n.title for n in await world.rows(Notice)] == [
+        "Own title",
+        "First line",
+        "empty",
+        "Fee Policy 2026",
+    ]
+
+
+async def test_rows_written_by_geese_are_unchanged_and_cost_nothing(world: World) -> None:
+    attached, scan = text_pdf("attached"), scan_pdf("signed")
+    html = page(
+        f"{paragraph('admissions')}<a href='/f/a.pdf'>A</a><a href='/f/scan.pdf'>S</a>"
+        "<a href='/f/a.pdf'>A again</a>"
+    )
+    with_files = world.site.put("/n/files", html)
+    world.site.put("/f/a.pdf", attached)
+    world.site.put("/f/scan.pdf", scan)
+    direct = world.site.put("/n/direct.pdf", scan_pdf("direct"))
+    layered = world.site.put("/n/layered.pdf", text_pdf("layered"))
+    thin_html = page("<p>Loading</p>")
+    thin = world.site.put("/n/thin", thin_html)
+    world.site.notices(with_files, direct, layered, thin)
+    await stored_by_geese(
+        world,
+        with_files,
+        # The page's body, then each attachment in the page's order, the repeated one twice.
+        geese_hash(
+            geese_html(html, with_files),
+            geese_pdf(attached),
+            hashlib.sha256(scan).hexdigest(),
+            geese_pdf(attached),
+        ),
+    )
+    await stored_by_geese(world, direct, geese_hash(hashlib.sha256(scan_pdf("direct")).hexdigest()))
+    await stored_by_geese(world, layered, geese_hash(geese_pdf(text_pdf("layered"))))
+    await stored_by_geese(world, thin, geese_hash(geese_html(thin_html, thin)))
+
+    assert await run(world) == summary(unchanged=4)
+
+    assert (world.llm.calls, world.ocr, world.bucket.puts, world.bucket.gets) == ([], [], [], [])
+    assert [n.last_checked_at for n in await world.rows(Notice)] == [NAIVE_NOW] * 4
+    assert await world.rows(Chunk) == []
+    assert world.site.asked.count(f"{HOST}/f/a.pdf") == 1
+
+
+async def test_a_changed_paragraph_embeds_only_the_changed_chunks(world: World) -> None:
+    def notice(last: str) -> str:
+        sections = "".join(
+            f"<h2>Part {n}</h2><p>{f'{word} detail. ' * 100}</p>"
+            for n, word in enumerate(("alpha", "beta", last), start=1)
+        )
+        return page(sections, "Rules")
+
+    url = one_notice(world, "unused")
+    world.site.put(url, notice("gamma"))
+    await run(world)
+    first = len(world.llm.embedded)
+
+    world.site.put(url, notice("delta"))
+    assert await run(world) == summary(changed=1)
+
+    again = world.llm.embedded[first:]
+    assert first >= 3
+    assert len(again) == 1 and "delta" in again[0]
+    assert len(await world.rows(Chunk)) == first
+
+
+async def test_a_failed_embedding_stores_nothing_and_the_next_run_retries(world: World) -> None:
+    one_notice(world, "fees")
+    world.llm.fail = LLMCallError("rate limited")
+
+    assert await run(world) == summary(failed=1)
+    assert await world.rows(Notice) == await world.rows(NoticeVersion) == []
+
+    world.llm.fail = None
+    assert await run(world) == summary(new=1)
+
+
+async def test_no_transaction_is_open_during_a_model_or_storage_call(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    depth = 0
+    opened: list[int] = []
+    session = world.db.session
+
+    @asynccontextmanager
+    async def counted() -> Any:
+        nonlocal depth
+        async with session() as s:
+            depth += 1
+            try:
+                yield s
+            finally:
+                depth -= 1
+
+    def check() -> None:
+        opened.append(depth)
+
+    monkeypatch.setattr(world.db, "session", counted)
+    world.llm.on_call = world.bucket.on_call = check
+    scans(world, 2)
+
+    assert await run(world) == summary(new=2)
+    assert opened and set(opened) == {0}
+
+
+# --- errors that end the run --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        LLMQuotaError("quota"),
+        LLMAuthError("bad key"),
+        LLMDisabledError("off"),
+        ConfigError("setting"),
+        asyncio.CancelledError(),
+    ],
+)
+async def test_a_stopping_error_keeps_what_is_done_and_converts_no_more(
+    world: World, error: BaseException
+) -> None:
+    urls = scans(world, 5)
+    await stored_by_geese(
+        world, urls[0], geese_hash(hashlib.sha256(scan_pdf("scan 1")).hexdigest())
+    )
+    more = [world.site.put(f"/n/{i}.pdf", scan_pdf(f"scan {i}")) for i in range(6, 41)]
+    world.site.notices(*urls, *more)
+    world.llm.fail, world.llm.fail_on = error, urls[3]  # the converted text names its file
+
+    with pytest.raises(type(error)):
+        await run(world)
+
+    assert world.converted == urls[1:4]  # nothing after the one that failed
+    notices = await world.rows(Notice)
+    assert [n.canonical_url for n in notices] == urls[:3]
+    assert notices[0].last_checked_at == NAIVE_NOW  # the batch is written all the same
+    assert len(world.site.asked) < 41  # what was still queued was dropped
+
+
+async def test_a_storage_failure_ends_the_run(world: World) -> None:
+    urls = scans(world, 5)
+    third = geese_hash(hashlib.sha256(scan_pdf("scan 3")).hexdigest())
+    world.bucket.broken = lambda key: key == f"notices/{third}.pdf"
+
+    with pytest.raises(StorageError):
+        await run(world)
+
+    assert [n.canonical_url for n in await world.rows(Notice)] == urls[:2]
+    assert world.converted == urls[:3]
+
+
+async def test_the_stopping_error_survives_a_failed_timestamp_write(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    urls = scans(world, 2)
+    await stored_by_geese(
+        world, urls[0], geese_hash(hashlib.sha256(scan_pdf("scan 1")).hexdigest())
+    )
+
+    def broken() -> Any:
+        raise OSError("database gone")
+
+    def fail() -> None:
+        monkeypatch.setattr(world.db, "session", broken)
+
+    world.llm.fail, world.llm.on_call = LLMQuotaError("quota"), fail
+
+    with pytest.raises(LLMQuotaError):
+        await run(world)
+
+
+async def test_nothing_is_fetched_when_the_model_is_off(world: World) -> None:
+    one_notice(world, "fees")
+    world.llm.enabled = False
+
+    with pytest.raises(LLMDisabledError):
+        await run(world)
+
+    assert world.site.asked == []
+
+
+async def test_nothing_is_fetched_when_storage_is_unusable(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one_notice(world, "fees")
+
+    def refuse() -> None:
+        raise ConfigError("no bucket")
+
+    monkeypatch.setattr(world.bucket, "head_bucket", lambda **kw: refuse())
+
+    with pytest.raises(ConfigError):
+        await run(world)
+
+    assert world.site.asked == []
+
+
+async def test_a_list_that_cannot_be_fetched_is_an_error(world: World) -> None:
+    with pytest.raises(FetchError):
+        await run(world)
+
+
+async def test_another_error_is_counted_and_the_rest_goes_on(world: World) -> None:
+    urls = scans(world, 3)
+    world.llm.fail, world.llm.fail_on = LLMCallError("timeout"), urls[1]
+
+    assert await run(world) == summary(new=2, failed=1)
+    assert [n.canonical_url for n in await world.rows(Notice)] == [urls[0], urls[2]]
+
+
+# --- conversions --------------------------------------------------------------------------
+
+
+async def test_without_a_key_a_scan_is_marked_and_converted_once_there_is_one(
+    world: World,
+) -> None:
+    data = make_pdf("Signed")
+    url = world.site.put("/n/order.pdf", data)
+    world.site.notices(url)
+    digest = hashlib.sha256(data).hexdigest()
+    hash_ = geese_hash(digest)
+    world.key = ""
+
+    assert await run(world) == summary(new=1)
+    [notice] = await world.rows(Notice)
+    [version] = await world.rows(NoticeVersion)
+    assert notice.current_hash == version.content_hash == f"incomplete:{hash_}"
+    assert version.text == "Signed"
+    assert world.bucket.puts == [f"notices/{hash_}.pdf"]
+    sent = len(world.llm.embedded)
+
+    world.clock.advance(hours=1)
+    assert await run(world) == summary(unchanged=1)
+    assert (len(world.llm.embedded), len(world.bucket.puts)) == (sent, 1)
+    [notice] = await world.rows(Notice)
+    assert notice.last_checked_at == NAIVE_NOW + timedelta(hours=1)
+
+    world.key = "fc-key"
+    world.clock.advance(hours=1)
+    assert await run(world) == summary(changed=1)
+    [notice] = await world.rows(Notice)
+    [version] = await world.rows(NoticeVersion)
+    assert (notice.current_hash, notice.version_count) == (hash_, 1)
+    assert (version.version_no, version.content_hash) == (1, hash_)
+    assert version.text == world.bucket.objects[f"converted/{content_hash(digest)}.md"].decode()
+    assert version.text.startswith("Converted text of")
+    assert (notice.first_seen_at, version.created_at) == (NAIVE_NOW, NAIVE_NOW)
+    assert any("Converted text" in c.content for c in await world.rows(Chunk))
+    assert world.ocr[0]["parsers"] == [{"type": "pdf", "mode": "ocr"}]
+
+
+async def test_a_failed_embedding_does_not_pay_for_the_conversion_twice(world: World) -> None:
+    scans(world, 1)
+    world.llm.fail = LLMCallError("timeout")
+    assert await run(world) == summary(failed=1)
+
+    world.llm.fail = None
+    assert await run(world) == summary(new=1)
+
+    assert len(world.ocr) == 1
+
+
+async def test_redo_scans_converts_a_scan_that_has_no_stored_conversion(world: World) -> None:
+    data = scan_pdf("cut at ten pages")
+    url = world.site.put("/n/long.pdf", data)
+    world.site.notices(url)
+    hash_ = geese_hash(hashlib.sha256(data).hexdigest())
+    await stored_by_geese(world, url, hash_, text="only ten pages")
+
+    assert await run(world) == summary(unchanged=1)
+    assert world.ocr == []
+
+    world.key = ""
+    assert await run(world, redo_scans=True) == summary(unchanged=1)
+    [notice] = await world.rows(Notice)
+    assert (notice.current_hash, notice.version_count) == (hash_, 1)  # the good text is kept
+    assert world.bucket.puts == [] and world.llm.calls == []
+
+    world.key = "fc-key"
+    assert await run(world, redo_scans=True) == summary(changed=1)
+    [notice] = await world.rows(Notice)
+    assert (notice.current_hash, notice.version_count) == (hash_, 2)
+    assert (await world.rows(NoticeVersion))[-1].text.startswith("Converted text of")
+
+    assert await run(world, redo_scans=True) == summary(unchanged=1)
+    assert len(world.ocr) == 1
+
+
+async def test_a_redone_scan_that_was_not_embedded_is_finished_by_the_next_run(
+    world: World,
+) -> None:
+    data = scan_pdf("cut at ten pages")
+    url = world.site.put("/n/long.pdf", data)
+    world.site.notices(url)
+    hash_ = geese_hash(hashlib.sha256(data).hexdigest())
+    await stored_by_geese(world, url, hash_, text="only ten pages")
+    world.llm.fail = LLMQuotaError("quota")
+    with pytest.raises(LLMQuotaError):
+        await run(world, redo_scans=True)
+
+    world.llm.fail = None
+    assert await run(world) == summary(changed=1)
+
+    [notice] = await world.rows(Notice)
+    [version] = await world.rows(NoticeVersion)
+    assert (notice.current_hash, version.content_hash) == (hash_, hash_)
+    assert version.text.startswith("Converted text of")
+    assert len(world.ocr) == 1
+
+
+# --- bad files ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type", "status"),
+    [
+        (page("<p>The requested page does not exist.</p>"), HTML, 200),
+        ("gone", HTML, 404),
+        ("broken", HTML, 500),
+        ("", HTML, 204),
+        (b"%PDF-1.7 and then nothing", "application/pdf", 200),
+        (b"PK\x03\x04word", "application/msword", 200),
+    ],
+)
+async def test_a_bad_notice_is_failed_and_not_stored(
+    world: World, body: str | bytes, content_type: str, status: int
+) -> None:
+    bad = world.site.put("/n/bad", body, content_type, status)
+    good = world.site.put("/n/good", page(paragraph("fees")))
+    world.site.notices(bad, good)
+
+    assert await run(world) == summary(new=1, failed=1)
+    assert [n.canonical_url for n in await world.rows(Notice)] == [good]
+    assert len(world.bucket.puts) == 1
+
+
+async def test_a_pdf_sent_as_a_download_is_read_as_a_pdf(world: World) -> None:
+    url = world.site.put("/n/file.pdf", text_pdf("fees"), "application/octet-stream")
+    world.site.notices(url)
+
+    assert await run(world) == summary(new=1)
+    assert world.bucket.puts[0].endswith(".pdf")
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type", "status"),
+    [
+        ("gone", HTML, 404),
+        ("gone", HTML, 410),
+        (b"%PDF-1.7 and then nothing", "application/pdf", 200),
+        (page("<p>Page Not Found</p>"), HTML, 200),
+    ],
+)
+async def test_a_dead_or_damaged_attachment_is_left_out(
+    world: World, body: str | bytes, content_type: str, status: int
+) -> None:
+    html = page(f"{paragraph('fees')}<a href='/f/bad.pdf'>B</a><a href='/f/good.pdf'>G</a>")
+    url = world.site.put("/n/1", html)
+    world.site.put("/f/bad.pdf", body, content_type, status)
+    world.site.put("/f/good.pdf", text_pdf("the good one"))
+    world.site.notices(url)
+
+    assert await run(world) == summary(new=1)
+    [notice] = await world.rows(Notice)
+    assert notice.current_hash == geese_hash(
+        geese_html(html, url), geese_pdf(text_pdf("the good one"))
+    )
+
+
+async def test_an_attachment_that_cannot_be_fetched_now_fails_the_notice(world: World) -> None:
+    url = world.site.put("/n/1", page(f"{paragraph('fees')}<a href='/f/a.pdf'>A</a>"))
+    world.site.put("/f/a.pdf", "busy", HTML, 503)
+    world.site.notices(url)
+
+    assert await run(world) == summary(failed=1)
+    assert await world.rows(Notice) == []
+
+
+async def test_links_that_leave_the_institute_are_left_out(world: World) -> None:
+    outside = "https://example.org/a.pdf"
+    moved = f"{HOST}/n/moved"
+    world.site.redirects[moved] = "https://example.org/notice"
+    world.site.redirects[f"{HOST}/f/moved.pdf"] = outside
+    html = page(f"{paragraph('fees')}<a href='{outside}'>O</a><a href='/f/moved.pdf'>M</a>")
+    url = world.site.put("/n/1", html)
+    world.site.notices("https://example.org/notice", moved, url)
+
+    assert await run(world) == summary(new=1)
+
+    [notice] = await world.rows(Notice)
+    assert notice.current_hash == geese_hash(geese_html(html, url))
+    assert not [u for u in world.site.asked if "example.org" in u]
+
+
+async def test_a_dead_list_gives_no_notices(world: World) -> None:
+    world.site.put(NOTICES_URL, page("<p>No page found</p>"))
+
+    assert await run(world) == summary()

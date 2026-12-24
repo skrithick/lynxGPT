@@ -21,6 +21,7 @@ from lynxlib.core.log import bind
 from lynxlib.deps import Settings
 from lynxlib.fetch import (
     BlockedError,
+    DisallowedError,
     Fetcher,
     FetchError,
     FetchSettings,
@@ -172,6 +173,16 @@ def test_redirect_to_disallowed_host_is_blocked() -> None:
     with pytest.raises(FetchError, match="domain not allowed"):
         _fetcher(handler, allowed_domains=["a.test"]).get("https://a.test/start")
     assert reached == ["a.test"]
+
+
+def test_a_refused_host_has_its_own_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(302, headers={"Location": "https://evil.example/x"})
+
+    for url in ("https://evil.example/x", "https://a.test/start"):  # asked for, and redirected to
+        with pytest.raises(DisallowedError) as ei:
+            _fetcher(handler, allowed_domains=["a.test"]).get(url)
+        assert (ei.value.code, ei.value.status) == ("fetch", None)
 
 
 def test_allowed_redirect_reports_the_final_url() -> None:

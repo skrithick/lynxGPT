@@ -42,6 +42,10 @@ class BlockedError(FetchError):
     code = "fetch_blocked"
 
 
+class DisallowedError(FetchError):
+    """The URL, or a redirect of it, is outside `allowed_domains`; nothing was sent there."""
+
+
 class UnreachableError(FetchError):
     code = "fetch_unreachable"
 
@@ -154,7 +158,7 @@ class Fetcher:
 
     def _check_allowed(self, url: str) -> None:
         if self._allowed is not None and not is_allowed_host(url, self._allowed):
-            raise FetchError(f"domain not allowed: {host_of(url)} for {url}")
+            raise DisallowedError(f"domain not allowed: {host_of(url)} for {url}")
 
     def _before_request(self, request: httpx.Request) -> None:
         """Runs for every attempt and redirect hop: each is checked, then paced."""

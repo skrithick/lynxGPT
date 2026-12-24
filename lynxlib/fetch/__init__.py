@@ -2,6 +2,7 @@
 
 from lynxlib.fetch.client import (
     BlockedError,
+    DisallowedError,
     Fetcher,
     FetchError,
     HttpError,
@@ -14,6 +15,7 @@ from lynxlib.fetch.urls import absolute_url, host_of, is_allowed_host
 
 __all__ = [
     "BlockedError",
+    "DisallowedError",
     "FetchError",
     "FetchSettings",
     "Fetcher",

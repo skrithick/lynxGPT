@@ -25,8 +25,10 @@ async def fetch_all(urls: list[str], settings: FetchSettings) -> None:
         fetcher.close()
 ```
 
-Pass `allowed_domains` whenever a URL comes from a page or a user. `fetch.addresses` tells public
-addresses from private ones. `is_allowed_host`, `absolute_url` and `host_of` never raise.
+Pass `allowed_domains` whenever a URL comes from a page or a user. A URL outside them, asked for or
+redirected to, raises `DisallowedError` (a `FetchError`), so it can be told from a failed request.
+`fetch.addresses` tells public addresses from private ones. `is_allowed_host`, `absolute_url` and
+`host_of` never raise.
 
 ## `lynxlib.crawl`
 
