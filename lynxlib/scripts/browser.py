@@ -219,6 +219,8 @@ class Browser:
         self._check_place()  # a redirect is followed without asking the route
         if resp is not None and resp.status in (401, 403, 429):
             raise BlockedError(f"blocked with HTTP {resp.status} for {url}", resp.status)
+        if resp is not None and resp.status >= 500:  # not an empty list, nor a record's text
+            raise UnreachableError(f"HTTP {resp.status} for {url}", resp.status)
         self._idle()
         self._check_place()
 
@@ -257,7 +259,8 @@ class Browser:
         while clicks < max_clicks:
             self._check_place()
             loc = page.locator(selector).first
-            if loc.count() == 0 or not loc.is_visible():
+            # a "next" button may stay, disabled, on the last page
+            if loc.count() == 0 or not loc.is_visible() or not loc.is_enabled():
                 break
             loc.click(timeout=CLICK_TIMEOUT_MS)
             clicks += 1

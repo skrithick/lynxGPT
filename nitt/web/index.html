@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Ask about NIT Trichy, and read its notices.">
+  <title>Lynx: NIT Trichy</title>
+  <link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/ui/base.css">
+  <link rel="stylesheet" href="style.css">
+  <link rel="modulepreload" href="/ui/dom.js">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div id="progress" aria-hidden="true"></div>
+  <header class="bar">
+    <div class="wrap">
+      <a class="brand" href="/">Lynx</a>
+      <nav class="sections" aria-label="Sections">
+        <a href="/jobs/">Jobs</a>
+        <a href="./" aria-current="page">NITT</a>
+      </nav>
+    </div>
+  </header>
+  <noscript><p class="alert">This page needs JavaScript.</p></noscript>
+
+  <main class="wrap hub">
+    <section class="chat" aria-label="Ask a question">
+      <div id="thread" class="thread">
+        <div id="hello" class="hello">
+          <h1>Ask about NIT Trichy</h1>
+          <p class="lead">Answers come from the institute's notices and website, and link to where they were found.</p>
+          <ul id="starters" class="starters">
+            <li><button type="button" class="pill">What are the latest notices?</button></li>
+            <li><button type="button" class="pill">When do the next exams start?</button></li>
+            <li><button type="button" class="pill">What are the hostel fees?</button></li>
+            <li><button type="button" class="pill">Which scholarships can I apply for?</button></li>
+          </ul>
+        </div>
+        <ol id="turns" class="turns"></ol>
+      </div>
+      <form id="ask" class="card composer">
+        <label class="sr" for="question">Your question</label>
+        <textarea id="question" rows="1" maxlength="1000" required placeholder="Ask a question about NITT" enterkeyhint="send"></textarea>
+        <button type="submit" id="send" class="primary"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#send"/></svg><span class="sr">Ask</span></button>
+      </form>
+      <p class="stats fine">Answers can be wrong: check the source before you rely on one. <button type="button" id="again" class="link" hidden>Start again</button></p>
+    </section>
+
+    <section class="card board" aria-labelledby="board-title">
+      <div class="board-head">
+        <h2 id="board-title">Notices</h2>
+        <p id="board-count" class="stats"></p>
+        <label class="sr" for="find">Find a notice by its title</label>
+        <input id="find" type="search" placeholder="Find a notice" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="board-body">
+        <ul id="notices"></ul>
+        <p id="none" class="empty" role="status" hidden></p>
+        <button type="button" id="more" hidden>Show more</button>
+      </div>
+    </section>
+  </main>
+
+  <p id="status" class="sr" role="status"></p>
+  <dialog id="reader" class="side" aria-labelledby="notice-title">
+    <div class="sheet">
+      <div class="sheet-bar">
+        <button type="button" id="close" class="ghost"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#close"/></svg>Close</button>
+      </div>
+      <article class="sheet-body">
+        <h2 id="notice-title" tabindex="-1"></h2>
+        <p id="notice-when" class="stats"></p>
+        <div id="notice-text" class="prose"></div>
+      </article>
+      <div id="notice-foot" class="sheet-foot"></div>
+    </div>
+  </dialog>
+</body>
+</html>

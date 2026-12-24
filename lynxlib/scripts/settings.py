@@ -9,6 +9,7 @@ from lynxlib.core.config import BaseConfig, CsvList
 
 class ScriptSettings(BaseConfig):
     sdk_request_delay_s: float = Field(1.0, ge=0)
+    sdk_per_host: int = Field(1, ge=1)  # requests in flight to one host
     sdk_retries: int = Field(3, ge=0)
     sdk_timeout_s: float = Field(30.0, gt=0)
     sdk_user_agent: str = "LynxBot/1.0 (+crawler; contact: admin@localhost)"

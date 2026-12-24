@@ -1,14 +1,14 @@
 # Jobs app: API endpoints
 
-Status: planned for this repository. This page fixes only the routes; how the app works inside is up to
-whoever builds it, within `docs/guidelines.md`.
+Status: built, except the assistant. How the app works and runs is in [jobs.md](jobs.md).
 
 Everything of the Jobs app is under `/api/jobs`, so that it shares a port with the NITT app without
-clashes. Account routes are to be shared by all apps, under `/api/auth`; they are not built yet.
-"Before" is the path in the standalone Jobs backend; bodies and answers stay as they were there
-unless noted.
+clashes. Account routes are shared by all apps, under `/api/auth`. "Before" is the path in the
+standalone Jobs backend; bodies and answers stay as they were there unless noted.
 
-All routes need a signed-in user (`Authorization: Bearer <token>`), except register and login.
+All routes need a signed-in user (`Authorization: Bearer <token>`), except register and login. The
+admin routes need the operator's token instead. Errors are
+`{"error": {"code", "message", "details"?}}`. `/api/openapi.json` has every type.
 
 ## Jobs, under `/api/jobs`
 
@@ -16,7 +16,6 @@ All routes need a signed-in user (`Authorization: Bearer <token>`), except regis
 | --- | --- | --- |
 | `GET /api/jobs` | list and search: `q`, `sort` (`relevance`, `newest`), `limit`, `offset`, and the filters below → `{items, total, limit, offset}` | same |
 | `GET /api/jobs/{job_id}` | one job with its latest changes | same |
-| `POST /api/jobs/search/ai` | `{query, filters, exclude_ids, limit}` → `{jobs, has_more, explanation}` | `/api/search/ai` |
 | `GET /api/jobs/changes` | change feed: `kind` (`added`, `updated`, `removed`), `site`, `since`, `limit` | `/api/changes` |
 | `GET /api/jobs/sites` | the scraped sites | `/api/sites` |
 | `GET /api/jobs/scrapers` | the scraper versions | `/api/scrapers` |
@@ -24,8 +23,34 @@ All routes need a signed-in user (`Authorization: Bearer <token>`), except regis
 Filters: `company`, `location`, `job_type`, `experience_level`, `skills_all` (repeated or
 comma-separated), `remote`, `country`, `min_salary`, `posted_after`, `site`, `include_inactive`.
 
+- An item has `id`, `title`, `company`, `location`, `job_type`, `salary_text`, `salary_min`,
+  `salary_max`, `salary_currency`, `salary_period`, `posted_at`, `remote`, `country`, `url`,
+  `first_seen_at`, `is_active` and `site`.
+- One job adds `description` (Markdown), `education`, `experience_level` and `changes`
+  (`[{id, kind, reactivated, diff, created_at}]`). `changes` is empty while the database cannot be
+  read; the rest comes from the search index.
+- `job_type` is `full_time`, `part_time`, `contract`, `internship` or `temporary`. `min_salary` is in
+  rupees a year. Only jobs in India are stored, so `country` is `IN`.
+- `limit` is at most `JOBS_MAX_PAGE_SIZE`; more is cut to it. For `changes` it is 1 to 200, 50 if
+  left out.
+
 `{job_id}` matches any single word. Declare the fixed paths before it, or `/api/jobs/sites` is
 taken for a job.
+
+### Additions
+
+| What | |
+| --- | --- |
+| filters | `city`, `category`, `work_mode` (`onsite`, `hybrid`, `remote`), `exp` (years the seeker has), `fresher`, `posted_days`. `company`, `city`, `category`, `job_type` and `work_mode` may repeat: any of them matches |
+| `sort=salary` | the best paid first |
+| the page | `took_ms`, `corrected` (the query as it was understood, or null), and on the first page `facets`: `{city, company, category, job_type, work_mode}`, each `[[value, count]]` |
+| an item | `cities`, `work_mode`, `category`, `experience_min`, `experience_max`, `skills`, `summary`, `fresher`, `openings` (postings that repeat it) |
+| one job | `similar`: up to 6 items |
+| `GET /api/jobs/suggest?q=` | `{suggestions: [{kind, text}]}`, `kind` being `title`, `company`, `skill` or `city` |
+| `GET /api/jobs/stats` | `{jobs, companies, added_today, synced_at}` |
+
+The list and the suggestions carry an `ETag`, and a browser may keep them for 30 seconds. 503
+`unavailable` means that the search index is still being built.
 
 ## Trackers
 
@@ -35,14 +60,22 @@ taken for a job.
 | `PATCH`, `DELETE /api/jobs/trackers/{id}` | change, delete (204) | `/api/trackers/{id}` |
 | `GET /api/jobs/notifications/status` | the user's email digests | `/api/notifications/status` |
 
-## Assistant
+A tracker is `{id, company, role_keywords, location, job_type, experience_level, skills,
+min_salary, remote, active, email_enabled, inapp_enabled, created_at}`. It needs at least one
+field to match by (422). A job matches when it passes every field; of `role_keywords` one in the
+title is enough. A change touches only the fields sent, and null clears one.
 
-| Route | Does | Before |
-| --- | --- | --- |
-| `GET`, `POST /api/jobs/chat/sessions` | list, create (201) | `/api/chat/sessions` |
-| `DELETE /api/jobs/chat/sessions/{id}` | delete (204) | `/api/chat/sessions/{id}` |
-| `GET /api/jobs/chat/sessions/{id}/messages` | the messages, oldest first | `/api/chat/sessions/{id}/messages` |
-| `POST /api/jobs/chat/sessions/{id}/messages` | `{content}` → a stream of `token`, `tool_call`, `tool_result`, then `done` or `error` | `/api/chat/sessions/{id}/messages` |
+The status is `{enrolled, watermark, next_digest_at, last_digest: {status, job_count,
+created_at} | null, email_enabled}`.
+
+## Assistant: not built, by the owner's decision
+
+| Route | Before |
+| --- | --- |
+| `POST /api/jobs/search/ai` | `/api/search/ai` |
+| `GET`, `POST /api/jobs/chat/sessions` | `/api/chat/sessions` |
+| `DELETE /api/jobs/chat/sessions/{id}` | `/api/chat/sessions/{id}` |
+| `GET`, `POST /api/jobs/chat/sessions/{id}/messages` | `/api/chat/sessions/{id}/messages` |
 
 ## Accounts, under `/api/auth`
 
@@ -57,9 +90,21 @@ taken for a job.
 
 `user` is `{id, email, profile, is_admin}`.
 
+## Admin, under `/api/jobs/admin` (an addition)
+
+The `X-Admin-Token` header must equal `ADMIN_TOKEN`; while that is empty the routes answer 403.
+
+| Route | Does |
+| --- | --- |
+| `GET /sites?state=` | sites that no scraper could read → `{items: [{slug, company, url, state, reason, fail_streak, last_run_at, note}], total, counts}` |
+| `POST /sites/claude` | `{slugs}` or `{all: true}` (every waiting site) → `{approved}` |
+| `POST /sites/dismiss` | `{slugs}`: stop trying them → `{dismissed}` |
+
+`state` is `waiting` (needs a decision), `approved` (sent, not finished), `failed` (Claude could
+not) or `done` (runs on Claude's script).
+
 ## Not carried over
 
-- `/api/notices/*`: it passed requests on to the NITT backend. Both are to run in one process, and a
-  frontend calls `/api/nitt` itself.
-- `/api/admin/*`: there is no admin dashboard for now. Operators use commands.
+- `/api/notices/*`: it passed requests on to the NITT backend. A frontend calls `/api/nitt` itself.
+- The other `/api/admin/*` routes. Operators use commands.
 - `/api/me/resume`: it was never implemented.

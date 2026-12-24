@@ -42,7 +42,8 @@ a rate limit, so a long run should also stop after several failed calls in a row
 ## Other calls
 
 - `json_schema=` asks for structured output. The reply is still text: parse it and expect it to be
-  wrong sometimes.
+  wrong sometimes. `complete_items(text)` (`lynxlib.llm.partial`) gives the whole objects of a list
+  whose reply was cut off at `max_output_tokens`, so that only the rest is asked for again.
 - `stream(...)` yields `StreamChunk`s; the last carries the whole `response`. Close the generator if
   you stop early (`contextlib.aclosing`).
 - `embed(texts, task="document" | "query")` returns normalized vectors, in batches. The task matters:
@@ -53,6 +54,25 @@ a rate limit, so a long run should also stop after several failed calls in a row
   (`Corpus.reembed`, `backfill_embeddings`).
 - Vectors have 768 numbers (`lynxlib.retrieval.models.EMBED_DIM`). `LLM_EMBED_DIM` must say the same;
   changing it takes a migration.
+
+## Slots: several keys and models at their own pace
+
+For long background work on quotas that are counted per key and model, such as free ones. Setting
+any of `LLM_MODELS`, `LLM_KEY_RPM` or `LLM_KEY_TPM` turns it on; code does not change. Each (key,
+model) is a slot, and a `generate` or `stream` call goes to the slot free soonest:
+
+- A rate limit rests the slot for as long as the provider asks, or 5, 10, 20 ... seconds. Six in a
+  row, or a wait above 15 minutes, count as out of quota.
+- A spent slot rests until midnight in `LLM_QUOTA_RESET_TZ`. When all are, `LLMQuotaError`.
+- A refused key is dropped for every model, a model that does not exist (404) for every key.
+- Server errors and timeouts are tried `LLM_MAX_RETRIES` times more, on the slot then free soonest.
+- `CHAT` calls retry a rate limit, server error or timeout once, and raise rather than wait longer
+  than `LLM_INTERACTIVE_TIMEOUT_S` for a slot.
+
+Run as many calls at once as you like; they queue for slots. Embeddings do not use slots. Limits:
+keys of one account or project often share one quota; the state is in memory and per process, so
+after a restart a spent slot costs one refused call to learn again; requests per day are not counted.
+`llm_usage` gets one row per call, not one per try.
 
 ## Tools
 

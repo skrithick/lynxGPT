@@ -50,6 +50,11 @@ Prefix an app's settings with the app's name: all share one environment. `Deps.s
   hides the login inside a URL; logging applies it, storing text in a table does not. It finds no
   other secrets, so never log a key.
 - `pacing.RateLimiter(rpm)`: spaces calls to one provider; `await limiter.acquire()`.
+- `lanes.Lanes(work, done, parallel=...)`: works on many items at once. Each goes in a named lane with
+  a few workers of its own (`lanes.put("slow-host", item, workers=4)`), so a slow kind never holds up
+  the rest. Use it in `async with`, and `await lanes.join()` before leaving, which stops the work.
+- `repeat.repeat(name, every_s, step, rest_s=...)`: runs a step of a long-running process for ever,
+  past its failures. The step returns True to rest longer, such as at a spent quota.
 
 ## `lynxlib.db`
 
@@ -80,6 +85,10 @@ async def names(db: Database) -> list[str]:
   partway, the lock is gone: the block carries on and only logs `db.lock_lost` when it ends. With
   `Database.for_connection` (tests) the name is held within that object only.
 - `await db.background(coro)` starts a write nobody waits for; closing the database waits for it.
+- `batch.BatchWriter(save, name=..., size=...)` is for many tasks that each end in a small write: they
+  `add` their result, and one task (`run`) saves them in batches, tries a failed one again and halves
+  it until only the bad result is left out (`lost`). `close` it, then wait for `run`.
+- `batch.given_rows(columns, rows)` passes any number of rows as one parameter, to join or insert.
 - A pasted Postgres URL works as is (`normalize_url`). Supabase always gets TLS, and its transaction
   pooler (port 6543) is refused, because it breaks advisory locks: use the session pooler, port 5432.
 
@@ -167,6 +176,28 @@ def main() -> None:
   from `web.guards`.
 - `APIRouter(route_class=limited_body(max_bytes))`, also from `web.guards`, answers 413 to a larger
   body while it arrives. Without it a route reads a body of any size into memory.
+- `replies.versioned_json(request, version, make, max_age_s=30)`: a JSON answer with an ETag, and a 304
+  that never calls `make` when the caller has that version. For data that changes as a whole, such as
+  a local index: `version` must change whenever the answer could, a new release included. It returns
+  a `Response`, so name the shape with `response_model=` for `/api/openapi.json`; it is not checked.
+- `pages.Pages(directory)` serves a folder of HTML, scripts and styles with a strict
+  Content-Security-Policy: no inline scripts or styles, nothing from other hosts. Mount it with
+  `app.mount("/site", Pages(folder))`; `/site/` gives `index.html`, `/site/desk/` gives
+  `desk/index.html`. Do not mount it at `/`: it would answer for every unknown path, and API
+  paths with a slash too many would get a 404 instead of their redirect. The pages themselves are
+  open to everyone, so what is private belongs behind the API.
+- `pages.SHARED` is the folder of what the pages of all apps share. Mount it at exactly `/ui`:
+  `app.mount("/ui", Pages(SHARED))`. No build step: a page links `/ui/base.css` and its script
+  imports from the modules.
+  - `base.css`: colours for light and dark, type, buttons, inputs, pills, cards, `.alert`, `.prose`,
+    the bar on top (`.bar`, `.sections`), side sheets (`dialog.side`) and the sign-in screen.
+  - `dom.js`: `el`, `icon`, `day`, `ago`, `count`, `webUrl` and `markdown(text, cite)`. They put text
+    from an API on the page only as text. Never use `innerHTML`.
+  - `session.js`: `request(path, options)` calls `/api/<path>` with the person's token;
+    `startSession(began, ended)` runs the sign-in form. It needs the elements with the ids it looks
+    up (`account-form`, `email`, `password`, `sign-out` and so on), and `/api/auth`. A page that
+    needs no sign-in uses `request` alone.
+  - `icons.svg`, `favicon.svg` and the two fonts.
 - uvicorn needs `proxy_headers=False`, or a caller can choose its own IP address and escape the
   limits, and `log_config=None`, or it replaces the JSON logs. Behind a proxy set
   `TRUST_PROXY_HEADERS=true`.
@@ -198,3 +229,8 @@ def register(sub: "argparse._SubParsersAction[argparse.ArgumentParser]") -> None
 Registrars run on every command, so import heavy things inside the handler. A `LynxError` is
 printed as `error: ...` and sets the exit code: 1 failure, 2 usage, 3 model calls disabled, 4 needs
 review.
+
+- `with safe_errors():` around a handler's work, the opening of `build_deps` included, turns a failed
+  model call, database or system error into one such line that quotes no key, URL or SQL. The log
+  gets the kind of error. Without it the command ends in a traceback, which can hold all three.
+- `add_argument("--limit", type=positive)` takes a whole number above 0.

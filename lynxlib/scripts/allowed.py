@@ -48,7 +48,7 @@ _KIT = _words(
     "BlockedError Context FetchError HttpError Response UnreachableError "
     "abs_url allowed_domains clean click_until_gone close fetch_details frame_url goto html http "
     "log mode "
-    "page page_description paginate scroll_until_stable site_url soup wait_for_items "
+    "page page_description paginate schema_data scroll_until_stable site_url soup wait_for_items "
     "wait_for_text "
     "content content_type encoding headers http_version json status text url "
     "get get_json post post_json "

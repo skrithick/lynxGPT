@@ -1,4 +1,4 @@
-"""Pure parsers for scraped values: salary, posting date, remote flag, country and plain text."""
+"""Pure parsers for scraped values: salary, posting date, remote flag, place and plain text."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, Overflow
 from functools import lru_cache
+from typing import Any
 
 from lynxlib.documents import places
 
@@ -81,11 +82,7 @@ class Salary:
     period: str | None
 
 
-@lru_cache(maxsize=8192)
-def parse_salary(text: str | None) -> Salary | None:
-    """Parse a free-text salary into a range, currency and period."""
-    if not text:
-        return None
+def _parse_salary(text: str) -> Salary | None:
     nums = [(Decimal(m[1].replace(",", "")), (m[2] or "").lower()) for m in _NUM_RE.finditer(text)][
         :2
     ]
@@ -114,6 +111,70 @@ def parse_salary(text: str | None) -> Salary | None:
     else:
         lo, hi = min(vals), max(vals)
     return Salary(lo, hi, currency, period)
+
+
+MAX_SALARY = Decimal(10**9)  # more is a misreading
+_INDIAN_UNITS = {"l": 100_000, "c": 10_000_000}
+_AMOUNT = r"\d[\d,]*(?:\.\d+)?"
+_UNIT = r"lpa|l\.p\.a\.?|lakhs?|lacs?|lac|crores?|cr|l"
+_INDIAN = re.compile(
+    rf"(?<![\w.,])({_AMOUNT})\s*({_UNIT})?\s*(?:(?:-|–|—|to)\s*(?:₹|rs\.?|inr)?\s*({_AMOUNT})\s*)?"
+    rf"({_UNIT})\b",
+    re.I,
+)
+_INDIAN_PERIOD = re.compile(
+    r"\b(?:month|monthly|p\.?m\.?|hour|hourly|day|daily|week|weekly)\b", re.I
+)
+_RUPEES = re.compile(r"₹|\brs\b\.?|\binr\b|\brupees?\b", re.I)
+_PER_MONTH = re.compile(r"\bp\.?\s?m\b\.?", re.I)
+
+
+def _indian_amount(number: str, unit: str) -> Decimal:
+    return Decimal(number.replace(",", "")) * _INDIAN_UNITS[unit[0].lower()]
+
+
+def _parse_indian_salary(text: str) -> Salary | None:
+    if m := _INDIAN.search(text):
+        first, first_unit, second, unit = m.groups()
+        try:
+            low = _indian_amount(first, first_unit or unit)
+            high = _indian_amount(second, unit) if second else low
+        except Overflow:
+            return None
+        # "Up to 12 LPA" and "from 5 LPA" are read from the words, as for any other salary
+        shape = _parse_salary(f"{text[: m.start()][-20:]} 50000")
+        p = _INDIAN_PERIOD.search(text)
+        period = "month" if p and p[0][0].lower() in "mp" else "year"
+        one_sided = second is None and shape is not None
+        found = Salary(
+            None if one_sided and shape and shape.min is None else min(low, high),
+            None if one_sided and shape and shape.max is None else max(low, high),
+            "INR",
+            period,
+        )
+    else:
+        parsed = _parse_salary(_PER_MONTH.sub(" month", text))
+        if parsed is None:
+            return None
+        currency = parsed.currency or ("INR" if _RUPEES.search(text) else None)
+        found = Salary(parsed.min, parsed.max, currency, parsed.period)
+    top = max(found.min or Decimal(0), found.max or Decimal(0))
+    # "10" with no currency or unit is a grade or a count, not pay
+    if not 0 < top <= MAX_SALARY or (top < 100 and found.currency in (None, "INR")):
+        return None
+    return found
+
+
+@lru_cache(maxsize=8192)
+def parse_salary(text: str | None, *, indian: bool = False) -> Salary | None:
+    """Parse a free-text salary into a range, currency and period.
+
+    `indian` also reads it as Indian texts write it (lakh, LPA, crore, "Rs 25000 pm"), and gives
+    None for an amount that nobody would be paid: a bare "10", or more than `MAX_SALARY`.
+    """
+    if not text:
+        return None
+    return _parse_indian_salary(text) if indian else _parse_salary(text)
 
 
 _AGO = re.compile(r"(\d+|an?)\+?\s*(minute|min|hour|hr|day|week|month)s?\b.*\bago\b")
@@ -209,7 +270,6 @@ _NAMED_RE = re.compile(
 )
 _REMOTE_CC = re.compile(r"\bremote\s*[-–:(]\s*([a-z]{2})\b")
 _TOKEN_SEPARATORS = re.compile(r"[,/|()\-–—;:·]")
-_PLACE_SEPARATORS = re.compile(r"[;|\n]")  # between several places
 _CODE_SET = frozenset(_COUNTRIES.values())
 
 
@@ -253,7 +313,66 @@ def parse_country(location: str | None, *, prefer: str | None = None) -> str | N
     """
     if not location:
         return None
-    found = [c for p in _PLACE_SEPARATORS.split(_plain(location)) if (c := _one_place(p))]
+    found: list[str] = []
+    for place in places.SEPARATORS.split(location):
+        if places.is_american_town(place):
+            found.append("US")
+            continue
+        # again, as some characters are separators only in their plain form
+        found += [c for p in places.SEPARATORS.split(_plain(place)) if (c := _one_place(p))]
     if prefer in found:
         return prefer
     return found[0] if found else None
+
+
+# --- places in JSON -------------------------------------------------------------------------------
+
+# Names a key may have, best first, compared in lower case without punctuation.
+_PLACE_NAMES = ("fulllocation", "displayname", "name", "label", "title", "text", "address", "value")
+_PLACE_PARTS = (
+    ("city", "locality", "addresslocality", "town"),
+    ("state", "region", "addressregion", "province", "countrysubdivision", "statecode"),
+    ("country", "addresscountry", "countryname", "countrycode"),
+)
+_MAX_NESTING = 20  # lists in lists, which are nobody's address
+
+
+def address_text(value: dict[str, Any]) -> str | None:
+    """City, state and country as one text, from the keys of an object that name them."""
+    return _address(value, 0)
+
+
+def _address(value: dict[str, Any], depth: int) -> str | None:
+    low = {_key(k): v for k, v in value.items()}
+    parts = [
+        next((p for n in names if (p := _place(low.get(n), depth + 1))), None)
+        for names in _PLACE_PARTS
+    ]
+    return ", ".join(dict.fromkeys(p for p in parts if p)) or None
+
+
+def place_text(value: object) -> str | None:
+    """A location in words, from a string, an object with a city and country, or a list of them."""
+    return _place(value, 0)
+
+
+def _place(value: object, depth: int) -> str | None:
+    if isinstance(value, list) and depth < _MAX_NESTING:
+        found = [p for v in value[:30] if (p := _place(v, depth + 1))]
+        return "; ".join(dict.fromkeys(found)) or None
+    if isinstance(value, dict) and depth < 4:
+        if joined := _address(value, depth):
+            return joined
+        low = {_key(k): v for k, v in value.items()}
+        return next((p for n in _PLACE_NAMES if (p := _place(low.get(n), depth + 1))), None)
+    if not isinstance(value, str):
+        return None
+    text = clean_text(value)
+    if not text or text.startswith("$"):  # "$3a" points at another row of a page's data
+        return None
+    is_link = " " not in text and text.startswith(("http://", "https://", "/"))
+    return None if is_link else text[:300]
+
+
+def _key(name: object) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())

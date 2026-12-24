@@ -1,0 +1,480 @@
+{
+  "items" : [ {
+    "SearchId" : 1,
+    "Keyword" : null,
+    "CorrectedKeyword" : null,
+    "UseExactKeywordFlag" : false,
+    "SuggestedKeyword" : null,
+    "ExecuteSpellCheckFlag" : true,
+    "Location" : "India",
+    "LocationId" : null,
+    "Radius" : 0,
+    "RadiusUnit" : "MI",
+    "SelectedTitlesFacet" : null,
+    "SelectedCategoriesFacet" : null,
+    "SelectedPostingDatesFacet" : null,
+    "SelectedLocationsFacet" : null,
+    "LastSelectedFacet" : null,
+    "Facets" : "TITLES;LOCATIONS;LOCATION_LEVEL1;LOCATION_LEVEL2;LOCATION_LEVEL3;CATEGORIES;POSTING_DATES;WORK_LOCATIONS;FLEX_FIELDS;ORGANIZATIONS;WORKPLACE_TYPES",
+    "Offset" : 0,
+    "Limit" : 5,
+    "SortBy" : "POSTING_DATES_DESC",
+    "TotalJobsCount" : 13138,
+    "Latitude" : null,
+    "Longitude" : null,
+    "SiteNumber" : "CX",
+    "JobFamilyId" : null,
+    "PostingStartDate" : null,
+    "PostingEndDate" : null,
+    "SelectedWorkLocationsFacet" : null,
+    "RequisitionId" : null,
+    "CandidateNumber" : null,
+    "WorkLocationZipCode" : null,
+    "WorkLocationCountryCode" : null,
+    "SelectedFlexFieldsFacets" : null,
+    "OrganizationId" : null,
+    "SelectedOrganizationsFacet" : null,
+    "UserTargetFacetName" : null,
+    "UserTargetFacetInputTerm" : null,
+    "HotJobFlag" : null,
+    "WorkplaceType" : null,
+    "SelectedWorkplaceTypesFacet" : null,
+    "BotQRShortCode" : null,
+    "requisitionList" : [ {
+      "Id" : "264402",
+      "Title" : "Elite Banker-Household-Outbound_Branch Banking-Relationship Management_Kolkata",
+      "PostedDate" : "2026-12-14",
+      "PostingEndDate" : null,
+      "Language" : "US",
+      "PrimaryLocationCountry" : "IN",
+      "GeographyId" : 100000693789660,
+      "HotJobFlag" : true,
+      "WorkplaceTypeCode" : "ORA_ON_SITE",
+      "JobFamily" : null,
+      "JobFunction" : null,
+      "WorkerType" : null,
+      "ContractType" : null,
+      "ManagerLevel" : null,
+      "JobSchedule" : null,
+      "JobShift" : null,
+      "JobType" : null,
+      "StudyLevel" : null,
+      "DomesticTravelRequired" : null,
+      "InternationalTravelRequired" : null,
+      "WorkDurationYears" : null,
+      "WorkDurationMonths" : null,
+      "WorkHours" : null,
+      "WorkDays" : null,
+      "LegalEmployer" : null,
+      "BusinessUnit" : null,
+      "Department" : null,
+      "Organization" : null,
+      "BusinessUnitId" : 300015948664064,
+      "LegalEmployerId" : 300000004381471,
+      "OrganizationId" : 300000004381471,
+      "MediaThumbURL" : null,
+      "ShortDescriptionStr" : "",
+      "PrimaryLocation" : "Kolkata, West Bengal, India",
+      "Distance" : 1.7972064E+12,
+      "TrendingFlag" : false,
+      "BeFirstToApplyFlag" : false,
+      "Relevancy" : 17,
+      "WorkplaceType" : "On-site",
+      "ExternalQualificationsStr" : null,
+      "ExternalResponsibilitiesStr" : null,
+      "secondaryLocations" : [ ]
+    }, {
+      "Id" : "271393",
+      "Title" : "Sr. Sales Executive_Tractors and Farm Equipments (TFE)_0436_6409_1066242_HRR",
+      "PostedDate" : "2026-12-14",
+      "PostingEndDate" : null,
+      "Language" : "US",
+      "PrimaryLocationCountry" : "IN",
+      "GeographyId" : 100000693765084,
+      "HotJobFlag" : true,
+      "WorkplaceTypeCode" : "ORA_ON_SITE",
+      "JobFamily" : null,
+      "JobFunction" : null,
+      "WorkerType" : null,
+      "ContractType" : null,
+      "ManagerLevel" : null,
+      "JobSchedule" : null,
+      "JobShift" : null,
+      "JobType" : null,
+      "StudyLevel" : null,
+      "DomesticTravelRequired" : null,
+      "InternationalTravelRequired" : null,
+      "WorkDurationYears" : null,
+      "WorkDurationMonths" : null,
+      "WorkHours" : null,
+      "WorkDays" : null,
+      "LegalEmployer" : null,
+      "BusinessUnit" : null,
+      "Department" : null,
+      "Organization" : null,
+      "BusinessUnitId" : 300015948664171,
+      "LegalEmployerId" : 300000004381471,
+      "OrganizationId" : 300000004381471,
+      "MediaThumbURL" : null,
+      "ShortDescriptionStr" : "",
+      "PrimaryLocation" : "Chhattisgarh, India",
+      "Distance" : 1.7972064E+12,
+      "TrendingFlag" : false,
+      "BeFirstToApplyFlag" : true,
+      "Relevancy" : 17,
+      "WorkplaceType" : "On-site",
+      "ExternalQualificationsStr" : null,
+      "ExternalResponsibilitiesStr" : null,
+      "secondaryLocations" : [ ]
+    }, {
+      "Id" : "272042",
+      "Title" : "Sr. Sales Executive_Tractors and Farm Equipments (TFE)_0405_6427_1082792_HRR",
+      "PostedDate" : "2026-12-14",
+      "PostingEndDate" : null,
+      "Language" : "US",
+      "PrimaryLocationCountry" : "IN",
+      "GeographyId" : 100000693765084,
+      "HotJobFlag" : true,
+      "WorkplaceTypeCode" : "ORA_ON_SITE",
+      "JobFamily" : null,
+      "JobFunction" : null,
+      "WorkerType" : null,
+      "ContractType" : null,
+      "ManagerLevel" : null,
+      "JobSchedule" : null,
+      "JobShift" : null,
+      "JobType" : null,
+      "StudyLevel" : null,
+      "DomesticTravelRequired" : null,
+      "InternationalTravelRequired" : null,
+      "WorkDurationYears" : null,
+      "WorkDurationMonths" : null,
+      "WorkHours" : null,
+      "WorkDays" : null,
+      "LegalEmployer" : null,
+      "BusinessUnit" : null,
+      "Department" : null,
+      "Organization" : null,
+      "BusinessUnitId" : 300015948664171,
+      "LegalEmployerId" : 300000004381471,
+      "OrganizationId" : 300000004381471,
+      "MediaThumbURL" : null,
+      "ShortDescriptionStr" : "",
+      "PrimaryLocation" : "Chhattisgarh, India",
+      "Distance" : 1.7972064E+12,
+      "TrendingFlag" : false,
+      "BeFirstToApplyFlag" : true,
+      "Relevancy" : 17,
+      "WorkplaceType" : "On-site",
+      "ExternalQualificationsStr" : null,
+      "ExternalResponsibilitiesStr" : null,
+      "secondaryLocations" : [ ]
+    }, {
+      "Id" : "272425",
+      "Title" : "Relationship Officer-SBE_Small Business Enterprise_0412_0171_1095922",
+      "PostedDate" : "2026-12-14",
+      "PostingEndDate" : null,
+      "Language" : "US",
+      "PrimaryLocationCountry" : "IN",
+      "GeographyId" : 100000693765086,
+      "HotJobFlag" : true,
+      "WorkplaceTypeCode" : "ORA_ON_SITE",
+      "JobFamily" : null,
+      "JobFunction" : null,
+      "WorkerType" : null,
+      "ContractType" : null,
+      "ManagerLevel" : null,
+      "JobSchedule" : null,
+      "JobShift" : null,
+      "JobType" : null,
+      "StudyLevel" : null,
+      "DomesticTravelRequired" : null,
+      "InternationalTravelRequired" : null,
+      "WorkDurationYears" : null,
+      "WorkDurationMonths" : null,
+      "WorkHours" : null,
+      "WorkDays" : null,
+      "LegalEmployer" : null,
+      "BusinessUnit" : null,
+      "Department" : null,
+      "Organization" : null,
+      "BusinessUnitId" : 300015948664292,
+      "LegalEmployerId" : 300000004381471,
+      "OrganizationId" : 300000004381471,
+      "MediaThumbURL" : null,
+      "ShortDescriptionStr" : "",
+      "PrimaryLocation" : "Delhi, India",
+      "Distance" : 1.7972064E+12,
+      "TrendingFlag" : false,
+      "BeFirstToApplyFlag" : true,
+      "Relevancy" : 17,
+      "WorkplaceType" : "On-site",
+      "ExternalQualificationsStr" : null,
+      "ExternalResponsibilitiesStr" : null,
+      "secondaryLocations" : [ ]
+    }, {
+      "Id" : "272429",
+      "Title" : "Relationship Officer-SBE_Small Business Enterprise_0412_0171_1095921",
+      "PostedDate" : "2026-12-14",
+      "PostingEndDate" : null,
+      "Language" : "US",
+      "PrimaryLocationCountry" : "IN",
+      "GeographyId" : 100000693765086,
+      "HotJobFlag" : true,
+      "WorkplaceTypeCode" : "ORA_ON_SITE",
+      "JobFamily" : null,
+      "JobFunction" : null,
+      "WorkerType" : null,
+      "ContractType" : null,
+      "ManagerLevel" : null,
+      "JobSchedule" : null,
+      "JobShift" : null,
+      "JobType" : null,
+      "StudyLevel" : null,
+      "DomesticTravelRequired" : null,
+      "InternationalTravelRequired" : null,
+      "WorkDurationYears" : null,
+      "WorkDurationMonths" : null,
+      "WorkHours" : null,
+      "WorkDays" : null,
+      "LegalEmployer" : null,
+      "BusinessUnit" : null,
+      "Department" : null,
+      "Organization" : null,
+      "BusinessUnitId" : 300015948664292,
+      "LegalEmployerId" : 300000004381471,
+      "OrganizationId" : 300000004381471,
+      "MediaThumbURL" : null,
+      "ShortDescriptionStr" : "",
+      "PrimaryLocation" : "Delhi, India",
+      "Distance" : 1.7972064E+12,
+      "TrendingFlag" : false,
+      "BeFirstToApplyFlag" : true,
+      "Relevancy" : 17,
+      "WorkplaceType" : "On-site",
+      "ExternalQualificationsStr" : null,
+      "ExternalResponsibilitiesStr" : null,
+      "secondaryLocations" : [ ]
+    } ],
+    "categoriesFacet" : [ {
+      "Id" : 300015963639296,
+      "Name" : "Consumer Bank",
+      "TotalCount" : 7631
+    }, {
+      "Id" : 300012535221295,
+      "Name" : "Consumer Bank",
+      "TotalCount" : 2668
+    }, {
+      "Id" : 300015963639318,
+      "Name" : "Commercial Bank",
+      "TotalCount" : 1238
+    }, {
+      "Id" : 300015963631122,
+      "Name" : "Corporate",
+      "TotalCount" : 533
+    }, {
+      "Id" : 300012535221289,
+      "Name" : "Commercial Bank",
+      "TotalCount" : 410
+    }, {
+      "Id" : 300015963639312,
+      "Name" : "Wholesale Business",
+      "TotalCount" : 273
+    }, {
+      "Id" : 300015963631128,
+      "Name" : "KMBL",
+      "TotalCount" : 90
+    }, {
+      "Id" : 300015963631119,
+      "Name" : "Treasury",
+      "TotalCount" : 64
+    }, {
+      "Id" : 300015963639274,
+      "Name" : "Kotak Private Banking",
+      "TotalCount" : 48
+    }, {
+      "Id" : 300012535221313,
+      "Name" : "Wholesale Business",
+      "TotalCount" : 46
+    } ],
+    "locationsFacet" : [ {
+      "Id" : 300000000258248,
+      "Name" : "India",
+      "TotalCount" : 13363
+    }, {
+      "Id" : 100000693765097,
+      "Name" : "Maharashtra, India",
+      "TotalCount" : 3750
+    }, {
+      "Id" : 100000693765088,
+      "Name" : "Gujarat, India",
+      "TotalCount" : 1466
+    }, {
+      "Id" : 100000693765093,
+      "Name" : "Karnataka, India",
+      "TotalCount" : 1327
+    }, {
+      "Id" : 100000693765107,
+      "Name" : "Tamil Nadu, India",
+      "TotalCount" : 878
+    }, {
+      "Id" : 100000693765110,
+      "Name" : "Uttar Pradesh, India",
+      "TotalCount" : 790
+    }, {
+      "Id" : 100000693765108,
+      "Name" : "Telangana, India",
+      "TotalCount" : 773
+    }, {
+      "Id" : 100000693765086,
+      "Name" : "Delhi, India",
+      "TotalCount" : 771
+    }, {
+      "Id" : 100000693765105,
+      "Name" : "Rajasthan, India",
+      "TotalCount" : 498
+    }, {
+      "Id" : 100000693765089,
+      "Name" : "Haryana, India",
+      "TotalCount" : 483
+    } ],
+    "postingDatesFacet" : [ {
+      "Id" : 7,
+      "Name" : "Less than 7 days",
+      "TotalCount" : 1279
+    }, {
+      "Id" : 30,
+      "Name" : "Less than 30 days",
+      "TotalCount" : 3789
+    }, {
+      "Id" : 31,
+      "Name" : "Greater than 30 days",
+      "TotalCount" : 9349
+    } ],
+    "titlesFacet" : [ {
+      "Id" : "Consumer Bank",
+      "Name" : "Consumer Bank",
+      "TotalCount" : 2019
+    }, {
+      "Id" : "Sales - CASA",
+      "Name" : "Sales - CASA",
+      "TotalCount" : 808
+    }, {
+      "Id" : "Sales - CA",
+      "Name" : "Sales - CA",
+      "TotalCount" : 792
+    }, {
+      "Id" : "Commercial Bank",
+      "Name" : "Commercial Bank",
+      "TotalCount" : 700
+    }, {
+      "Id" : "Business Banking Asset",
+      "Name" : "Business Banking Asset",
+      "TotalCount" : 570
+    }, {
+      "Id" : "Branch Banking",
+      "Name" : "Branch Banking",
+      "TotalCount" : 435
+    }, {
+      "Id" : "Channel",
+      "Name" : "Channel",
+      "TotalCount" : 403
+    }, {
+      "Id" : "Gold Loans",
+      "Name" : "Gold Loans",
+      "TotalCount" : 391
+    }, {
+      "Id" : "Corporate",
+      "Name" : "Corporate",
+      "TotalCount" : 305
+    }, {
+      "Id" : "TFE",
+      "Name" : "TFE",
+      "TotalCount" : 298
+    } ],
+    "workLocationsFacet" : [ {
+      "Id" : 300015964122461,
+      "Name" : "1461-Thane-Neptune Elements-Kisan Nagar-MAH",
+      "TotalCount" : 488
+    }, {
+      "Id" : 300015963504809,
+      "Name" : "1288-Mumbai - Kotak Infiniti-MAH",
+      "TotalCount" : 462
+    }, {
+      "Id" : 300015964063385,
+      "Name" : "8087-C.O. No.22-Ing Vysya House-Mg Road-Bangalore-KTK",
+      "TotalCount" : 373
+    }, {
+      "Id" : 300015964125934,
+      "Name" : "5031-Noida-Plot no. 7-Sector 125-UPD",
+      "TotalCount" : 196
+    }, {
+      "Id" : 300015964108878,
+      "Name" : "1459-Mumbai-Adamas Plaza -CST Road-Kalina-MAH",
+      "TotalCount" : 153
+    }, {
+      "Id" : 300015963453333,
+      "Name" : "0171-Del-Ambadeep Bldg-K G Marg-DEL",
+      "TotalCount" : 149
+    }, {
+      "Id" : 300015964031442,
+      "Name" : "1780-Pune-Nyati Unitree-Samrat Ashok Road-Yerwada-MAH",
+      "TotalCount" : 131
+    }, {
+      "Id" : 300015964082382,
+      "Name" : "2618-Ahmedabad-Vivan Square-Jodhpur Cross Road-Satellite-GUJ",
+      "TotalCount" : 120
+    }, {
+      "Id" : 300015964098809,
+      "Name" : "7507-Hyderabad-Uppal-Next to Genpact & Hindu Office-TLA",
+      "TotalCount" : 113
+    }, {
+      "Id" : 300015964117148,
+      "Name" : "6604-Kolkata-22-Camac Street-Block B & C Bldg-WBL",
+      "TotalCount" : 97
+    } ],
+    "flexFieldsFacet" : [ ],
+    "organizationsFacet" : [ {
+      "Id" : 300000004381471,
+      "Name" : "Kotak Mahindra Bank Ltd",
+      "TotalCount" : 13135
+    }, {
+      "Id" : 300000004378666,
+      "Name" : "Kotak Mahindra Trusteeship Services Ltd",
+      "TotalCount" : 1
+    }, {
+      "Id" : 300015959639724,
+      "Name" : "KMTSL",
+      "TotalCount" : 1
+    }, {
+      "Id" : 300015963474907,
+      "Name" : "Asset Reconstruction",
+      "TotalCount" : 1
+    } ],
+    "workplaceTypesFacet" : [ {
+      "Id" : "ORA_ON_SITE",
+      "Name" : "On-site",
+      "TotalCount" : 13138
+    } ]
+  } ],
+  "count" : 1,
+  "hasMore" : false,
+  "limit" : 200,
+  "offset" : 0,
+  "links" : [ {
+    "rel" : "self",
+    "href" : "https://hcbt.fa.em2.oraclecloud.com:443/hcmRestApi/resources/11.13.18.05/recruitingCEJobRequisitions",
+    "name" : "recruitingCEJobRequisitions",
+    "kind" : "collection"
+  }, {
+    "rel" : "action",
+    "href" : "https://hcbt.fa.em2.oraclecloud.com:443/hcmRestApi/resources/11.13.18.05/recruitingCEJobRequisitions/action/getRequisitionsLocationCoordinates",
+    "name" : "getRequisitionsLocationCoordinates",
+    "kind" : "other"
+  }, {
+    "rel" : "action",
+    "href" : "https://hcbt.fa.em2.oraclecloud.com:443/hcmRestApi/resources/11.13.18.05/recruitingCEJobRequisitions/action/getRequisitionDetailsForMap",
+    "name" : "getRequisitionDetailsForMap",
+    "kind" : "other"
+  } ]
+}

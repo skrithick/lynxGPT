@@ -198,5 +198,5 @@ async def test_an_unknown_revision_is_one_line(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     await fresh.execute(text("CREATE TABLE alembic_version (version_num varchar(32) NOT NULL)"))
-    await fresh.execute(text("INSERT INTO alembic_version VALUES ('0004')"))
-    assert "0004" in await _failed_upgrade(fresh_url, monkeypatch, capsys)
+    await fresh.execute(text("INSERT INTO alembic_version VALUES ('9999')"))
+    assert "9999" in await _failed_upgrade(fresh_url, monkeypatch, capsys)

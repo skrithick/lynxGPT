@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+<symbol id="search" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></symbol>
+<symbol id="filter" viewBox="0 0 20 20"><path d="M3 4h14l-5.5 6.5V16l-3-1.5v-4z"/></symbol>
+<symbol id="external" viewBox="0 0 20 20"><path d="M11 4h5v5M16 4l-7 7M14 12v3.5H4.5V6H8"/></symbol>
+<symbol id="left" viewBox="0 0 20 20"><path d="M12 5l-5 5 5 5"/></symbol>
+<symbol id="right" viewBox="0 0 20 20"><path d="M8 5l5 5-5 5"/></symbol>
+<symbol id="overflow" viewBox="0 0 20 20"><path d="M4 10h.01M10 10h.01M16 10h.01"/></symbol>
+<symbol id="close" viewBox="0 0 20 20"><path d="M5 5l10 10M15 5L5 15"/></symbol>
+<symbol id="bell" viewBox="0 0 20 20"><path d="M5 13.5V9a5 5 0 0 1 10 0v4.5l1.5 1.5h-13zM8.5 17.5h3"/></symbol>
+<symbol id="link" viewBox="0 0 20 20"><path d="M8 12l4-4M9 6l1.5-1.5A3.2 3.2 0 0 1 15 9l-1.5 1.5M11 14l-1.5 1.5A3.2 3.2 0 0 1 5 11l1.5-1.5"/></symbol>
+<symbol id="pin" viewBox="0 0 20 20"><path d="M10 17s5-4.6 5-8.5a5 5 0 0 0-10 0C5 12.4 10 17 10 17z"/><circle cx="10" cy="8.5" r="1.6"/></symbol>
+<symbol id="send" viewBox="0 0 20 20"><path d="M10 16V4.500M5 9.500l5-5 5 5"/></symbol>
+<symbol id="doc" viewBox="0 0 20 20"><path d="M5 3h7l3 3v11H5zM12 3v3h3M7.500 10h5M7.500 13h5"/></symbol>
+</svg>

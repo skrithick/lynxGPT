@@ -1,0 +1,54 @@
+/* The NITT page. Colours, type and controls are in /ui/base.css. */
+.hub { display: grid; gap: 20px; padding-block: 20px; }
+.chat { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.hello { max-width: 640px; margin: 0 auto; padding: 10vh 0 24px; text-align: center; }
+.hello h1 { font: 700 clamp(30px, 4vw, 44px)/1.15 var(--title); letter-spacing: -0.02em; }
+.hello .lead { margin: 12px 0 28px; font-size: 17px; line-height: 27px; }
+.starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.turns { display: grid; gap: 28px; max-width: 760px; margin: 0 auto; }
+.turns > li { display: grid; gap: 12px; }
+.asked { justify-self: end; max-width: 85%; padding: 10px 16px; border-radius: 14px 14px 4px; background: var(--container); white-space: pre-wrap; }
+.answer { padding: 20px 24px; }
+.answer .alert { margin: 0; }
+.waiting { color: var(--ink-2); animation: breathe 1.6s ease-in-out infinite alternate; }
+@keyframes breathe { to { opacity: 0.45; } }
+.cite { display: inline-grid; place-items: center; min-width: 20px; height: 20px; margin-inline: 2px; padding-inline: 5px; border-radius: 6px; background: var(--container); color: var(--ink); font: 600 12px/1 var(--body); text-decoration: none; }
+a.cite:hover { background: var(--accent); color: var(--on-accent); }
+.sources { display: grid; gap: 6px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+.sources li > * { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); text-decoration: none; }
+.sources a:hover { border-color: var(--accent); }
+.sources .name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; }
+.sources .icon { width: 16px; height: 16px; color: var(--ink-2); }
+.composer { display: flex; align-items: flex-end; gap: 8px; width: 100%; max-width: 760px; margin: 0 auto; padding: 8px; }
+.composer:focus-within { border-color: var(--accent); }
+.composer textarea { flex: 1; min-width: 0; resize: none; border: 0; background: none; padding: 10px 8px 10px 12px; outline: none; }
+.composer button { width: 44px; padding: 0; border-radius: 10px; }
+.fine { text-align: center; }
+.fine button.link { min-height: 0; padding: 0 4px; font-size: 13px; }
+
+.board { display: flex; flex-direction: column; min-width: 0; }
+.board-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px; padding: 20px 20px 16px; border-bottom: 1px solid var(--line); }
+.board-head h2 { font-size: 18px; font-weight: 600; line-height: 24px; }
+.board-head input { width: 100%; }
+.board-body { padding: 8px; }
+.item { display: grid; grid-template-columns: 20px minmax(0, 1fr); justify-items: start; align-items: start; gap: 12px; width: 100%; padding: 10px 12px; text-align: left; }
+.item .icon { margin-top: 2px; color: var(--accent); }
+.item .name { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; font-size: 14px; font-weight: 600; line-height: 20px; }
+#more { width: 100%; margin-top: 8px; }
+#notice-title { font-size: 24px; font-weight: 600; line-height: 30px; }
+#notice-when { margin: 6px 0 20px; }
+
+/* On a wide screen the page stands still; the chat and the notices scroll beside each other. */
+@media (min-width: 1001px) {
+  body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+  .hub { flex: 1; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: minmax(0, 1fr); min-height: 0; }
+  .chat { min-height: 0; }
+  .thread { flex: 1; min-height: 0; overflow-y: auto; padding-inline: 8px; }
+  .board { min-height: 0; }
+  .board-body { min-height: 0; overflow-y: auto; }
+}
+@media (max-width: 1000px) {
+  .hello { padding-top: 5vh; }
+  .turns > li { scroll-margin-top: 72px; }
+}
+@media (prefers-reduced-motion: reduce) { .waiting { animation: none; } }

@@ -33,6 +33,7 @@ from lynxlib.llm.base import GatedLLM
 from lynxlib.llm.budget import estimate_text
 from lynxlib.llm.keys import KeyRing
 from lynxlib.llm.settings import LLMSettings
+from lynxlib.llm.slots import KeySlots
 from lynxlib.llm.types import (
     EmbedTask,
     LLMResponse,
@@ -146,6 +147,17 @@ class OpenAIClient(GatedLLM):
         self._client_factory = client_factory or self._new_client
         self._clients: dict[tuple[str, str], Any] = {}  # (key, base URL) -> SDK client
         self._sleep = sleep
+        self._slots: KeySlots | None = None
+        if s.llm_models or s.llm_key_rpm or s.llm_key_tpm:
+            self._slots = KeySlots(
+                s.llm_api_keys,
+                s.llm_models or [s.llm_model],
+                rpm=s.llm_key_rpm,
+                tpm=s.llm_key_tpm,
+                reset_tz=s.llm_quota_reset_tz,
+                clock=self.clock,
+                sleep=sleep,
+            )
 
     def ensure_ready(self) -> None:
         self._ensure_ready_for(Purpose.CHAT)
@@ -306,7 +318,67 @@ class OpenAIClient(GatedLLM):
             kw["tools"] = tools_wire(tools)
         return kw
 
-    async def _create(self, purpose: Purpose, request: dict[str, Any]) -> Any:
+    async def _with_slots(
+        self, slots: KeySlots, purpose: Purpose, request: dict[str, Any], tokens: int
+    ) -> Any:
+        """`_with_retries` for slot mode: each try goes to the key and model free soonest.
+
+        A spent, refused or unknown one is left for another. Server errors and timeouts are tried
+        `llm_max_retries` times more; rate limits until the slot is spent. When someone is
+        waiting, one retry of those, and no wait longer than the interactive timeout.
+        """
+        s = self.settings
+        what = purpose.value
+        interactive = purpose is Purpose.CHAT
+        max_wait = s.llm_interactive_timeout_s if interactive else None
+        error: LLMCallError | None = None
+        failures = passing = 0  # rate limits and passing errors; the passing ones alone
+        while True:
+            await self.pacer.acquire()
+            slot = await slots.reserve(tokens, error, max_wait)
+            started = slots.now()
+            try:
+                client = self._client_for(slot.key, s.llm_base_url)
+                reply = await client.chat.completions.create(**{**request, "model": slot.model})
+            except json.JSONDecodeError:  # labelled as JSON, but is not
+                self._fail_not_an_api(what)
+            except Exception as exc:
+                kind = classify_error(exc)
+                status, hint = _status(exc), retry_hint_s(exc)
+                try:
+                    self._fail(what, kind, exc)
+                except LLMCallError as failed:
+                    error = failed
+            else:
+                if isinstance(reply, str):
+                    self._fail_not_an_api(what)
+                slot.strikes = 0
+                return reply
+            if kind == "quota":
+                slots.spend(slot)
+            elif kind == "auth":
+                slots.drop_key(slot)
+            elif status == 404:
+                slots.drop_model(slot)
+            elif kind in ("rate_limit", "server", "timeout"):
+                failures += 1
+                if kind == "rate_limit":
+                    slots.rate_limited(slot, hint, started)
+                else:
+                    passing += 1
+                    if passing > s.llm_max_retries:
+                        raise error
+                    if not interactive:
+                        backoff = s.llm_backoff_base_s * 2 ** (passing - 1)
+                        slots.delay(slot, min(backoff, s.llm_backoff_max_s))
+                if interactive and failures > 1:
+                    raise error
+            else:
+                raise error
+
+    async def _create(self, purpose: Purpose, request: dict[str, Any], tokens: int) -> Any:
+        if self._slots is not None:
+            return await self._with_slots(self._slots, purpose, request, tokens)
         return await self._with_retries(
             purpose.value,
             self._chat_keys,
@@ -332,7 +404,7 @@ class OpenAIClient(GatedLLM):
                 "type": "json_schema",
                 "json_schema": {"name": "output", "schema": json_schema},
             }
-        resp = await self._create(purpose, request)
+        resp = await self._create(purpose, request, estimate)
         message = resp.choices[0].message if resp.choices else None
         calls = [
             tc.model_dump(exclude_unset=True, warnings=False)
@@ -359,7 +431,7 @@ class OpenAIClient(GatedLLM):
         request = self._request(messages, purpose, tools, max_output_tokens, temperature)
         request["stream"] = True
         request["stream_options"] = {"include_usage": True}
-        stream = await self._create(purpose, request)
+        stream = await self._create(purpose, request, estimate)
         text: list[str] = []
         pieces: list[dict[str, Any]] = []
         usage = None

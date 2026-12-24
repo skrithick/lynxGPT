@@ -1,0 +1,49 @@
+name: lynxgpt
+
+x-app: &app
+  image: lynxgpt:latest
+  build: .
+  init: true
+  env_file: .env
+  environment:
+    REDIS_URL: redis://redis:6379/0
+  volumes:
+    - data:/app/data
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
+
+services:
+  # Brings the schema and the boards up to date, then exits.
+  setup:
+    <<: *app
+    command: ["sh", "-c", "lynx db upgrade && lynx jobs import"]
+
+  # Sessions and rate limits. Nothing in it has to outlive a restart.
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    restart: unless-stopped
+
+  # All apps and the pages. Put a reverse proxy with HTTPS in front (docs/jobs.md). Run exactly
+  # one: it keeps the search index.
+  server:
+    <<: *app
+    command: ["uvicorn", "server:app", "--no-proxy-headers", "--host", "0.0.0.0", "--port", "8000"]
+    ports: ["${HTTP_BIND:-127.0.0.1:8000}:8000"]
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+    restart: unless-stopped
+
+  # Reads boards as they come due, formats texts, asks Claude about the sites an admin sent,
+  # and mails the digests.
+  # Run exactly one.
+  worker:
+    <<: *app
+    command: ["lynx", "jobs", "worker"]
+    shm_size: 1gb
+    mem_limit: ${JOBS_WORKER_MEMORY:-4g}  # a scraper script has no limit of its own
+    depends_on: { setup: { condition: service_completed_successfully } }
+    restart: unless-stopped
+
+volumes:
+  data:

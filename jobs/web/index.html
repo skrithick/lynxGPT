@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Search jobs in India, gathered from company career pages.">
+  <title>Lynx Jobs: openings in India</title>
+  <link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/ui/base.css">
+  <link rel="stylesheet" href="style.css">
+  <link rel="modulepreload" href="/ui/dom.js">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <div id="progress" aria-hidden="true"></div>
+  <a class="skip" href="#results-heading">Skip to results</a>
+  <header class="bar">
+    <div class="wrap">
+      <a class="brand" href="./">Lynx</a>
+      <nav class="sections" aria-label="Sections">
+        <a href="./" aria-current="page">Jobs</a>
+        <a href="/nitt/">NITT</a>
+      </nav>
+      <div id="signed-in" class="tools" hidden>
+        <form id="search" class="search" role="search" autocomplete="off">
+          <label class="sr" for="q">Search jobs by title, company, skill or city</label>
+          <svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#search"/></svg>
+          <input id="q" type="search" name="q" role="combobox" aria-autocomplete="list" aria-expanded="false"
+            aria-controls="suggestions" placeholder="Title, company, skill or city" maxlength="200"
+            spellcheck="false" enterkeyhint="search">
+          <ul id="suggestions" role="listbox" aria-label="Suggestions" hidden></ul>
+        </form>
+        <button type="button" id="open-trackers" class="ghost" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#bell"/></svg>Trackers</button>
+        <button type="button" id="sign-out" class="ghost">Sign out</button>
+      </div>
+    </div>
+  </header>
+  <noscript><p class="alert">This page needs JavaScript.</p></noscript>
+
+  <main id="account" class="wrap welcome" hidden>
+    <div class="pitch">
+      <h1>Jobs in India, straight from company career pages.</h1>
+      <p class="lead">One search over the openings companies publish on their own sites. You apply there, not here.</p>
+      <ul>
+        <li><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#search"/></svg>Search by title, company, skill or city</li>
+        <li><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#filter"/></svg>Narrow it down by experience, pay and date</li>
+        <li><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#bell"/></svg>Save a search as a tracker to hear about new jobs</li>
+      </ul>
+    </div>
+    <div class="card signin">
+      <h2 id="account-title">Sign in</h2>
+      <p id="account-problem" class="alert" role="alert" hidden></p>
+      <form id="account-form" class="login">
+        <label for="email">Email</label>
+        <input id="email" type="email" required maxlength="254" autocomplete="email" spellcheck="false">
+        <label for="password">Password</label>
+        <input id="password" type="password" required maxlength="256" autocomplete="current-password" aria-describedby="password-hint">
+        <p id="password-hint" class="stats" hidden>At least 8 characters.</p>
+        <button type="submit" id="account-submit" class="primary">Sign in</button>
+        <button type="button" id="account-switch" class="link">Create an account</button>
+      </form>
+    </div>
+  </main>
+
+  <main id="app" class="wrap" hidden>
+    <div class="filterbar">
+      <div class="quick" role="group" aria-label="Filters">
+        <button type="button" id="fresher" class="pill" aria-pressed="false">Freshers</button>
+        <select id="add-city" class="pill" aria-label="City"></select>
+        <select id="exp" class="pill" aria-label="Your experience">
+          <option value="">Experience</option>
+          <option value="0">0 years</option>
+          <option value="1">1 year</option>
+          <option value="2">2 years</option>
+          <option value="3">3 years</option>
+          <option value="5">5 years</option>
+          <option value="8">8 years</option>
+          <option value="12">12 years</option>
+        </select>
+        <select id="min_salary" class="pill" aria-label="Minimum pay">
+          <option value="">Minimum pay</option>
+          <option value="300000">₹3 LPA</option>
+          <option value="600000">₹6 LPA</option>
+          <option value="1000000">₹10 LPA</option>
+          <option value="1500000">₹15 LPA</option>
+          <option value="2500000">₹25 LPA</option>
+          <option value="4000000">₹40 LPA</option>
+        </select>
+        <select id="posted_days" class="pill" aria-label="Posted within">
+          <option value="">Any date</option>
+          <option value="1">Last 24 hours</option>
+          <option value="3">Last 3 days</option>
+          <option value="7">Last week</option>
+          <option value="14">Last 2 weeks</option>
+          <option value="30">Last month</option>
+        </select>
+        <button type="button" id="add-filter" class="pill" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#filter"/></svg>More filters</button>
+      </div>
+      <button type="button" id="clear-filters" class="link" hidden>Clear all</button>
+      <button type="button" id="save-search" class="link" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#bell"/></svg>Track this search</button>
+      <div id="popover" role="dialog" aria-label="Filters" hidden><div id="facets"></div></div>
+      <ul id="chips" class="chips" aria-label="Active filters" hidden></ul>
+    </div>
+
+    <div id="split" class="split">
+      <section id="list" class="list" aria-labelledby="results-heading">
+        <div class="heading">
+          <h1 id="results-heading" tabindex="-1">Jobs</h1>
+          <label class="sort"><span class="sr">Sort by</span>
+            <select id="sort">
+              <option value="">Most relevant</option>
+              <option value="newest">Newest</option>
+              <option value="salary">Highest pay</option>
+            </select>
+          </label>
+        </div>
+        <p id="corrected" class="stats corrected" hidden></p>
+        <div id="problem" class="alert" role="alert" hidden></div>
+        <ul id="results" class="results"></ul>
+        <div id="empty" class="empty card" hidden></div>
+        <nav id="pager" class="pager" aria-label="Pages" hidden></nav>
+        <p id="stats" class="stats total"></p>
+      </section>
+      <section id="detail" class="card detail" aria-label="Job">
+        <div id="job-sheet" class="sheet">
+          <div class="sheet-bar">
+            <button type="button" id="close-job" class="ghost"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#close"/></svg>Close</button>
+          </div>
+          <article id="job" class="sheet-body"></article>
+          <div id="job-foot" class="sheet-foot" hidden></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <p id="status" class="sr" role="status"></p>
+  <dialog id="panel" class="side" aria-labelledby="job-title"></dialog>
+
+  <dialog id="trackers" class="side" aria-labelledby="trackers-title">
+    <div class="sheet">
+      <div class="sheet-bar">
+        <h2 id="trackers-title" tabindex="-1">Trackers</h2>
+        <button type="button" class="ghost" data-close><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#close"/></svg>Close</button>
+      </div>
+      <div class="sheet-body">
+        <p class="lead">A tracker emails you new jobs that match all of its fields, once a day.</p>
+        <p id="tracker-problem" class="alert" role="alert" hidden></p>
+        <p id="tracker-message" class="message" role="status"></p>
+        <ul id="tracker-list"></ul>
+        <p id="tracker-empty" class="stats" hidden>You have no trackers.</p>
+        <p id="tracker-status" class="stats"></p>
+        <form id="tracker-form" class="fields" autocomplete="off">
+          <h3>New tracker</h3>
+          <div class="field">
+            <label for="t-words">Words in the title</label>
+            <input id="t-words" type="text" name="role_keywords" placeholder="java developer, backend" aria-describedby="t-hint">
+            <p id="t-hint" class="stats">Separate with commas; any one of them will do.</p>
+          </div>
+          <div class="field">
+            <label for="t-skills">Skills</label>
+            <input id="t-skills" type="text" name="skills" placeholder="Java, SQL" aria-describedby="t-skills-hint">
+            <p id="t-skills-hint" class="stats">Separate with commas; all of them are needed.</p>
+          </div>
+          <div class="field">
+            <label for="t-company">Company</label>
+            <input id="t-company" type="text" name="company" maxlength="200">
+          </div>
+          <div class="field">
+            <label for="t-location">Location</label>
+            <input id="t-location" type="text" name="location" maxlength="120">
+          </div>
+          <div class="field">
+            <label for="t-type">Job type</label>
+            <select id="t-type" name="job_type">
+              <option value="">Any</option>
+              <option value="full_time">Full-time</option>
+              <option value="part_time">Part-time</option>
+              <option value="contract">Contract</option>
+              <option value="internship">Internship</option>
+              <option value="temporary">Temporary</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="t-pay">Minimum pay</label>
+            <select id="t-pay" name="min_salary">
+              <option value="">Any</option>
+              <option value="300000">₹3 LPA</option>
+              <option value="600000">₹6 LPA</option>
+              <option value="1000000">₹10 LPA</option>
+              <option value="1500000">₹15 LPA</option>
+              <option value="2500000">₹25 LPA</option>
+              <option value="4000000">₹40 LPA</option>
+            </select>
+          </div>
+          <label class="check"><input type="checkbox" name="remote" role="switch"> <span>Remote only</span></label>
+          <button type="submit" id="tracker-save" class="primary">Save tracker</button>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="filter-sheet" class="bottom" aria-label="Filters">
+    <div class="sheet">
+      <div class="sheet-bar">
+        <strong>Filters</strong>
+        <button type="button" class="ghost" data-close><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#close"/></svg>Close</button>
+      </div>
+      <div id="filter-slot" class="sheet-body"></div>
+      <div class="sheet-foot"><button type="button" id="show-results" class="primary" data-close>Show results</button></div>
+    </div>
+  </dialog>
+</body>
+</html>

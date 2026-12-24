@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import Field, field_validator
 
@@ -43,6 +44,11 @@ class LLMSettings(BaseConfig):
     # The field the limit is sent in; some OpenAI models refuse `max_tokens`.
     llm_max_tokens_param: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
     llm_temperature: float | None = None
+    # Any of the next three gives each (key, model) its own pace, rest and daily quota.
+    llm_models: CsvList = Field(default_factory=list)  # empty: llm_model
+    llm_key_rpm: int = Field(0, ge=0)  # requests a minute of one key and model; 0: no pacing
+    llm_key_tpm: int = Field(0, ge=0)  # input tokens a minute, likewise
+    llm_quota_reset_tz: str = "America/Los_Angeles"  # a daily quota starts again at its midnight
 
     @field_validator("llm_temperature", mode="before")
     @classmethod
@@ -54,6 +60,20 @@ class LLMSettings(BaseConfig):
     def _bare_model_name(cls, v: str) -> str:
         """Accept the `gemini/<model>` spelling; the endpoint wants the bare name."""
         return v.removeprefix("gemini/")
+
+    @field_validator("llm_models")
+    @classmethod
+    def _bare_model_names(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(name.removeprefix("gemini/") for name in v))
+
+    @field_validator("llm_quota_reset_tz")
+    @classmethod
+    def _known_zone(cls, v: str) -> str:
+        try:
+            ZoneInfo(v)
+        except (KeyError, OSError) as exc:
+            raise ValueError("unknown time zone; use a name such as Europe/Paris") from exc
+        return v
 
     def budget_for(self, purpose: Purpose) -> int:
         """Input-token budget for one call of the given purpose."""

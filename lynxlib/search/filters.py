@@ -6,7 +6,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import BigInteger, ColumnElement, and_, false, func, literal, select
 
@@ -14,8 +14,13 @@ from lynxlib.core.errors import ValidationFailed
 from lynxlib.documents.text import storable
 from lynxlib.records.mixins import RecordMixin
 
-Kind = Literal["str", "str_list", "bool", "int", "date"]
+if TYPE_CHECKING:
+    from lynxlib.search.local import View
+
+Kind = Literal["str", "str_list", "names", "bool", "int", "date"]
 Clause = Callable[[Any], ColumnElement[bool] | None]
+# The set of matching records in a local index, or None where the value limits nothing.
+LocalClause = Callable[[Any, "View"], int | None]
 
 # More than a person or a model would ask for, and few enough to make one query of.
 MAX_LIST = 100
@@ -25,12 +30,20 @@ _TAKEN = ("include_inactive", "query", "sort")
 
 @dataclass(frozen=True, slots=True)
 class FilterDef:
-    """One filter. `clause` turns a parsed value of `kind` into an SQL condition."""
+    """One filter. `clause` turns a parsed value of `kind` into an SQL condition, `local` into a
+    set of a local index (`search.local`). A filter needs the one that its search uses.
+
+    "names" is a list like "str_list", but only ever repeated: a comma belongs to the name.
+    `read` checks or converts a value further, before it is used or saved. It raises `ValueError`
+    with what the value must be ("one of a, b"), and None leaves the filter out.
+    """
 
     name: str
     kind: Kind
     description: str
-    clause: Clause
+    clause: Clause | None = None
+    local: LocalClause | None = None
+    read: Callable[[Any], Any] | None = None
 
 
 # --- clause builders ------------------------------------------------------------------------------
@@ -124,6 +137,7 @@ def equals(col: Any, transform: Callable[[Any], Any] | None = None) -> Clause:
 _JSON_TYPES: dict[Kind, dict[str, Any]] = {
     "str": {"type": "string"},
     "str_list": {"type": "array", "items": {"type": "string"}},
+    "names": {"type": "array", "items": {"type": "string"}},
     "bool": {"type": "boolean"},
     "int": {"type": "integer"},
     "date": {"type": "string", "format": "date"},
@@ -176,8 +190,10 @@ def _coerce(f: FilterDef, value: Any) -> Any:
             return _text(name, str(value)) or None
         except ValueError:  # a number with too many digits to write out
             raise _bad(name, "text") from None
-    if f.kind == "str_list":
-        parts = value.split(",") if isinstance(value, str) else value
+    if f.kind in ("str_list", "names"):
+        parts = value
+        if isinstance(value, str):
+            parts = value.split(",") if f.kind == "str_list" else [value]
         if not isinstance(parts, list | tuple) or not all(isinstance(p, str) for p in parts):
             raise _bad(name, "a list of text values")
         if len(parts) > MAX_LIST:
@@ -232,6 +248,11 @@ class FilterSet:
             if value is None or (isinstance(value, str | list) and not value):
                 continue
             value = _coerce(f, value)
+            if value is not None and f.read is not None:
+                try:
+                    value = f.read(value)
+                except ValueError as exc:
+                    raise _bad(f.name, str(exc)) from None
             if value is not None:
                 out[f.name] = value
         return out
@@ -239,12 +260,15 @@ class FilterSet:
     def from_query(self, getlist: Callable[[str], list[str]]) -> dict[str, Any]:
         """Filters from query parameters; `getlist` gives the values under one name.
 
-        A list is the parameter repeated, or comma-separated.
+        A list is the parameter repeated, or comma-separated unless its kind is "names".
         """
         raw: dict[str, Any] = {}
         for f in self.filters:
             if values := getlist(f.name):
-                raw[f.name] = ",".join(values) if f.kind == "str_list" else values[-1]
+                if f.kind == "names":
+                    raw[f.name] = values
+                else:
+                    raw[f.name] = ",".join(values) if f.kind == "str_list" else values[-1]
         return self.parse(raw)
 
     def where(
@@ -255,7 +279,11 @@ class FilterSet:
         if not filters.get("include_inactive"):
             out.append(model.is_active.is_(True))
         for f in self.filters:
-            if f.name in filters and (condition := f.clause(filters[f.name])) is not None:
+            if f.name not in filters:
+                continue
+            if f.clause is None:  # leaving it out would widen the search
+                raise ValueError(f"filter '{f.name}' has no SQL clause")
+            if (condition := f.clause(filters[f.name])) is not None:
                 out.append(condition)
         return out
 

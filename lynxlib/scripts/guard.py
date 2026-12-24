@@ -13,6 +13,7 @@ from string import Formatter
 from typing import Any
 
 from lynxlib.core.errors import LynxError
+from lynxlib.fetch.urls import registrable_domain
 from lynxlib.scripts.allowed import ALLOWED_ATTRS
 
 MAX_SOURCE_BYTES = 60_000
@@ -52,6 +53,7 @@ FORBIDDEN_NODES: tuple[type[ast.AST], ...] = (
     ast.Nonlocal,
 )
 META_KEYS = ("slug", "version", "sdk", "strategy", "allowed_domains")
+_HOST = re.compile(r"(?=.{4,253}$)[a-z0-9-]+(\.[a-z0-9-]+)+")
 _FILE_URL = re.compile(r"\s*(view-source:)?file:[/\\]", re.IGNORECASE)
 # Methods whose argument at this place is JavaScript for the browser, never a format string.
 _JAVASCRIPT = {
@@ -260,8 +262,36 @@ def _check_top_level(tree: ast.Module, out: list[str]) -> None:
         out.append("scrape must take exactly one positional parameter")
 
 
-def check_source(source: str) -> list[str]:
-    """Violation messages for a scraper script; empty means it passes."""
+def _meta(tree: ast.Module) -> dict[str, Any] | None:
+    """The literal META of a script that passed the other checks."""
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign | ast.AnnAssign):
+            tgt = stmt.targets[0] if isinstance(stmt, ast.Assign) else stmt.target
+            if isinstance(tgt, ast.Name) and tgt.id == "META" and stmt.value is not None:
+                meta: dict[str, Any] = ast.literal_eval(stmt.value)
+                return meta
+    return None
+
+
+def _check_hosts(tree: ast.Module, out: list[str]) -> None:
+    """Refuse domains that open a whole public suffix, or that are no host name.
+
+    shortcut: a host that rents names out ("github.io") passes; refuse those too once
+    `registrable_domain` knows the private part of the suffix list.
+    """
+    for host in (_meta(tree) or {}).get("allowed_domains") or ():
+        # Under a public suffix ("com", "co.in"), any name is a domain of its own.
+        below = f"x.{host}"
+        if not (_HOST.fullmatch(host) and registrable_domain(below) != below):
+            out.append(f"META allowed_domains: not a site's host name: {host!r}")
+
+
+def check_source(source: str, *, check_hosts: bool = False) -> list[str]:
+    """Violation messages for a scraper script; empty means it passes.
+
+    `check_hosts` is for a script whose writer chose the `allowed_domains` it is run with: each
+    must be the host name of a site, not "com" or an address.
+    """
     if len(source.encode("utf-8", "replace")) > MAX_SOURCE_BYTES:
         return [f"source larger than {MAX_SOURCE_BYTES} bytes"]
     try:
@@ -276,6 +306,8 @@ def check_source(source: str) -> list[str]:
     except RecursionError:
         return ["source nested too deeply"]
     _check_top_level(tree, out)
+    if check_hosts and not out:
+        _check_hosts(tree, out)
     return out
 
 
@@ -288,13 +320,10 @@ def ensure_safe(source: str) -> None:
 def read_meta(source: str) -> dict[str, Any]:
     """The literal META dict of a script that passes the guard."""
     ensure_safe(source)
-    for stmt in ast.parse(source).body:
-        if isinstance(stmt, ast.Assign | ast.AnnAssign):
-            tgt = stmt.targets[0] if isinstance(stmt, ast.Assign) else stmt.target
-            if isinstance(tgt, ast.Name) and tgt.id == "META" and stmt.value is not None:
-                meta: dict[str, Any] = ast.literal_eval(stmt.value)
-                return meta
-    raise GuardViolation(["META not found"])
+    meta = _meta(ast.parse(source))
+    if meta is None:
+        raise GuardViolation(["META not found"])
+    return meta
 
 
 def pin_meta(source: str, **values: Any) -> str:

@@ -1,4 +1,4 @@
-# Scraping records: registry, scripts, agent, review
+# Scraping records: registry, scripts, agent, listing, review
 
 ```text
 sites.yaml --sync_sites--> Site: pending
@@ -19,11 +19,25 @@ sites:
   - name: Acme Careers          # the slug, "acme-careers", comes from the name
     url: https://acme.com/careers
     interval_hours: 12          # optional
+    key: acme-west              # optional: the slug, instead of the name's
 ```
 
 `sync_sites(db, load_sites_file(path), default_interval=..., now=...)` adds and updates, never deletes.
-Renaming a site makes a new one. A new URL makes it pending again. `Site.status` is `pending`,
+Renaming a site makes a new one, unless it has a `key`. A new URL makes it pending again. `Site.status` is `pending`,
 `active`, `needs_review` or `disabled`.
+
+The `sites` table is shared by all apps. An app that has its own list, or runs many sites at a time,
+uses these instead; each takes the caller's session, so that the app's own tables change with it:
+
+- `service.apply_entries(s, entries, ..., new_status="active")` is `sync_sites` inside a transaction.
+  With "active", new and moved sites need no crawl first.
+- `service.disable_missing(s, slugs, among=..., now=...)` disables active sites that left the list.
+- `batch.claim_sites(s, now=..., lease=..., size=..., among=...)` takes the sites that are due, so that
+  no other run takes them. They come back by themselves after `lease` if the run dies.
+- `batch.finish_sites(s, [SiteOutcome(...)])` says when they are due again. An empty count keeps the
+  old one.
+
+`among` selects the ids of the app's own sites: `select(MySite.site_id)`.
 
 ## `lynxlib.scripts`
 
@@ -61,11 +75,21 @@ async def run_due(deps: Deps, kind: RecordType) -> None:
   (`zero_records`), far fewer than last time (`count_drop`) or too many bad ones
   (`too_many_invalid`). So a broken site never empties the table. A voided run sends the site to
   review; one that is only unreachable does so after `SCRAPE_UNREACHABLE_STREAK` runs.
+- Without the tables: `executor.run_script(path, site_url=..., allowed_domains=..., mode=...,
+  settings=...)`, or `run_source(text, ...)`, gives an `ExecResult`. `known` (the `known_key`s of items
+  whose details are stored) saves fetching them again. `complete` is False when pages may have been
+  left out: then do not take a missing record for a removed one. `details` and `details_failed` count
+  the detail fetches.
+- `guard.check_source(text, check_hosts=True)` also refuses an `allowed_domains` such as "com" or an
+  address. Use it whenever a model chose the domains.
 - Nothing here schedules: call it from cron or a loop. Several processes may, since a site is claimed
   by its `running` row. **All processes need the same timeouts**, from which the age of a dead claim is
   computed.
 - `versions`: `list_versions`, `activate_version` (roll back, and make the site active again),
-  `void_version`.
+  `void_version`. `add_version` stores a script that something other than the agent wrote, as a
+  candidate that `activate_version` can accept; run `guard.check_source` and the script before.
+- `ScrapeRun.method` is free for an app that also reads sites without a script. `ScrapeRuntime` leaves
+  it empty.
 
 ## `lynxlib.agent`
 
@@ -113,12 +137,115 @@ What `Crawler` does with a site, and which module to look in:
 - Cost per site is bounded by `CRAWL_MAX_STEPS` and `CRAWL_TOKEN_BUDGET`. `CrawlRun` records tokens,
   steps, findings and the reason: look there first when a site fails, then at
   `ScraperVersion.validation_report`.
+- `oneshot.request_text` is for a site already seen in a browser and a model that works on its own: it
+  puts the `PageSource`, why simpler ways failed and the script contract in one text. `try_script`
+  guards, runs and checks the script that comes back; `Tried.problem` says what is wrong with it.
+- `handoff.ScriptRepo` carries such requests through a private GitHub repository that a coding agent
+  watches: `ask` files one as an issue, `answer` says what came of it, and `finish` closes it. Store the
+  issue's number. The token needs read and write access to that repository's contents, issues and
+  pull requests only. Its `AsyncFetcher` must not retry. A script counts at once, or with
+  `merged_only` once a person merged it. It reads the newest 100 pull requests.
 - What a page says never decides what is safe. The tools refuse sign-in, apply, upload and posting
   forms, whatever the model asks for.
 
+## `lynxlib.listing`
+
+Finds the records that a site lists ("all courses") and reads all pages of the list, by rules and
+without a model: as arrays in the page's JSON, as schema.org data, or as repeated links. It suits many
+sites that no known platform serves. The subject's words come in as `ListingRules`.
+
+```python
+import re
+
+from lynxlib.fetch import AsyncFetcher
+from lynxlib.listing.reader import ListingReader, NoListing
+from lynxlib.listing.rules import KeyField, ListingRules, Record
+
+NOUNS = r"courses?|class(?:es)?"
+RULES = ListingRules(
+    nouns=NOUNS,
+    record_word=re.compile(rf"(?<![a-z])(?:{NOUNS})(?![a-z])", re.I),
+    section_word=re.compile("course|learn|study", re.I),
+    record_key=re.compile("course|class", re.I),
+    other_path=re.compile("blog|news|event|categor", re.I),
+    listing_link=re.compile(rf"\b(?:view|see|all)\b.*\b(?:{NOUNS})\b", re.I),
+    listing_path=re.compile(r"(?:^|/)(?:courses|classes)/?$", re.I),
+    list_title=re.compile(rf"^\d+\s+(?:{NOUNS})\b", re.I),
+    id_field="course_id",
+    id_keys=("courseid", "id"),
+    fields={"location": KeyField(("location", "city"), "place"), "start": KeyField(("startdate",))},
+    evidence_fields=(frozenset({"location"}), frozenset({"start"})),
+)
+
+
+async def courses(http: AsyncFetcher, url: str) -> tuple[list[Record], bool]:
+    reader = ListingReader(http, url, RULES)
+    try:
+        found = await reader.find(await reader.page(url))
+    except NoListing:
+        return [], False
+    return found.records, found.complete
+```
+
+- `find` looks on the page, then behind up to 3 links that may lead to the listing, then in the
+  sitemap. A record has "title", "url", the id field, the fields it could read, and "description" when
+  the listing holds the whole text. **From a sitemap it has only "url" and the id.** Read a record's own
+  page for the rest: `documents.dom.main_html` gives its content.
+- `complete=False` means that records may be missing: pass it on to `records.sync`. The site's own count
+  is `found.total`.
+- An array is taken only with three signs of the subject (see `ListingRules`). When a site is missed, see
+  what `find.best_listing(Page.of(source), source.replies, RULES)` gives, and add a key name or a sign.
+- Subclass `ListingReader` to fetch in another way (`page`, `reply`), to stop where `elsewhere` finds
+  that a known platform holds the records, or to choose among a sitemap's addresses (`wanted`).
+- To read what a browser saw, give `find` a `PageSource` from `listing.rendered`, with its `replies`: the
+  request behind the list is then repeated over plain HTTP.
+- It parses in the event loop: about 6 ms a page, over 200 for a very large one.
+
+## `lynxlib.listing.rendered`: pages that need a browser
+
+For a site whose list appears only once its JavaScript has run. `PagePool` shares one Chromium among a
+few pages at a time. A page gives its HTML and frames and the JSON it loaded, each reply with the request
+that got it, so that you can repeat that request instead of clicking. Needs the `browser` extra.
+
+```python
+import json
+from dataclasses import replace
+
+from lynxlib.listing.rendered import PagePool
+
+
+async def names(url: str) -> list[str]:
+    pool = PagePool(parallel=2, user_agent="AcmeBot/1.0", locale="en-GB")
+    try:
+        async with pool.page(url, nouns="events?|concerts?") as page:
+            await page.open(url)
+            first = page.replies[0]  # as `(await page.frames())[0].replies` has it too
+            body = json.dumps({**json.loads(first.body or "{}"), "page": 2})
+            second = await page.fetch(replace(first, body=body))
+            return [e["name"] for e in first.data["items"] + second["items"]]
+    finally:
+        await pool.aclose()
+```
+
+- `open` raises the `FetchError`s of a plain request, `frames` a `BlockedError` for a check for robots. A
+  browser that died is an `UnreachableError`; the next page starts a new one.
+- `more(page, skip)` scrolls down and presses "load more", "next" or the number after `page`. Compare the
+  list before and after: call it with a higher `skip` when a press brought nothing.
+- `replies` holds only JSON with a list of objects or a long text, the newest 150; `requests` holds every
+  address asked for. Both start anew with each `open`.
+- The page stays on the registered domains it is opened on, and where `may_open(url)` is true. A proxy
+  refuses addresses that are not public, except hosts in `private_hosts`, and ports other than 80 and 443
+  off the site's own domain.
+- Not for scraper scripts, which have `ctx.page`, nor for a model that explores: that is `agent.session`.
+- It runs Playwright's headless shell (`playwright install --only-shell chromium` is enough). Scripts and
+  the agent need the full Chromium (`playwright install chromium`).
+- Without user namespaces, as in many containers, Chromium runs without its own sandbox, with a warning
+  in the log. The proxy and an environment without secrets remain.
+
 ## `lynxlib.review`
 
-At most one open item per site; a repeat raises `occurrences`. `list_open_items(db)`,
+At most one open item per site; a repeat raises `occurrences`. `open_reviews(s, items, now)` opens many
+in one statement and leaves the sites' status alone; `resolve_reviews(s, site_ids, ...)` resolves many. `list_open_items(db)`,
 `resolve_item(db, id, by=..., note=..., now=...)`, `void_site(db, slug, by=..., now=...)`. Resolving an
 item does **not** put the site back to work. Do that with `Crawler.crawl_site(slug)` (which resolves
 the item itself) or `versions.activate_version`.

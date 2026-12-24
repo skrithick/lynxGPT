@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -12,22 +12,19 @@ from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from sqlalchemy import func, select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import Select, Text, bindparam, func, select, update
+from sqlalchemy.dialects.postgresql import ARRAY, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lynxlib.core.errors import NotFound, UsageError
 from lynxlib.core.log import get_logger
 from lynxlib.db import Database
+from lynxlib.documents.text import slugify
 from lynxlib.registry.models import Site
 from lynxlib.registry.settings import MAX_INTERVAL_H
 from lynxlib.review.models import ReviewItem
 
 log = get_logger("registry")
-
-
-def slugify(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
 
 
 class SiteEntry(BaseModel):
@@ -36,6 +33,8 @@ class SiteEntry(BaseModel):
     name: str = Field(min_length=1)
     url: str
     interval_hours: int | None = Field(default=None, ge=1, le=MAX_INTERVAL_H)
+    # The slug, where it is not to come from the name: two sites may share a name, or change it.
+    key: str | None = Field(default=None, pattern=r"^[a-z0-9]+(-[a-z0-9]+)*$")
 
     @field_validator("url")
     @classmethod
@@ -55,7 +54,7 @@ class SiteEntry(BaseModel):
 
     @property
     def slug(self) -> str:
-        return slugify(self.name)
+        return self.key or slugify(self.name)
 
 
 def _read_yaml(path: Path) -> Any:
@@ -112,48 +111,8 @@ async def sync_sites(
     db: Database, entries: list[SiteEntry], *, default_interval: int, now: datetime
 ) -> list[SyncRow]:
     """Insert new sites as pending; update known ones, re-crawling on a new URL. Never deletes."""
-    rows: list[SyncRow] = []
     async with db.session() as s, s.begin():
-        # One sync at a time, so that two do not both insert a site that is new to them.
-        lock = func.hashtext("lynxlib.registry.sync")
-        await s.execute(select(func.pg_advisory_xact_lock(lock)))
-        known = select(Site).where(Site.slug.in_([e.slug for e in entries]))
-        existing = {site.slug: site for site in (await s.execute(known)).scalars()}
-        new_rows = []
-        for e in entries:
-            interval = e.interval_hours or default_interval
-            site = existing.get(e.slug)
-            if site is None:
-                new_rows.append(
-                    {
-                        "slug": e.slug,
-                        "name": e.name,
-                        "url": e.url,
-                        "status": "pending",
-                        "scrape_interval_hours": interval,
-                        "created_at": now,
-                        "updated_at": now,
-                    }
-                )
-                rows.append(SyncRow(e.slug, "created"))
-                continue
-            changes = []
-            if site.name != e.name:
-                changes.append(f"name: {site.name!r} -> {e.name!r}")
-                site.name = e.name
-            if site.scrape_interval_hours != interval:
-                changes.append(f"interval: {site.scrape_interval_hours}h -> {interval}h")
-                site.scrape_interval_hours = interval
-            if site.url != e.url:
-                changes.append(f"url: {site.url!r} -> {e.url!r} (needs a new crawl)")
-                site.url = e.url
-                site.status = "pending"
-                site.last_good_count = None  # another page may hold far fewer
-            if changes:
-                site.updated_at = now
-            rows.append(SyncRow(e.slug, "updated" if changes else "unchanged", tuple(changes)))
-        if new_rows:
-            await s.execute(insert(Site).values(new_rows))
+        rows = await apply_entries(s, entries, default_interval=default_interval, now=now)
     log.info(
         "registry.synced",
         "Site registry synced",
@@ -161,6 +120,85 @@ async def sync_sites(
         updated=sum(r.action == "updated" for r in rows),
     )
     return rows
+
+
+async def apply_entries(
+    s: AsyncSession,
+    entries: list[SiteEntry],
+    *,
+    default_interval: int,
+    now: datetime,
+    new_status: str = "pending",
+) -> list[SyncRow]:
+    """`sync_sites` within the caller's transaction, for an app that keeps more about each site.
+
+    `new_status` is given to a new site and to one whose URL changed: "active" where a site needs
+    no crawl before its first run.
+    """
+    rows: list[SyncRow] = []
+    # One sync at a time, so that two do not both insert a site that is new to them.
+    lock = func.hashtext("lynxlib.registry.sync")
+    await s.execute(select(func.pg_advisory_xact_lock(lock)))
+    known = select(Site).where(Site.slug.in_([e.slug for e in entries]))
+    existing = {site.slug: site for site in (await s.execute(known)).scalars()}
+    new_rows = []
+    for e in entries:
+        interval = e.interval_hours or default_interval
+        site = existing.get(e.slug)
+        if site is None:
+            new_rows.append(
+                {
+                    "slug": e.slug,
+                    "name": e.name,
+                    "url": e.url,
+                    "status": new_status,
+                    "scrape_interval_hours": interval,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            )
+            rows.append(SyncRow(e.slug, "created"))
+            continue
+        changes = []
+        if site.name != e.name:
+            changes.append(f"name: {site.name!r} -> {e.name!r}")
+            site.name = e.name
+        if site.scrape_interval_hours != interval:
+            changes.append(f"interval: {site.scrape_interval_hours}h -> {interval}h")
+            site.scrape_interval_hours = interval
+        if site.url != e.url:
+            crawl = " (needs a new crawl)" if new_status == "pending" else ""
+            changes.append(f"url: {site.url!r} -> {e.url!r}{crawl}")
+            site.url = e.url
+            site.status = new_status
+            site.last_good_count = None  # another page may hold far fewer
+        if changes:
+            site.updated_at = now
+        rows.append(SyncRow(e.slug, "updated" if changes else "unchanged", tuple(changes)))
+    if new_rows:
+        await s.execute(insert(Site), new_rows)
+    return rows
+
+
+async def disable_missing(
+    s: AsyncSession, listed: Sequence[str], *, among: Select[int], now: datetime
+) -> list[int]:
+    """Disable the active sites whose slug is not `listed`; returns their ids.
+
+    `among` selects the ids of the app's own sites, as the table is shared by all apps. An empty
+    list is refused: it would switch everything off.
+    """
+    if not listed:
+        raise UsageError("no site is listed")
+    slugs = select(func.unnest(bindparam(None, list(listed), type_=ARRAY(Text))))
+    statement = (
+        update(Site)
+        .where(Site.status == "active", Site.slug.not_in(slugs), Site.id.in_(among))
+        .values(status="disabled", updated_at=now)
+        .returning(Site.id)
+        .execution_options(synchronize_session=False)
+    )
+    return list(await s.scalars(statement))
 
 
 async def find_site(s: AsyncSession, slug: str) -> Site:

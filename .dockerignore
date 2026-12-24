@@ -1,0 +1,11 @@
+.env
+.env.*
+.git
+.venv
+.*_cache
+**/__pycache__
+data
+data_new.zip
+docs
+reference
+tests

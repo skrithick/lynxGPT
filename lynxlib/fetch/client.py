@@ -71,6 +71,33 @@ class Response:
         return json.loads(self.text.removeprefix("\ufeff"))
 
 
+def backoff_s(attempt: int, retry_after: str | None) -> float:
+    """How long to wait after a failed attempt, the first being 0."""
+    seconds = (retry_after or "").strip()
+    if seconds.isdecimal():  # `isdigit` also takes "\u00b2", which is no number
+        return min(float(seconds), RETRY_AFTER_CAP_S)
+    return min(BACKOFF_BASE_S * 2.0**attempt, BACKOFF_CAP_S)
+
+
+def to_response(resp: httpx.Response, url: str) -> Response:
+    """The answer to a request for `url`, or the `FetchError` that its status stands for."""
+    code = resp.status_code
+    if code in (401, 403, 429):
+        raise BlockedError(f"blocked with HTTP {code} for {url}", code)
+    if code >= 500:
+        raise UnreachableError(f"HTTP {code} for {url}", code)
+    if code >= 400:
+        raise HttpError(f"HTTP {code} for {url}", code)
+    return Response(
+        code,
+        str(resp.url),
+        resp.content,
+        dict(resp.headers),
+        resp.http_version,
+        resp.encoding or "utf-8",
+    )
+
+
 class Fetcher:
     """Retrying client that limits and spaces the requests to each host.
 
@@ -179,13 +206,6 @@ class Fetcher:
         if start > now:
             self._sleep(start - now)
 
-    @staticmethod
-    def _backoff(attempt: int, retry_after: str | None) -> float:
-        seconds = (retry_after or "").strip()
-        if seconds.isdecimal():  # `isdigit` also takes "\u00b2", which is no number
-            return min(float(seconds), RETRY_AFTER_CAP_S)
-        return min(BACKOFF_BASE_S * 2.0**attempt, BACKOFF_CAP_S)
-
     def _send(self, method: str, url: str, **kwargs: Any) -> Response:
         self._check_allowed(url)
         host = host_of(url)
@@ -212,21 +232,7 @@ class Fetcher:
                     retry_after = resp.headers.get("Retry-After")
                 if attempt < self._retries:
                     log.warning("fetch.retry", "Retrying", url=url, status=status, attempt=attempt)
-                    self._sleep(self._backoff(attempt, retry_after))
+                    self._sleep(backoff_s(attempt, retry_after))
         if resp is None:
             raise UnreachableError(f"{type(error).__name__}: {error} for {url}") from error
-        code = resp.status_code
-        if code in (401, 403, 429):
-            raise BlockedError(f"blocked with HTTP {code} for {url}", code)
-        if code >= 500:
-            raise UnreachableError(f"HTTP {code} for {url}", code)
-        if code >= 400:
-            raise HttpError(f"HTTP {code} for {url}", code)
-        return Response(
-            code,
-            str(resp.url),
-            resp.content,
-            dict(resp.headers),
-            resp.http_version,
-            resp.encoding or "utf-8",
-        )
+        return to_response(resp, url)

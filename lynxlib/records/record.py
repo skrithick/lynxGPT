@@ -7,7 +7,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -16,9 +16,12 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 from sqlalchemy import Select, Table, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from lynxlib.core.log import get_logger
 from lynxlib.documents.parsers import clean_list, clean_text
 from lynxlib.documents.text import storable
 from lynxlib.records.mixins import ChangeMixin, RecordMixin
+
+log = get_logger("records")
 
 _TRACKING = frozenset(
     {
@@ -52,7 +55,11 @@ class RecordType:
     `name`, `slug` and `url`.
 
     `content_fields` are the columns compared and logged when a row changes; `fill_once` are
-    written only while empty. `embed_text` gives the text to embed for a row's columns.
+    written only while empty. In a `keep_known` column None means "not known this time" and keeps
+    what is stored, while another value counts as a change, also with the same `content_hash`:
+    leave these columns out of that hash. `opaque` names `content_fields` that say nothing to a
+    reader, such as the hash of a text kept elsewhere: the log says only that they changed, under
+    the name given here. `embed_text` gives the text to embed for a row's columns.
     `in_scope` returns why a record is left out, or None to keep it.
     """
 
@@ -63,16 +70,23 @@ class RecordType:
     normalize: Callable[[Mapping[str, Any], Mapping[str, str], datetime], dict[str, Any]]
     embed_text: Callable[[Mapping[str, Any]], str]
     in_scope: Callable[[Mapping[str, Any]], str | None] | None = None
+    keep_known: tuple[str, ...] = ()
+    opaque: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name, fields in (
             ("content_fields", self.content_fields),
             ("fill_once", self.fill_once),
+            ("keep_known", self.keep_known),
         ):
             if unknown := [f for f in fields if f not in self.table.c]:
                 raise ValueError(f"{name}: {self.table.name} has no column {', '.join(unknown)}")
         if both := sorted(set(self.content_fields) & set(self.fill_once)):
             raise ValueError(f"in both content_fields and fill_once: {', '.join(both)}")
+        if both := sorted(set(self.keep_known) & set(self.fill_once)):
+            raise ValueError(f"in both keep_known and fill_once: {', '.join(both)}")
+        if unknown := sorted(set(self.opaque) - set(self.content_fields)):
+            raise ValueError(f"opaque, but not in content_fields: {', '.join(unknown)}")
 
     @property
     def table(self) -> Table:
@@ -108,11 +122,64 @@ def normalized(
 def _check_columns(kind: RecordType, values: object) -> None:
     if not isinstance(values, Mapping):
         raise RecordTypeError(f"normalize must return a mapping, not {type(values).__name__}")
-    needed = ("id", "content_hash", "extra", *kind.content_fields, *kind.fill_once)
+    fields = (*kind.content_fields, *kind.fill_once, *kind.keep_known)
+    needed = ("id", "content_hash", "extra", *fields)
     if missing := [c for c in needed if c not in values]:
         raise RecordTypeError(f"normalize left out: {', '.join(missing)}")
     if unknown := [str(c) for c in values if c not in kind.table.c]:
         raise RecordTypeError(f"{kind.table.name} has no column {', '.join(unknown)}")
+
+
+@dataclass
+class ReadRecords:
+    """One scrape of a site, read: the values to store by id, and what was left out."""
+
+    rows: dict[str, dict[str, Any]] = field(default_factory=dict)
+    valid: int = 0  # includes what `out_of_scope` left out
+    invalid: int = 0
+    invalid_reasons: dict[str, int] = field(default_factory=dict)
+    out_of_scope: dict[str, int] = field(default_factory=dict)
+    all_read: bool = True  # False: a stored record not in `rows` may be one that broke `normalize`
+
+
+def read_records(
+    kind: RecordType, records: Sequence[object], defaults: Mapping[str, str], now: datetime
+) -> ReadRecords:
+    """Read the scraped records. It only computes, so a large site can be read in a thread."""
+    read = ReadRecords()
+    errors: list[Exception] = []
+    for raw in records:
+        try:
+            values = normalized(kind, raw, defaults, now)
+            why = kind.in_scope(values) if kind.in_scope else None
+        except RecordTypeError:
+            raise
+        except Exception as exc:  # one odd record must not fail the others
+            if isinstance(exc, InvalidRecord):
+                reason = exc.reason
+            else:
+                reason = "normalize_error"
+                errors.append(exc)
+            read.invalid += 1
+            read.invalid_reasons[reason] = read.invalid_reasons.get(reason, 0) + 1
+            continue
+        read.valid += 1
+        if why:
+            read.out_of_scope[why] = read.out_of_scope.get(why, 0) + 1
+        else:
+            read.rows.setdefault(values["id"], values)
+    if errors:
+        # With nothing left this is a fault in the record type.
+        if not read.valid:
+            raise errors[0]
+        read.all_read = False
+        log.warning(
+            "records.normalize_failed",
+            "Records could not be read, so nothing is counted as missing",
+            count=len(errors),
+            error=repr(errors[0]),
+        )
+    return read
 
 
 # --- ids and hashes -------------------------------------------------------------------------------
@@ -187,8 +254,8 @@ def diff_values(
     Text is compared without markup and spacing, and lists without order or case.
     """
     out: dict[str, dict[str, Any]] = {}
-    for field in fields:
-        o, n = old.get(field), new.get(field)
+    for name in fields:
+        o, n = old.get(name), new.get(name)
         if isinstance(o, list) or isinstance(n, list):
             o, n = clean_list(o), clean_list(n)
             if {v.casefold() for v in o} == {v.casefold() for v in n}:
@@ -198,8 +265,25 @@ def diff_values(
                 o, n = clean_text(o), clean_text(n)
             if o == n:
                 continue
-        out[field] = {"old": _shown(o, max_text), "new": _shown(n, max_text)}
+        out[name] = {"old": _shown(o, max_text), "new": _shown(n, max_text)}
     return out
+
+
+def keeps_known(kind: RecordType, old: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
+    """Whether the `keep_known` columns stay as they are stored."""
+    return all(new[c] is None or new[c] == old[c] for c in kind.keep_known)
+
+
+def changed_fields(
+    kind: RecordType, old: Mapping[str, Any], new: Mapping[str, Any], max_text: int
+) -> dict[str, dict[str, Any]]:
+    """The `content_fields` that writing `new` over the stored `old` changes."""
+    kept = {c: old.get(c) for c in kind.keep_known if new[c] is None}
+    diff = diff_values(kind.content_fields, old, {**new, **kept}, max_text)
+    for column, name in kind.opaque.items():
+        if diff.pop(column, None):
+            diff[name] = {"changed": True}
+    return diff
 
 
 # --- what `sync` and the embedding share ----------------------------------------------------------

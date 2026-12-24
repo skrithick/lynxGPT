@@ -20,9 +20,14 @@ from sqlalchemy import Connection, make_url, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 # The tables that the migrations create.
+import jobs.models  # noqa: F401
+import lynxlib.accounts.models
+import lynxlib.alerts.models
 import lynxlib.llm.models
-import lynxlib.retrieval.models  # noqa: F401
+import lynxlib.retrieval.models
+import lynxlib.review.models  # noqa: F401
 import nitt.models  # noqa: F401
+from jobs.settings import JobSettings
 from lynxlib.core.log import JsonFormatter
 from lynxlib.db import Base, Database, normalize_url
 from lynxlib.db.settings import SUPABASE_HOSTS
@@ -51,7 +56,9 @@ os.environ["LYNX_ENV_FILE"] = os.devnull
 # Every block's own settings go too: a developer's model, budget or bucket must not change a
 # result, nor their key reach a test.
 for _name in [
-    n for n in os.environ if n.lower() in {*Settings.model_fields, *NittSettings.model_fields}
+    n
+    for n in os.environ
+    if n.lower() in {*Settings.model_fields, *JobSettings.model_fields, *NittSettings.model_fields}
 ]:
     del os.environ[_name]
 

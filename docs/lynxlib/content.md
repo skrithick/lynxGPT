@@ -27,8 +27,51 @@ async def fetch_all(urls: list[str], settings: FetchSettings) -> None:
 
 Pass `allowed_domains` whenever a URL comes from a page or a user. A URL outside them, asked for or
 redirected to, raises `DisallowedError` (a `FetchError`), so it can be told from a failed request.
-`fetch.addresses` tells public addresses from private ones. `is_allowed_host`, `absolute_url` and
-`host_of` never raise.
+
+`AsyncFetcher` is the client for **many hosts at once**: `parallel` requests in flight over all of
+them, each host at a pace of its own, over HTTP/1.1. It connects to public addresses only, checked on
+every connection, so also after a redirect; there is no `allowed_domains`.
+
+```python
+from lynxlib.fetch import AsyncFetcher, FetchSettings, SharedPace
+
+
+def servers(host: str) -> str | None:
+    """Shops on the same servers, which count their requests together."""
+    return host.partition(".")[2] if host.endswith(".shops.example") else None
+
+
+async def read(settings: FetchSettings) -> list[dict[str, object]]:
+    http = AsyncFetcher(
+        settings,
+        delay_s=0.25,  # to begin with; FETCH_DELAY_S if left out
+        fastest_s=0.04,  # adapts: faster while a host answers quickly, slower for good at a 429
+        intervals={"api.example.org": 1.0},  # fixed, for this host and its subdomains
+        shared=SharedPace(servers, interval_s=0.5, pause_s=15.0),
+        parallel=200,
+    )
+    try:
+        return await http.get_json("https://api.example.org/items", {"page": 1})
+    finally:
+        await http.aclose()
+```
+
+- `get_json`, `post_json` and `get_text` cover most uses. `request` gives the `Response` and takes a raw
+  body as `content`. The errors are those of `Fetcher`, and a reply that is not JSON is a `FetchError`
+  too. `read_json(response)` reads JSON from the bytes; prefer it to `response.json()`, which believes
+  a wrong charset.
+- `private_hosts` names hosts that may have a private address. A `transport` passed in, as tests do,
+  replaces the address check.
+- Without `fastest_s` the delay is fixed. Redirect hops are not paced. Cookies are kept for the client's
+  life.
+- Helpers for a site's own API: `expect(data, key, kind)` checks a reply's shape, `build(items, make)`
+  leaves out malformed items, `read_pages(get, size, cap)` reads offset pages at once.
+  `sitemap_urls(body, max_bytes=...)` reads a sitemap, gzipped or not.
+
+`fetch.addresses` tells public addresses from private ones and looks names up. Of the URL helpers,
+`is_allowed_host`, `absolute_url`, `host_of`, `split_url` and `registrable_domain` ("acme.co.in") never
+raise. `canonical_url` gives one spelling of a URL, without tracking parameters, and raises
+`ValueError` on a malformed one.
 
 ## `lynxlib.crawl`
 
@@ -98,8 +141,32 @@ async def text_of(
   keys and missing credits leave it False.
 - Parsers of scraped values, which never raise: `clean_text`, `clean_list`, `parse_salary`,
   `parse_posted` (relative dates too), `detect_remote`, `parse_country`, `find_date`.
+  `parse_salary(text, indian=True)` also reads lakh, LPA, crore and "Rs 25000 pm", and refuses
+  amounts nobody would be paid. Without it, "12 LPA" is read as 12 an hour.
+- Places: `cities(text)` gives the Indian cities a location names, each by one name ("Gurgaon /
+  Bombay" is Gurugram, Mumbai), and `canonical_city(name)` that of a single one;
+  `documents.places.CITY_NAMES` maps every spelling. Cities of other countries are not known.
+  `place_text(value)` puts a place from JSON (a text, an object, a list of them) into words, and
+  `address_text(item)` does it from an object's own city, state and country keys only.
+- `to_blocks(source, scrub=None, max_chars=None)` turns a fragment of HTML, or plain text, into one
+  block a line, with "## " before a heading and "- " before a list item. It is about nine times as
+  fast as `read_html`, but keeps no links or tables and picks no main content: use it for a record's
+  text, and `read_html` for a page. `scrub` is applied to each line.
+- `strip_contacts(text, keep=None)` removes email addresses and phone numbers (Indian and US forms).
+- Plain forms: `squash` (one line, single spaces), `fold` (lower case, no accents, for looking up
+  names), `slugify`, and `soften_capitals(text, keep=())`, which writes a title that is ALL IN
+  CAPITALS as Words. It keeps words of up to three letters, and those in `keep` as given there.
+- `documents.feed.feed_items(body)` reads an RSS feed: a dict of texts for each item. It refuses a
+  feed that was cut short. A large one takes a second: call it with `asyncio.to_thread`.
+- Parts of a page: `dom.parse_dom` gives an lxml tree, `visible_text` and `visible_strings` what a
+  reader sees of it, and `main_html` the page's own content as HTML, without menus, forms and lists of
+  links. It takes the tree apart, so call it last. `embedded.embedded_json` gives the JSON in a page's
+  scripts and attributes, `schema_nodes(doc, "Event")` its schema.org data, and `walk`, `pick` and
+  `leaves` find things in JSON of any shape. Import them from `documents.dom` and `documents.embedded`.
+- Two hashes: `content_hash` ignores case and spacing, `digest` is of the exact text and shorter.
+  Neither, nor `to_blocks`, may change its result: apps store ids and hashes made with them.
 - `documents.text.storable` removes what Postgres refuses (NUL, lone surrogates). Use it on any
-  outside text you store.
+  outside text you store. `to_blocks` already does.
 
 ## `lynxlib.storage`
 
@@ -182,5 +249,6 @@ async def ask(deps: Deps, question: str) -> Answer:
 ## Known limits
 
 - Campus-only or otherwise private addresses are refused where addresses are checked (scripts, agent);
-  the plain `Fetcher` only checks host names.
+  the plain `Fetcher` only checks host names. `AsyncFetcher` refuses them unless `private_hosts` names
+  the host.
 - Searching needs pgvector 0.8 or newer; migration 0002 checks.

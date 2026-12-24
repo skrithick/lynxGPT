@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import datetime
 from io import BytesIO
 
@@ -12,10 +13,15 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from lynxlib.documents import (
     DocumentError,
     content_hash,
+    digest,
     find_date,
     first_line,
+    fold,
     read_html,
     read_pdf,
+    slugify,
+    squash,
+    strip_contacts,
     title_from_url,
 )
 
@@ -233,3 +239,36 @@ def test_characters_that_cannot_be_stored_are_dropped_from_html() -> None:
 
 def test_a_title_from_a_url_can_be_stored() -> None:
     assert title_from_url("https://example.org/a%00b.pdf") == "ab"
+
+
+# --- hashes and plain forms -----------------------------------------------------------------------
+
+
+def test_digest_never_changes() -> None:
+    # rows are stored under these: another value would make every one of them new
+    assert digest("") == "cae66941d9efbd404e4d88758ea67670"
+    assert digest("Fees are due") == digest("Fees are due")
+    assert digest("fees are due") != digest("Fees are due")
+    assert digest("\ud800") == digest("?")
+
+
+def test_squash_keeps_what_looks_like_markup() -> None:
+    assert squash(" a\n\t<b>\u00a0 c ") == "a <b> c"
+
+
+def test_slugify() -> None:
+    assert slugify("Fees & Dues (2026)") == "fees-dues-2026"
+    assert slugify("--") == ""
+
+
+def test_fold() -> None:
+    assert fold("St. Kitts") == "st. kitts"
+    assert fold("Bengal\u016bru") == "bengaluru"
+
+
+def test_strip_contacts() -> None:
+    text = "Mail ravi.k@example.org or office@example.org, call +91 98765 43210, by 12.05.2026"
+    assert strip_contacts(text) == "Mail  or , call , by 12.05.2026"
+    assert "office@example.org" in strip_contacts(text, keep=re.compile("office@"))
+    assert strip_contacts("(555) 123-4567 98765 43210 044-23456789").strip() == ""
+    assert strip_contacts("Reference 1234567, 9876543210123") == "Reference 1234567, 9876543210123"

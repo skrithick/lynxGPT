@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import socket
 from collections.abc import Iterable
 from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 
@@ -44,3 +46,13 @@ def permitted(host: str, address: str, private_hosts: Iterable[str]) -> bool:
 def in_domains(host: str, domains: Iterable[str]) -> bool:
     """`is_allowed_host` for a bare host name or address."""
     return is_allowed_host(f"//[{host}]" if ":" in host else host, domains)
+
+
+async def resolve(host: str, port: int) -> list[str]:
+    """The host's addresses, public or not, IPv4 first; none when it does not resolve."""
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError):
+        return []
+    found = dict.fromkeys(str(info[4][0]) for info in infos)
+    return sorted(found, key=lambda a: ":" in a)

@@ -1,0 +1,352 @@
+"""The sync from Postgres: what is fetched, merged, renamed, removed and rebuilt."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from index_example import find
+from sqlalchemy import delete, insert, update
+
+from jobs.index import company_key, job_type, salary_text, sync_index, yearly
+from jobs.models import Job, JobText
+from jobs.query import JOBS, get_job
+from jobs.settings import JobSettings
+from lynxlib.core.clock import SystemClock
+from lynxlib.db import Database
+from lynxlib.registry.models import Site
+from lynxlib.search import local_sync as index_module
+from lynxlib.search.local import LocalIndex, current_file
+
+NOW = datetime.now(UTC)
+CLOCK = SystemClock()
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> JobSettings:
+    return JobSettings(_env_file=None, jobs_index_path=tmp_path / "index.sqlite")
+
+
+@pytest.fixture
+def reader(settings: JobSettings) -> Iterator[LocalIndex]:
+    reader = LocalIndex(settings.jobs_index_path, JOBS, CLOCK)
+    yield reader
+    reader.close()
+
+
+@pytest.fixture
+async def pg(db: Database) -> Database:
+    async with db.session() as s, s.begin():
+        for n, (slug, company) in enumerate([("acme", "Acme"), ("hcbt", "Hcbt")], 1):
+            await s.execute(insert(Site).values(id=n, slug=slug, name=company, url="https://x"))
+    return db
+
+
+async def run(db: Database, *statements: Any) -> None:
+    async with db.session() as s, s.begin():
+        for statement in statements:
+            await s.execute(statement)
+
+
+def text_row(hash: str, body: str = "## Role\nWork.", **over: Any) -> Any:
+    done = {"state": "done", "formatted_at": NOW - timedelta(hours=2), "quality": "good"}
+    return insert(JobText).values(
+        **{"hash": hash, "body": body, "created_at": NOW - timedelta(days=1), **done, **over}
+    )
+
+
+def raw_row(hash: str, body: str) -> Any:
+    return insert(JobText).values(hash=hash, body=body)
+
+
+def job_row(id: str, title: str = "Java Developer", text: str | None = None, **over: Any) -> Any:
+    at = NOW - timedelta(hours=3)
+    values = {
+        "id": id, "site_id": 1, "title": title, "company": "Acme", "text_hash": text,
+        "url": f"https://jobs.example.com/{id}", "location": "Pune", "content_hash": "x",
+        "first_seen_at": at, "last_seen_at": at, "updated_at": at, "posted_at": at,
+    }  # fmt: skip
+    return insert(Job).values(**{**values, **over})
+
+
+async def items(db: Database, settings: JobSettings, reader: LocalIndex, **params: Any) -> Any:
+    await sync_index(db, settings, CLOCK)
+    reader.refresh()
+    return find(reader, limit=100, **params).items
+
+
+async def test_board_facts_win_over_what_the_model_read(
+    pg: Database, settings: JobSettings, reader: LocalIndex
+) -> None:
+    read: dict[str, Any] = {
+        "job_type": "contract", "work_mode": "hybrid", "experience_min": Decimal("1.5"),
+        "category": "Software", "skills": ["Java"], "summary": "Builds.",
+        "salary_max": Decimal(500000), "salary_currency": "INR", "salary_period": "year",
+    }  # fmt: skip
+    await run(
+        pg,
+        text_row("t1", **read),
+        job_row("a", text="t1", job_type="Full time", experience_level="3-5 years",
+                salary_min=Decimal(600000), salary_max=Decimal(900000), salary_currency="INR",
+                salary_period="year"),
+        job_row("b", "Python Developer", text="t1"),
+    )  # fmt: skip
+    found = {i["id"]: i for i in await items(pg, settings, reader)}
+    a, b = found["a"], found["b"]
+    assert (a["job_type"], a["salary_min"], a["experience_min"]) == ("full_time", 600000, 3)
+    assert (a["salary_text"], a["work_mode"], a["site"]) == ("₹6–9 LPA", "hybrid", "acme")
+    assert (b["job_type"], b["salary_text"], b["experience_min"]) == (
+        "contract",
+        "up to ₹5 LPA",
+        1.5,
+    )
+    assert not a["fresher"]
+
+
+async def test_only_a_year_or_less_is_for_freshers(
+    pg: Database, settings: JobSettings, reader: LocalIndex
+) -> None:
+    """Regression: "Software Engineer, 2+ years" was marked as a job for freshers."""
+    await run(
+        pg,
+        text_row("two", experience_min=2),
+        text_row("one", experience_min=1),
+        text_row("none"),
+        raw_row("raw", "You need 2+ years of experience in Go."),
+        *(job_row(t, f"Software Engineer {t}", text=t) for t in ("two", "one", "none", "raw")),
+    )
+    found = {i["id"]: i["fresher"] for i in await items(pg, settings, reader)}
+    assert found == {"two": False, "one": True, "none": True, "raw": False}
+
+
+async def test_repeats_become_one_job(
+    pg: Database, settings: JobSettings, reader: LocalIndex
+) -> None:
+    later = NOW - timedelta(hours=1)
+    await run(
+        pg,
+        text_row("t1", "One text."),
+        text_row("t2", "Another text."),
+        job_row("a", text="t1", location="Pune"),
+        job_row("b", text="t1", location="Bangalore", posted_at=later),
+        job_row("c", "JAVA DEVELOPER (Pune)", text="t1", location="Pune", site_id=2,
+                company="ACME Pvt. Ltd."),
+        job_row("another-job", text="t2", location="Pune"),
+        job_row("other-text", text="t2", location="Chennai", company="Zeta"),
+        job_row("other-title", "Java Architect", text="t1"),
+    )  # fmt: skip
+    found = {i["id"]: i for i in await items(pg, settings, reader)}
+    assert set(found) == {"b", "another-job", "other-text", "other-title"}
+    assert found["b"]["openings"] == 3
+    assert found["b"]["cities"] == ["Pune", "Bengaluru"]
+    assert datetime.fromisoformat(found["b"]["posted_at"]) == later.replace(microsecond=0)
+    # A link to any of the postings leads to the job, and either board finds it.
+    assert get_job(reader, "c")["id"] == "b"
+    assert [i["id"] for i in find(reader, site="hcbt").items] == ["b"]
+    # One of them goes: the others stay.
+    gone = {"is_active": False, "removed_at": NOW, "updated_at": NOW}
+    await run(pg, update(Job).where(Job.id == "b").values(**gone))
+    (left,) = [i for i in await items(pg, settings, reader) if i["title"] != "Java Architect"][:1]
+    assert left["openings"] in (1, 2)
+    assert {i["id"] for i in await items(pg, settings, reader)} >= {"other-text", "other-title"}
+
+
+async def test_a_tenant_code_gives_way_to_the_name_in_the_texts(
+    pg: Database, settings: JobSettings, reader: LocalIndex
+) -> None:
+    names = ["Honeywell", "Honeywell", "Honeywell International", "Honeywell"]
+    await run(
+        pg,
+        *(text_row(f"t{n}", f"Text {n}", company=name) for n, name in enumerate(names)),
+        *(job_row(f"j{n}", f"Engineer {n}x", text=f"t{n}", site_id=2, company="Hcbt")
+          for n in range(4)),
+        job_row("no-text", "Technician", site_id=2, company="Hcbt"),
+        # One posting of a staffing board that names a client changes nothing.
+        text_row("client", company="Amazon"),
+        job_row("staffing", "Packer", text="client"),
+    )  # fmt: skip
+    found = await items(pg, settings, reader)
+    assert {i["company"] for i in found if i["site"] == "hcbt"} == {"Honeywell"}
+    assert {i["company"] for i in found if i["site"] == "acme"} == {"Acme"}
+    assert len(find(reader, q="hcbt", limit=50).items) == 5  # still found by it
+
+
+async def test_a_text_formatted_later_updates_its_jobs(
+    pg: Database, settings: JobSettings, reader: LocalIndex
+) -> None:
+    await run(pg, raw_row("t1", "## Role\nYou need 4+ years of Java."), job_row("a", text="t1"))
+    (before,) = await items(pg, settings, reader)
+    assert (before["category"], before["experience_min"], before["skills"]) == (None, 4, ["Java"])
+    done = {"state": "done", "body": "## New\n\nText", "formatted_at": NOW, "category": "Software",
+            "quality": "good", "experience_min": 5}  # fmt: skip
+    await run(pg, update(JobText).where(JobText.hash == "t1").values(**done))
+    (after,) = await items(pg, settings, reader)
+    assert (after["category"], after["experience_min"]) == ("Software", 5)
+    assert get_job(reader, "a")["description"] == "## New\n\nText"
+    await run(pg, update(JobText).values(quality="spam", formatted_at=NOW + timedelta(seconds=1)))
+    assert await items(pg, settings, reader) == []
+
+
+async def test_a_sync_fetches_only_what_changed(
+    pg: Database, settings: JobSettings, reader: LocalIndex
+) -> None:
+    await run(pg, text_row("t1"), job_row("a", text="t1"), job_row("b", "Tester", text="t1"))
+    first = await sync_index(pg, settings, CLOCK)
+    assert (first.docs, first.changed, first.more, first.rebuilt) == (2, 2, 1, True)
+    reader.refresh()
+    again = await sync_index(pg, settings, CLOCK)
+    assert (again.changed, again.removed, again.more, again.rebuilt) == (0, 0, 0, False)
+    assert not reader.refresh()  # nothing new, so nothing is loaded
+    # Written a little before the last sync but committed after it: the overlap finds it.
+    late = NOW - timedelta(minutes=5)
+    await run(pg, job_row("c", "Welder", text="t1", updated_at=late))
+    third = await sync_index(pg, settings, CLOCK)
+    assert (third.docs, third.changed, third.more) == (3, 1, 0)
+    assert reader.refresh()
+
+
+async def test_a_job_deleted_without_a_trace_goes_within_a_day(
+    pg: Database, settings: JobSettings, reader: LocalIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await run(pg, text_row("t1"), job_row("a", text="t1"), job_row("b", "Tester", site_id=2))
+    await sync_index(pg, settings, CLOCK)
+    await run(pg, delete(Site).where(Site.id == 2))
+    assert len(await items(pg, settings, reader)) == 2
+    monkeypatch.setattr(index_module, "RECONCILE", timedelta(seconds=-1))
+    assert [i["id"] for i in await items(pg, settings, reader)] == ["a"]
+
+
+async def test_a_rebuild_replaces_the_file_while_it_is_read(
+    pg: Database, settings: JobSettings, reader: LocalIndex
+) -> None:
+    await run(pg, text_row("t1", "Kept body"), job_row("a", text="t1"))
+    await sync_index(pg, settings, CLOCK)
+    reader.refresh()
+    old = current_file(settings.jobs_index_path)
+    assert old
+    with reader.use() as view:
+        con = view.con
+        # The body comes from the old file: Postgres is not asked for it again.
+        await run(pg, update(JobText).values(body="Not fetched"))
+        result = await sync_index(pg, settings, CLOCK, rebuild=True)
+        assert result.rebuilt
+        assert con.execute("SELECT count(*) FROM docs").fetchone() == (1,)
+        assert current_file(settings.jobs_index_path) != old
+        assert reader.refresh()
+        assert con.execute("SELECT count(*) FROM docs").fetchone() == (1,)
+    assert get_job(reader, "a")["description"] == "Kept body"
+    await sync_index(pg, settings, CLOCK, rebuild=True)
+    left = {f.name.partition(".")[0] for f in settings.jobs_index_path.parent.iterdir()}
+    assert old.stem not in left
+
+
+async def test_a_text_formatted_since_is_not_taken_from_the_old_file(
+    pg: Database, settings: JobSettings, reader: LocalIndex
+) -> None:
+    await run(pg, raw_row("t1", "Raw"), job_row("a", text="t1"))
+    await sync_index(pg, settings, CLOCK)
+    done = {"state": "done", "body": "Formatted", "formatted_at": NOW, "quality": "good"}
+    await run(pg, update(JobText).values(**done))
+    await sync_index(pg, settings, CLOCK, rebuild=True)
+    reader.refresh()
+    assert get_job(reader, "a")["description"] == "Formatted"
+
+
+@pytest.mark.parametrize("damage", ["garbage", "version", "age", "tables"])
+async def test_an_unusable_index_is_built_anew(
+    pg: Database, settings: JobSettings, reader: LocalIndex, damage: str
+) -> None:
+    await run(pg, text_row("t1"), job_row("a", text="t1"))
+    await sync_index(pg, settings, CLOCK)
+    file = current_file(settings.jobs_index_path)
+    assert file
+    if damage == "garbage":
+        file.write_bytes(b"not a database" * 1000)
+    else:
+        con = sqlite3.connect(file)
+        con.execute({
+            "version": "UPDATE meta SET value = '0' WHERE key = 'version'",
+            "age": "UPDATE meta SET value = '2020-01-01T00:00:00+00:00' WHERE key = 'synced_at'",
+            "tables": "DROP TABLE meta",
+        }[damage])  # fmt: skip
+        con.commit()
+        con.close()
+    assert (await sync_index(pg, settings, CLOCK)).rebuilt
+    assert len(await items(pg, settings, reader)) == 1
+
+
+async def test_a_failed_rebuild_leaves_the_index_alone(
+    pg: Database, settings: JobSettings, reader: LocalIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await run(pg, job_row("a"))
+    await sync_index(pg, settings, CLOCK)
+    before = current_file(settings.jobs_index_path)
+
+    def fail(*_: object) -> int:
+        raise RuntimeError("stopped")
+
+    with monkeypatch.context() as m:
+        m.setattr(index_module.LocalStore, "finish", fail)
+        with pytest.raises(RuntimeError, match="stopped"):
+            await sync_index(pg, settings, CLOCK, rebuild=True)
+        await run(pg, job_row("b", "Tester", updated_at=NOW))
+        with pytest.raises(RuntimeError, match="stopped"):
+            await sync_index(pg, settings, CLOCK)
+    assert current_file(settings.jobs_index_path) == before
+    assert not list(settings.jobs_index_path.parent.glob("*.building*"))
+    # What the stopped sync had already copied is still made into a result.
+    assert len(await items(pg, settings, reader)) == 2
+
+
+@pytest.mark.parametrize(
+    ("label", "said", "title", "kind"),
+    [
+        ("Full time", None, "Engineer", "full_time"),
+        ("FULL_TIME", "contract", "Engineer", "full_time"),
+        ("Regular", None, "Engineer", "full_time"),
+        ("Part-time", None, "Engineer", "part_time"),
+        ("Fixed Term (Full time)", None, "Engineer", "contract"),
+        ("Full time", None, "Software Engineering Intern", "internship"),
+        ("Full time", None, "Internship Program Manager", "full_time"),
+        ("Internal", None, "International Sales", "internship"),
+        ("Employee", "part_time", "Engineer", "part_time"),
+        (None, None, "Engineer", None),
+    ],
+)
+def test_job_type(label: str | None, said: str | None, title: str, kind: str | None) -> None:
+    assert job_type(label, said, title) == kind
+
+
+@pytest.mark.parametrize(
+    ("pay", "text"),
+    [
+        ((600000, 900000, "INR", "year"), "₹6–9 LPA"),
+        ((450000, 450000, "INR", "year"), "₹4.5 LPA"),
+        ((None, 1200000, "INR", "year"), "up to ₹12 LPA"),
+        ((9000000, 12500000, "INR", "year"), "₹0.9–1.25 crore a year"),
+        ((25000, 150000, "INR", "month"), "₹25,000–1,50,000 a month"),
+        ((90000, None, "USD", "year"), "from USD 90,000 a year"),
+        ((500, 700, None, None), "500–700"),
+        ((None, None, None, None), None),
+    ],
+)
+def test_salary_text(pay: Any, text: str | None) -> None:
+    assert salary_text(*pay) == text
+
+
+def test_yearly() -> None:
+    assert yearly(50000, "INR", "month") == 600_000
+    assert yearly(500, "INR", "hour") == 1_040_000
+    assert yearly(900000, "INR", None) == 900_000
+    assert yearly(90000, "USD", "year") is None
+    assert yearly(12, "INR", "year") is None  # "12" was meant as lakhs, or as nothing
+
+
+def test_company_key() -> None:
+    assert company_key("Acme India Pvt. Ltd.") == company_key("ACME") == "acme"
+    assert company_key("India Ltd") == "india ltd"

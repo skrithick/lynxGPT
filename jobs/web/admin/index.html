@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="robots" content="noindex">
+  <title>Lynx Jobs: sites needing a scraper</title>
+  <link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/ui/base.css">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="modulepreload" href="/ui/dom.js">
+  <script type="module" src="admin.js"></script>
+</head>
+<body>
+  <div id="progress" aria-hidden="true"></div>
+  <header class="bar">
+    <div class="wrap">
+      <a class="brand" href="../">Lynx</a>
+      <span class="tag neutral">Admin</span>
+      <button type="button" id="sign-out" class="ghost" hidden>Forget token</button>
+    </div>
+  </header>
+
+  <main class="wrap admin">
+    <h1>Sites needing a scraper</h1>
+    <p class="lead">The normal scraper and the browser scraper both failed on these. Claude writes a scraper for the ones that are sent.</p>
+    <noscript><p class="alert">This page needs JavaScript.</p></noscript>
+    <p id="problem" class="alert" role="alert" hidden></p>
+
+    <form id="login" class="card signin login" hidden>
+      <h2>Admin sign-in</h2>
+      <label for="token">Admin token</label>
+      <input id="token" type="password" required autocomplete="off" spellcheck="false" aria-describedby="token-hint">
+      <p id="token-hint" class="stats">The ADMIN_TOKEN of the server's .env file.</p>
+      <button type="submit" class="primary">Continue</button>
+    </form>
+
+    <div id="board" hidden>
+      <div id="tabs" class="tabs" role="group" aria-label="Show sites by state"></div>
+      <div id="actions" class="actions">
+        <label class="check"><input type="checkbox" id="select-all"> <span>Select all</span></label>
+        <button type="button" id="send-selected">Send to Claude</button>
+        <button type="button" id="dismiss-selected" class="danger">Dismiss</button>
+        <button type="button" id="send-all" class="primary">Send all</button>
+      </div>
+      <div id="confirm" class="alert" hidden>
+        <span id="confirm-text"></span>
+        <span>
+          <button type="button" id="confirm-yes" class="primary"></button>
+          <button type="button" id="confirm-no">Cancel</button>
+        </span>
+      </div>
+      <p id="message" class="message" role="status"></p>
+      <ul id="sites" class="sites card"></ul>
+      <p id="empty" class="empty card" hidden></p>
+    </div>
+  </main>
+</body>
+</html>

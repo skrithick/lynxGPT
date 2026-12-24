@@ -458,3 +458,97 @@ def test_page_description_reads_data_a_script_fills_the_page_with() -> None:
     got = context().page_description(html, **KIND) or ""
     assert got.startswith("The listing itself")
     assert "retail" not in got
+
+
+HEADED: dict[str, Any] = {
+    "schema_type": "Listing",
+    "fields": {"description": "", "needs": "Needs"},
+    "as_html": True,
+}
+
+
+def test_page_description_as_html_takes_all_the_selector_matches_once() -> None:
+    html = (
+        '<div class="d"><h2>R</h2><div class="d">inner</div></div><p>no</p><div class="d">k</div>'
+    )
+    assert context().page_description(html, ".d", **HEADED) == (
+        '<div><h2>R</h2><div class="d">inner</div></div><div>k</div>'
+    )
+
+
+def test_page_description_as_html_reads_the_schema_data_under_its_headings() -> None:
+    long = "<p>Build <b>things</b>.</p>" * 40
+    read = context().page_description
+    entry = {"needs": {"@type": "Need", "text": "Care"}, "other": "left out"}
+    want = f"<div>{long}</div><h3>Needs</h3><div>Care</div>"
+    assert read(data(description=long, **entry), **HEADED) == want
+    escaped = long.replace("<", "&lt;").replace(">", "&gt;")
+    assert read(data(description=escaped, **entry), **HEADED) == want
+
+
+def test_page_description_as_html_falls_back_to_the_page_then_its_data() -> None:
+    read = context().page_description
+    long = "<p>More about the listing.</p>" * 40
+    noise = "<nav>menu</nav><form>send</form><template>hidden</template>"
+    assert read(f"<main>{noise}{long}</main>{data(description='short')}", **HEADED) == long
+    text = "You bring four years in retail and an eye for detail. " * 2
+    filled = json.dumps(json.dumps({"item": {"@type": "q" * 90, "a": text, "b": text}}))
+    html = f"<main></main><script>x = JSON.parse({filled});</script>"
+    assert read(html, **HEADED) == f"<div>{text}</div>"
+    assert read(data(description="short"), **HEADED) == "<div>short</div>"
+    assert read("", **HEADED) is None
+
+
+def test_schema_data() -> None:
+    read = context().schema_data
+    assert read(data(title="A"), "Listing") == {"@type": "Listing", "title": "A"}
+    assert read(data(title="A"), "Event") == {}
+    graph = json.dumps({"@graph": [{"@type": "WebPage"}, {"@type": "Listing", "n": 1}]})
+    broken = '<script type="application/ld+json">{oops</script>'
+    html = f'{broken}<script type="application/ld+json">{graph}</script>'
+    assert read(html, "Listing") == {"@type": "Listing", "n": 1}
+    deep = "[" * 100_000
+    assert read(f'<script type="application/ld+json">{deep}</script>', "Listing") == {}
+
+
+def test_a_run_is_complete_unless_paging_met_its_limit() -> None:
+    ctx = context()
+    ctx.paginate(lambda n: [{"n": n}] if n < 3 else [])
+    ctx.paginate(lambda n: [{"same": 1}])
+    assert ctx.complete
+    ctx.paginate(lambda n: [{"n": n}], max_pages=2)
+    assert not ctx.complete
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_fetch_details_leaves_known_items_and_counts(workers: int) -> None:
+    def fetch(item: dict[str, Any]) -> dict[str, Any]:
+        if item.get("ref") == 2:
+            raise RuntimeError("boom")
+        return {"text": "t"}
+
+    settings = ScriptSettings(sdk_request_delay_s=0)
+    ctx = Context(
+        "https://x.test", ["x.test"], "headless", settings, known=["1", "None"], known_key="ref"
+    )
+    out = ctx.fetch_details([{"ref": 1}, {"ref": 2}, {"ref": 3}, {"ref": None}], fetch, workers)
+    assert out == [{"ref": 1}, {"ref": 2}, {"ref": 3, "text": "t"}, {"ref": None, "text": "t"}]
+    assert (ctx.details, ctx.details_failed) == (3, 1)
+
+
+@pytest.mark.parametrize(
+    "host", ["com", "co.in", "127.0.0.1", "localhost", "https://a.com", "a b.com", ""]
+)
+def test_hosts_a_model_chose_must_be_a_sites(host: str) -> None:
+    source = script(head=HEAD.replace('"a.com"', repr(host)))
+    assert any("allowed_domains" in v for v in check_source(source, check_hosts=True)), host
+
+
+@pytest.mark.parametrize("host", ["a.com", "www.a.co.in", "acme.github.io"])
+def test_a_sites_own_host_passes(host: str) -> None:
+    source = script(head=HEAD.replace('"a.com"', repr(host)))
+    assert check_source(source, check_hosts=True) == []
+
+
+def test_hosts_are_not_checked_unless_asked() -> None:
+    assert check_source(script(head=HEAD.replace('"a.com"', '"com"'))) == []

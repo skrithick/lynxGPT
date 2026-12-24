@@ -34,12 +34,14 @@ Tests are async without a marker, and share one event loop.
 | the clock | `lynxlib.core.clock.FixedClock` |
 | Redis | `Cache(fakeredis client)`, or `Cache.disabled()` |
 | SMTP | `lynxlib.alerts.mail.FakeMailer` |
-| HTTP | `Fetcher(..., transport=httpx.MockTransport(...))`, the same for `Converter` |
+| HTTP | `Fetcher(..., transport=httpx.MockTransport(...))`, the same for `AsyncFetcher` and `Converter` |
 | the bucket | `FileStore(settings, client=...)` |
 | running a script | `ScrapeRuntime(..., executor=...)`, `Crawler(..., executor=...)` |
 | waiting | the `sleep=` and `monotonic=` arguments |
+| the GitHub repository of `ScriptRepo` | `tests/fake_github.py` |
 | a site for scripts or the agent | `tests/lynxlib/script_site.py`, `tests/lynxlib/agent_site.py` |
 | a record type | `tests/lynxlib/example.py` (`LISTINGS`, `SEARCH`) |
+| a local index | `tests/lynxlib/local_example.py` (`LOCAL`, `ListingSource`, `build`) |
 
 Browser tests are skipped when Chromium is missing (`uv run playwright install chromium`). Say so if you
 could not run them.
