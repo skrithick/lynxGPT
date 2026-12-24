@@ -8,7 +8,7 @@ from the provider's refusal. The keys are secrets: nothing here logs them or sho
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -71,13 +71,17 @@ class KeySlots:
     def now(self) -> float:
         return self._clock.now().timestamp()
 
-    def _pick(self, last_error: LLMCallError | None) -> Slot:
-        """The slot free soonest. Raises when none can answer today."""
+    @staticmethod
+    def _free_at(slot: Slot, paced: bool) -> float:
+        return max(slot.next_at, slot.rests_until) if paced else slot.rests_until
+
+    def _pick(self, last_error: LLMCallError | None, models: Collection[str], paced: bool) -> Slot:
+        """The slot of `models` free soonest. Raises when none can answer today."""
         now = self.now()
         for slot in self.slots:
             if slot.spent and slot.rests_until <= now:
                 slot.spent, slot.strikes = False, 0
-        usable = [s for s in self.slots if not s.dropped]
+        usable = [s for s in self.slots if s.model in models and not s.dropped]
         if not usable:
             if last_error is None:
                 raise LLMAuthError("Every model key or model was refused")
@@ -88,12 +92,22 @@ class KeySlots:
                 min(s.rests_until for s in usable), ZoneInfo(self._reset_tz)
             )
             raise LLMQuotaError(f"Every model key is out of quota until {back:%Y-%m-%d %H:%M %Z}")
-        return min(ready, key=lambda s: max(s.next_at, s.rests_until))
+        # Of several free now, the least used: that only matters to a call that ignores the pace.
+        return min(ready, key=lambda s: (max(now, self._free_at(s, paced)), s.next_at))
 
     async def reserve(
-        self, tokens: int, last_error: LLMCallError | None, max_wait_s: float | None = None
+        self,
+        tokens: int,
+        last_error: LLMCallError | None,
+        max_wait_s: float | None = None,
+        *,
+        models: Collection[str],
+        paced: bool = True,
     ) -> Slot:
-        """Take the next free place on a slot and wait for it.
+        """Take the next free place on a slot of one of the `models` and wait for it.
+
+        A call that is not `paced` waits only for a slot the provider refused. It still counts, so
+        the paced ones after it wait longer.
 
         With `max_wait_s`, a longer wait raises instead: the last error, if there was one.
         """
@@ -102,12 +116,12 @@ class KeySlots:
             tokens * 60.0 / self._tpm if self._tpm else 0.0,
         )
         while True:
-            slot = self._pick(last_error)
+            slot = self._pick(last_error, models, paced)
             now = self.now()
-            start = max(now, slot.next_at, slot.rests_until)
+            start = max(now, self._free_at(slot, paced))
             if max_wait_s is not None and start - now > max_wait_s:
                 raise last_error or LLMRateLimitError("Every model key is resting")
-            slot.next_at = start + gap
+            slot.next_at = max(start, slot.next_at) + gap
             if start > now:
                 await self._sleep(start - now)
             if not slot.dropped and slot.rests_until <= start:

@@ -197,6 +197,13 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
   version of the stored content and the model. Differently worded questions never share an answer.
   An answer that cites nothing is not cached.
 
+### Sharing model keys with the Jobs app
+
+Both apps use `LLM_API_KEYS`, and a provider often counts a quota per model. The Jobs app formats
+texts in bulk and can use up a daily quota, after which questions here fail with `llm_quota`. To
+keep one for answers, list only other models in `LLM_MODELS`: the bulk work then uses those, while
+answers always come from `LLM_MODEL` and never wait for `LLM_KEY_RPM` or `LLM_KEY_TPM`.
+
 ### Limits on questions
 
 | Variable | Default | |

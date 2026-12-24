@@ -66,7 +66,9 @@ model) is a slot, and a `generate` or `stream` call goes to the slot free soones
 - A spent slot rests until midnight in `LLM_QUOTA_RESET_TZ`. When all are, `LLMQuotaError`.
 - A refused key is dropped for every model, a model that does not exist (404) for every key.
 - Server errors and timeouts are tried `LLM_MAX_RETRIES` times more, on the slot then free soonest.
-- `CHAT` calls retry a rate limit, server error or timeout once, and raise rather than wait longer
+- `CHAT` calls, where a person waits, always go to `LLM_MODEL`, whatever `LLM_MODELS` says, so that
+  answers do not vary and cached ones stay valid. They do not wait for the pace, but count towards
+  it. They retry a rate limit, server error or timeout once, and raise rather than wait longer
   than `LLM_INTERACTIVE_TIMEOUT_S` for a slot.
 
 Run as many calls at once as you like; they queue for slots. Embeddings do not use slots. Limits:

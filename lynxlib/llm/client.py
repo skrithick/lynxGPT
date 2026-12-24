@@ -151,7 +151,8 @@ class OpenAIClient(GatedLLM):
         if s.llm_models or s.llm_key_rpm or s.llm_key_tpm:
             self._slots = KeySlots(
                 s.llm_api_keys,
-                s.llm_models or [s.llm_model],
+                # LLM_MODEL last, for CHAT calls, where LLM_MODELS leaves it out
+                list(dict.fromkeys([*s.llm_models, s.llm_model])),
                 rpm=s.llm_key_rpm,
                 tpm=s.llm_key_tpm,
                 reset_tz=s.llm_quota_reset_tz,
@@ -325,17 +326,21 @@ class OpenAIClient(GatedLLM):
 
         A spent, refused or unknown one is left for another. Server errors and timeouts are tried
         `llm_max_retries` times more; rate limits until the slot is spent. When someone is
-        waiting, one retry of those, and no wait longer than the interactive timeout.
+        waiting, one retry of those, no wait for the pace, none longer than the interactive
+        timeout, and only `llm_model`: answers must not vary with the slot that happens to be free.
         """
         s = self.settings
         what = purpose.value
         interactive = purpose is Purpose.CHAT
         max_wait = s.llm_interactive_timeout_s if interactive else None
+        models = [s.llm_model] if interactive else s.llm_models or [s.llm_model]
         error: LLMCallError | None = None
         failures = passing = 0  # rate limits and passing errors; the passing ones alone
         while True:
             await self.pacer.acquire()
-            slot = await slots.reserve(tokens, error, max_wait)
+            slot = await slots.reserve(
+                tokens, error, max_wait, models=models, paced=not interactive
+            )
             started = slots.now()
             try:
                 client = self._client_for(slot.key, s.llm_base_url)

@@ -261,6 +261,35 @@ async def test_a_waiting_person_is_not_kept_for_a_resting_key() -> None:
     assert (len(world.calls), world.elapsed) == (1, 0)
 
 
+async def test_a_waiting_person_does_not_wait_for_the_pace() -> None:
+    world = World()
+    client = world.client(llm_api_keys=["only"])
+    for _ in range(3):
+        await ask(client, Purpose.CHAT)
+    assert world.elapsed == 0
+    await ask(client)  # the quota they used is still counted for the others
+    assert world.times() == [0, 0, 0, 18]
+
+
+async def test_waiting_people_are_spread_over_the_keys() -> None:
+    world = World()
+    client = world.client()
+    for _ in range(6):
+        await ask(client, Purpose.CHAT)
+    assert sorted(world.keys()) == sorted(KEYS * 2)
+
+
+async def test_a_waiting_person_is_always_answered_by_the_main_model() -> None:
+    world = World()
+    client = world.client(llm_model="main", llm_models=["one", "two"])
+    for _ in range(6):
+        await ask(client, Purpose.CHAT)
+    assert {m for _, m, _ in world.calls} == {"main"}
+    world.calls.clear()
+    await many(client, 9)
+    assert {m for _, m, _ in world.calls} == {"one", "two"}
+
+
 async def test_streams_use_the_slots() -> None:
     world = World(lambda _key, _model: refusal(429, DAILY))
     with pytest.raises(LLMQuotaError):

@@ -72,8 +72,8 @@ comma-separated. Durations end in `_S` and are in seconds.
 | `LLM_MAX_OUTPUT_TOKENS` | `4096` |  |
 | `LLM_MAX_TOKENS_PARAM` | `max_tokens` | some OpenAI models want `max_completion_tokens` |
 | `LLM_TEMPERATURE` | empty | empty: the provider's |
-| `LLM_MODELS` | empty | comma-separated, spread over every key; empty: `LLM_MODEL` |
-| `LLM_KEY_RPM` | `0` | requests a minute of one key and model; 0: no pacing |
+| `LLM_MODELS` | empty | comma-separated, spread over every key; empty: `LLM_MODEL`. Not for `CHAT` calls |
+| `LLM_KEY_RPM` | `0` | requests a minute of one key and model; 0: no pacing. `CHAT` calls never wait for it |
 | `LLM_KEY_TPM` | `0` | input tokens a minute of one key and model; 0: no pacing |
 | `LLM_QUOTA_RESET_TZ` | `America/Los_Angeles` | a daily quota starts again at its midnight |
 
