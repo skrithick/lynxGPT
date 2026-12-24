@@ -1,4 +1,3 @@
-# ruff: noqa: DTZ001 - stored times are naive UTC
 """The switch from the earlier backend, on a real pool: its tables with rows and vectors are
 migrated, refreshed, embedded again and searched.
 

@@ -789,7 +789,13 @@ EXHAUSTED = "You exceeded your current quota, please check your plan and billing
 @pytest.mark.parametrize(
     "body",
     [
-        {"error": {"message": EXHAUSTED, "type": "insufficient_quota", "code": "insufficient_quota"}},
+        {
+            "error": {
+                "message": EXHAUSTED,
+                "type": "insufficient_quota",
+                "code": "insufficient_quota",
+            }
+        },
         {"error": {"message": EXHAUSTED, "type": "insufficient_quota"}},
         {"error": {"message": EXHAUSTED, "code": "insufficient_quota"}},
         [{"error": {"message": EXHAUSTED, "code": "insufficient_quota"}}],
