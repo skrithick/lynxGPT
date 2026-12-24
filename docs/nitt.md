@@ -81,6 +81,8 @@ Each is `uv run lynx nitt <command>`, run from the repository.
 - `--max-pages N`: at most N new pages (for a crawl: not in the sitemap; for an ingest: not in the
   database, and stored pages are not checked again). Notices are not limited. Without it a crawl
   stops at `CRAWL_MAX_PAGES`.
+- For a full crawl set `CRAWL_MAX_DEPTH=5` and `CRAWL_MAX_PAGES=5000`: the library's defaults (3 and
+  1,000) leave out deeper pages. What is not fetched at all is in `nitt/rules.py`.
 - `--redo-scans`: reads unchanged scans again and tries given-up ones. It is free where a
   conversion is stored, and costs OCR credits where not. A notice whose text comes out different
   gets a new version.

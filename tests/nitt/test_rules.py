@@ -39,12 +39,13 @@ DROPPED = [
     "academics/departments/physics/Faculty/ashok/publications/",
     "students/events/press/Haripriya.pdf",
     "academics/fees_section/previous/old.html",
-    "students/facilitiesnservices/hostelsnmess/HOSTEL_FEES.pdf",
     "academics/nirf/2.%20NIRF%202022%20Engineering.pdf",
     "academics/scholarships/CSS-2014.pdf",
     # PDFs that do not look like core content, or are old
     "ICNGM2026.pdf",
     "scholarship-alumini-2012.pdf",
+    "students/circulars/circular-2014.pdf",
+    "students/clubsnassocs/poster.pdf",
 ]  # fmt: skip
 
 FETCHED = [
@@ -56,6 +57,17 @@ FETCHED = [
     "academics/curriculum/B.Tech-ME-2016-v3.pdf",
     "academics/nirf/nirf2025/NIRF%202025.pdf",
     "Holidays-2026.pdf",
+    # sections that students ask about
+    "students/circulars/", "students/circulars/hostel-2026.pdf",
+    "academics/scholarships/", "academics/scholarships/CSS-2025.pdf",
+    "academics/fee_details/btech.html",
+    "students/clubsnassocs/", "students/clubsnassocs/spider/",
+    "students/facilitiesnservices/hostelsnmess/HOSTEL_FEES.pdf",
+    # PDFs whose names say what students look for
+    "docs/Placement-Report-2023-24.pdf", "docs/Exam-Schedule-Sem7.pdf",
+    "docs/Students_Conduct.pdf", "docs/ORCR_2025.pdf", "docs/AIR_2025.pdf",
+    # rules apply until replaced, however old
+    "docs/BTech_Regulations_2019.pdf", "docs/Ordinance-2015.pdf",
 ]  # fmt: skip
 
 

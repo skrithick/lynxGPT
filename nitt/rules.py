@@ -78,17 +78,12 @@ RULES = CrawlRules(
         # Plone CMS action URLs: /+search, /+login, /@@search, /@navigation ...
         r"/\+[a-z]",
         r"/@@?[a-z]",
-        # Volume control: these families are most of the site and of little use.
+        # Volume control: large families of little use to students.
         # Faculty profile roots are still crawled.
         r"/departments/faculty/",
         r"/faculty/[^/]+/.+",
         r"/students/events/",
         r"/fees_section/previous",
-        r"/fee_details/",
-        r"/hostelsnmess/.*\.pdf$",
-        r"/students/clubsnassocs/",
-        r"/students/circulars/",
-        r"/academics/scholarships/",
         r"/home/id/",
         r"/iday",
         r"/rc/q1journals",
@@ -114,9 +109,11 @@ RULES = CrawlRules(
         r"curriculum|syllabus|regulation|rules|ordinance|fee|calendar|time[-_ ]?table"
         r"|brochure|prospectus",
         r"admission|policy|nirf|annual[-_]report|circular|notice|scholarship|holiday",
+        r"placement|exam|hostel|conduct|disciplin|\borcr[-_]|\bair[-_]\d{4}",
     ),
     pdf_min_year=2020,  # an older year in a file name marks an archived document
-    pdf_year_exempt=(r"/curriculum/",),  # curricula still apply to running batches
+    # These apply until replaced, however old: curricula to the batches still running.
+    pdf_year_exempt=(r"/curriculum/", r"regulation|ordinance|rules|conduct|disciplin"),
     blocked_link_text=(
         r"\btender(s)?\b",
         r"\bquotation(s)?\b",
