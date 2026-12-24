@@ -1,8 +1,8 @@
 # Settings
 
-Every setting of the library. The names are environment variables, or lines in `.env` (git-ignored,
-filled in by hand; `LYNX_ENV_FILE` names another file). Lists are comma-separated. Durations end in
-`_S` and are in seconds.
+Every library setting; an app's own are on the app's page. The names are environment variables, or
+lines in `.env` (git-ignored, filled in by hand; `LYNX_ENV_FILE` names another file). Lists are
+comma-separated. Durations end in `_S` and are in seconds.
 
 - To answer questions: `DATABASE_URL` and `LLM_API_KEYS`. For scanned PDFs also `FIRECRAWL_API_KEY`.
 - `CRAWL_*` is shared by two blocks. `lynxlib.crawl` (whole sites) reads those under "Crawl", the

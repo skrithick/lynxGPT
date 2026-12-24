@@ -19,8 +19,9 @@ uv sync
 ## Settings
 
 Make a file `.env` in the repository's root, one `NAME=value` per line. It is git-ignored: keep
-secrets there and nowhere else. Environment variables work too. Every setting and its default is in
-[settings](docs/lynxlib/settings.md).
+secrets there and nowhere else. Environment variables work too. Every library setting and its
+default is in [settings](docs/lynxlib/settings.md); the app's own, `NITT_SITEMAP_PATH`, is on [its
+page](docs/nitt.md#data).
 
 | Needed for | Settings |
 | --- | --- |
@@ -36,7 +37,8 @@ Optional:
 - `STORAGE_REGION` (default `us-east-1`), `REDIS_URL` and `REDIS_PREFIX` (shared cache),
   `CORS_ORIGINS`, `NITT_SITEMAP_PATH` (default `data/sitemap.json`), `LLM_BASE_URL`, `LLM_MODEL`.
 
-On Supabase use the session pooler's URL (port 5432).
+On Supabase use the session pooler's URL (port 5432). If fetching fails on the site's TLS
+certificate, `FETCH_VERIFY_TLS=false` turns the check off.
 
 ## Database
 
@@ -61,8 +63,8 @@ uv run uvicorn server:app --no-proxy-headers --host 0.0.0.0 --port 8000
 ```
 
 Keep `--no-proxy-headers`: without it uvicorn takes a local caller's address from the
-`X-Forwarded-For` header, so a caller can pick its own. Behind a proxy of yours, set
-`TRUST_PROXY_HEADERS=true` instead. `/api/nitt/query` has no rate limit: add one in front before
+`X-Forwarded-For` header, so a caller can pick its own. Behind a proxy of yours, keep it and
+also set `TRUST_PROXY_HEADERS=true`. `/api/nitt/query` has no rate limit: add one in front before
 opening it to the internet.
 
 ## Update the data
@@ -70,10 +72,14 @@ opening it to the internet.
 These write to the database, and most cost model or OCR credits.
 
 ```sh
-uv run lynx nitt refresh --max-pages 20   # a small first run
-uv run lynx nitt refresh                  # everything; use this one in schedules
-uv run lynx nitt --help                   # crawl, ingest-site, ingest-notices, flush, reembed
+uv run lynx nitt crawl --max-pages 20         # a small first run: 20 pages, no notices
+uv run lynx nitt ingest-site --max-pages 20
+uv run lynx nitt refresh                      # everything; use this one in schedules
+uv run lynx nitt --help                       # ingest-notices, flush, reembed and the options
 ```
+
+Notices have no limit, also not with `--max-pages`. The first `ingest-notices` or `refresh`
+processes every notice on the list, which costs model and OCR credits.
 
 Run them from the repository's root, on the machine of the server: the crawl keeps its list of pages
 in a local file. Options, exit codes and what stops a run are in [the app's page](docs/nitt.md).

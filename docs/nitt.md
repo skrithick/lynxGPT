@@ -6,7 +6,9 @@ start the server are in the [README](../README.md). Coming from the earlier back
 [switching](#switching-from-the-earlier-backend-geese) first.
 
 Nothing has run against the real services yet (model, OCR, bucket, nitt.edu itself): tests use
-fakes. Start with a small `--max-pages` and check one scan of more than 10 pages.
+fakes. Start with `crawl --max-pages 20` and `ingest-site --max-pages 20`, and check one scan of
+more than 10 pages. Notices have no limit: the first `ingest-notices` or `refresh` processes every
+notice on the list, for model and OCR credits.
 
 ## Routes, under `/api/nitt`
 
@@ -80,6 +82,8 @@ Each is `uv run lynx nitt <command>`, run from the repository.
 - `--redo-scans`: reads unchanged scans again and tries given-up ones. It is free where a
   conversion is stored, and costs OCR credits where not. A notice whose text comes out different
   gets a new version.
+- `ingest-site` without a sitemap (no crawl yet, or run from another directory) stores nothing and
+  exits 0.
 - `flush` deletes only with `--yes`; without it, it says what it would delete and exits 2.
 - `refresh` stops at the first step that fails with an error. Failed items do not stop it.
 
@@ -139,6 +143,8 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
 - An error page served as 200 is never stored. A file that is neither HTML nor PDF fails.
 - Notice pages are left to the notice ingest: the site ingest skips the notice lists and what was
   found through them.
+- The notice ingest reads only the current list. What is found only through `previous_notices/` is
+  read by neither ingest, as in the earlier backend.
 
 ### Flush and reembed
 
@@ -238,7 +244,7 @@ its own.
 | `LLM_NUM_RETRIES` | `LLM_MAX_RETRIES` |
 | `LLM_COOLDOWN_SECONDS` | `LLM_KEY_COOLDOWN_S` |
 | `LLM_ROUTING_STRATEGY`, `LLM_ALLOWED_FAILS` | gone |
-| `EMBED_SECONDS_PER_CHUNK` | `LLM_EMBED_DOCS_PER_MINUTE` = 60 / the old value (1.5 → 40; 0 stays 0) |
+| `EMBED_SECONDS_PER_CHUNK` | `LLM_EMBED_DOCS_PER_MINUTE` = 60 / the old value, rounded down, at least 1 (1.5 → 40). 0 stays 0: no pacing |
 | `SCRAPY_MAX_PAGES` | `CRAWL_MAX_PAGES` |
 | `SCRAPY_MAX_DEPTH` | `CRAWL_MAX_DEPTH` |
 | `SCRAPY_RELEVANCE_THRESHOLD` | `CRAWL_THRESHOLD` |
@@ -268,10 +274,13 @@ uv run lynx nitt reembed
   finds only what the ingest stored or changed. Questions about the latest notices still get the
   openings of the 8 newest. The rest is found again once `reembed` has finished.
 - `reembed` can be interrupted and run again.
-- Old documents count as unchanged. A PDF with a text layer may get one extra version, because a
-  newer PDF reader can extract its text a little differently.
+- Old documents count as unchanged, with two exceptions. A PDF with a text layer may get one extra
+  version, because a newer PDF reader can extract its text a little differently. A notice with an
+  attached PDF outside nitt.edu gets a new version without that text.
 - Scans that the old backend cut at 10 pages, or stored without OCR, stay so. `--redo-scans` reads
   them again; on old data that costs credits for every scan.
+- Pages built by JavaScript that it stored without conversion stay so too. `--redo-scans` does not
+  reach them: it reads only scans again.
 
 ### What costs credits
 

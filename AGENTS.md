@@ -70,8 +70,7 @@ page of `docs/lynxlib/` that covers what you are working on.
 | queue failures for a person | `lynxlib.review` | scraping |
 
 The library's environment variables are in [settings](docs/lynxlib/settings.md); an app's own are
-on its page. How to test, and what fakes
-exist, is in [testing](docs/lynxlib/testing.md).
+on its page. How to test, and what fakes exist, is in [testing](docs/lynxlib/testing.md).
 
 ### Two pairs that are easy to confuse
 
@@ -116,6 +115,6 @@ uv run lynx db upgrade                   # writes to DATABASE_URL; works from th
 ## Not proven yet
 
 Tests cover the library and the NITT app, but with fakes and local servers. Never run against
-the real thing so far: a model provider (chat and embeddings), OCR, the bucket, SMTP, a crawl of a live site,
-the agent on a live site. Expect to adjust when they first are. Known limits are listed at the end of
-each page.
+the real thing so far: a model provider (chat and embeddings), OCR, the bucket, SMTP, a crawl of
+a live site, the agent on a live site. Expect to adjust when they first are. Known limits are listed
+at the end of each page.

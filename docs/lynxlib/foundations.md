@@ -87,7 +87,7 @@ async def names(db: Database) -> list[str]:
 2. Import that module in `migrations/env.py` and at the top of `tests/conftest.py`. Without the
    first, Alembic does not see the tables; without the second, the check that migrations match the
    models leaves them out.
-3. Write the migration by hand after `migrations/versions/0002_retrieval.py`: numbered revision,
+3. Write the migration by hand after the newest file in `migrations/versions/`: numbered revision,
    `if_not_exists=True` where a database may have the table, and
    `ALTER TABLE ... ENABLE ROW LEVEL SECURITY` on **every** new table. Without that, Supabase's
    public HTTP API can read it.
