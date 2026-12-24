@@ -239,8 +239,10 @@ async def test_redo_scans(world: World) -> None:
 
     assert await run(world) == summary(unchanged=1)
     assert await run(world, redo_scans=True) == summary(scraped=1)
-    assert await run(world, redo_scans=True) == summary(unchanged=1)
+    sent = len(world.llm.calls)
+    assert await run(world, redo_scans=True) == summary(scraped=1)  # rewritten, at no cost
 
+    assert len(world.llm.calls) == sent
     [row] = await world.rows(SitePage)
     assert (row.content_hash, len(world.ocr)) == (hash_, 1)
 
@@ -248,3 +250,23 @@ async def test_redo_scans(world: World) -> None:
 async def test_without_a_sitemap_nothing_is_read(world: World) -> None:
     assert await run(world) == summary()
     assert world.site.asked == []
+
+
+async def test_a_file_too_large_for_the_bucket_does_not_end_the_run(world: World) -> None:
+    urls = put_pages(world, "a", "b", "c")
+    world.bucket.broken = lambda key: key == key_of(urls[1], "html")
+    world.bucket.refusal = "EntityTooLarge"
+
+    assert await run(world) == summary(scraped=2, failed=1)
+    assert [r.url for r in await world.rows(SitePage)] == [urls[0], urls[2]]
+
+
+async def test_the_content_type_follows_what_the_page_now_is(world: World) -> None:
+    [url] = put_pages(world, "a")
+    await run(world)
+    world.site.put(url, text_pdf("fees"))
+
+    assert await run(world) == summary(scraped=1)
+
+    [row] = await world.rows(SitePage)
+    assert row.content_type == "pdf"

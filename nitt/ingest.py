@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, asynccontextmanager
@@ -17,7 +18,14 @@ from datetime import datetime
 from pydantic import BaseModel
 from sqlalchemy import Update, select, update
 
-from lynxlib.core.errors import ConfigError, LLMAuthError, LLMDisabledError, LLMQuotaError
+from lynxlib.core.errors import (
+    ConfigError,
+    LLMAuthError,
+    LLMDisabledError,
+    LLMQuotaError,
+    LynxError,
+    ServiceUnavailable,
+)
 from lynxlib.core.log import get_logger
 from lynxlib.crawl import SitemapEntry, read_sitemap
 from lynxlib.documents import (
@@ -40,7 +48,7 @@ from lynxlib.fetch import (
     Response,
     prefetch,
 )
-from lynxlib.storage import StorageError
+from lynxlib.storage import ObjectTooLargeError, StorageError
 from nitt.app import Nitt
 from nitt.models import Notice, NoticeVersion, SitePage
 from nitt.parse import attachment_links, notice_heading, notice_links
@@ -51,7 +59,9 @@ log = get_logger("nitt.ingest")
 WORKERS = 6
 PROGRESS_EVERY = 10
 INCOMPLETE = "incomplete:"  # before the hash of a document that still needs converting
-_HTML_TYPES = ("text/html", "application/xhtml+xml", "")
+GIVE_UP_AFTER = 3  # runs in which a document could not be read, until `redo_scans` asks again
+_HTML_TYPES = ("text/html", "application/xhtml+xml")
+_HTML_TAG = re.compile(rb"<(!doctype html|html|head|body)\b", re.IGNORECASE)
 _LIST_URLS = frozenset({NOTICES_URL, PREVIOUS_NOTICES_URL})
 # No later item would fare better.
 _STOPS = (LLMDisabledError, LLMAuthError, LLMQuotaError, ConfigError, StorageError)
@@ -89,6 +99,12 @@ def _get(fetcher: Fetcher, url: str) -> Response:
     return response
 
 
+def _looks_like_html(content: bytes) -> bool:
+    """For a body sent without a type: it starts with markup that only a page has."""
+    start = content[:1024].removeprefix(b"\xef\xbb\xbf").lstrip()
+    return start.startswith(b"<") and _HTML_TAG.search(start) is not None
+
+
 def _download(nitt: Nitt, fetcher: Fetcher, url: str, *, attachments: bool) -> _Download:
     """Fetch and read one document. Runs in a worker thread."""
     settings = nitt.deps.settings
@@ -96,8 +112,9 @@ def _download(nitt: Nitt, fetcher: Fetcher, url: str, *, attachments: bool) -> _
     if response.content.startswith(b"%PDF") or response.content_type == "application/pdf":
         doc = read_pdf(response.content, url, min_chars_per_page=settings.pdf_min_chars_per_page)
         return _Download((doc,), response.content, "pdf")
-    if response.content_type not in _HTML_TYPES:
-        raise DocumentError(f"Neither HTML nor PDF ({response.content_type}) at {url}")
+    kind = response.content_type
+    if kind not in _HTML_TYPES and (kind or not _looks_like_html(response.content)):
+        raise DocumentError(f"Neither HTML nor PDF ({kind or 'no content type'}) at {url}")
     html = response.text
     if is_dead_page(html):
         raise DocumentError(f"The site says there is no page at {url}")
@@ -145,41 +162,54 @@ class _Run:
         self.redo_scans = redo_scans
         self.counts: Counter[str] = Counter()
         self.unchanged_ids: list[int] = []
+        self.refused: set[str] = set()  # conversions that could not read their document
 
     def now(self) -> datetime:
         return self.nitt.deps.clock.now().replace(tzinfo=None)  # stored times are naive UTC
 
     async def _converted(self, doc: Document) -> Reading:
-        """Stored once converted, so that no later failure pays for it again."""
+        """Stored once converted, so that no later failure pays for it again. A document that
+        could not be read in `GIVE_UP_AFTER` runs is not sent again."""
         if doc.convert is None:
             return Reading(doc.text, complete=True)
         key = _converted_key(doc)
+        if key in self.refused:  # once a run, however many items share the document
+            return Reading(doc.text, complete=False)
         saved = await self.nitt.store.get(key)
         if saved is not None:
             return Reading(saved.decode("utf-8", errors="replace"), complete=True)
+        tally = f"{key.removesuffix('.md')}.failures"
+        failures = int(await self.nitt.store.get(tally) or 0)
+        if failures >= GIVE_UP_AFTER and not self.redo_scans:
+            return Reading(doc.text, complete=False)
         reading = await self.converter.read(doc)
         if reading.complete:
             await self.nitt.store.put(key, reading.text, "text/markdown; charset=utf-8")
+        elif reading.unreadable:
+            self.refused.add(key)
+            await self.nitt.store.put(tally, str(failures + 1), "text/plain")
+            if failures + 1 >= GIVE_UP_AFTER:
+                log.warning(
+                    "ingest.conversion_given_up",
+                    "Given up converting a document; a run with --redo-scans asks again",
+                    url=doc.url,
+                )
         return reading
 
-    async def _lacks_a_scan(self, docs: tuple[Document, ...]) -> bool:
-        for doc in docs:
-            if doc.convert == "ocr" and await self.nitt.store.get(_converted_key(doc)) is None:
-                return True
-        return False
-
     async def text_of(self, download: _Download, stored: str | None) -> tuple[str, str] | None:
-        """The hash to store and the text, or None if the row is to stay as it is."""
+        """The hash to store and the text, or None if the row is to stay as it is. With
+        `redo_scans`, a document that holds a scan is read again, changed or not."""
         hash_ = download.hash
-        if stored == hash_ and not (self.redo_scans and await self._lacks_a_scan(download.docs)):
+        scanned = any(doc.convert == "ocr" for doc in download.docs)
+        if stored == hash_ and not (self.redo_scans and scanned):
             return None
         readings: dict[Document, Reading] = {}
         for doc in download.docs:
             if doc not in readings:
                 readings[doc] = await self._converted(doc)
         complete = all(reading.complete for reading in readings.values())
-        if not complete and stored in (hash_, INCOMPLETE + hash_):
-            return None  # what is stored is at least as good
+        if not complete and stored == hash_:
+            return None  # a complete row is not replaced by less
         text = "\n".join(readings[doc].text for doc in download.docs)
         return (hash_ if complete else INCOMPLETE + hash_), text
 
@@ -207,20 +237,29 @@ class _Run:
                     log.info("ingest.progress", "Ingesting", done=seen, total=len(items))
                 try:
                     self.counts[await save(item, future.result())] += 1
+                except ObjectTooLargeError as exc:  # one file's fault, unlike other storage errors
+                    await self._failed(item, exc)
                 except _STOPS:
                     raise
                 except DisallowedError as exc:
                     self.counts["skipped"] += 1
                     log.warning("ingest.left_out", "Left out a link", reason=exc.message)
                 except Exception as exc:
-                    self.counts["failed"] += 1
-                    log.warning(
-                        "ingest.failed",
-                        "Could not ingest; the next run tries again",
-                        item=item,
-                        error=type(exc).__name__,
-                        reason=str(exc),
-                    )
+                    await self._failed(item, exc)
+
+    async def _failed(self, item: object, exc: Exception) -> None:
+        """Count and log an item that failed; end the run if the database is what is gone."""
+        self.counts["failed"] += 1
+        message = "Could not ingest; the next run tries again"
+        if isinstance(exc, LynxError):
+            log.warning("ingest.failed", message, item=item, reason=exc.message)
+        else:
+            log.error("ingest.failed", message, item=item, exc_info=exc)
+        try:
+            async with self.nitt.deps.db.read() as s:
+                await s.execute(select(1))
+        except Exception as gone:  # every further item would be paid for and then lost
+            raise ServiceUnavailable("The database is unavailable; the run was stopped") from gone
 
 
 @asynccontextmanager
@@ -261,8 +300,8 @@ async def _running(
 
 
 async def ingest_notices(nitt: Nitt, *, redo_scans: bool = False) -> IngestSummary:
-    """Fetch the notice list and every notice on it. `redo_scans` also converts, for credits, the
-    unchanged scans that have no stored conversion."""
+    """Fetch the notice list and every notice on it. `redo_scans` also reads unchanged notices
+    with a scan again (for credits, unless a conversion is stored) and tries given-up ones."""
     async with _running(nitt, Notice, "last_checked_at", redo_scans=redo_scans) as run:
         listing = (await asyncio.to_thread(_get, run.fetcher, NOTICES_URL)).text
         links = [] if is_dead_page(listing) else notice_links(listing)
@@ -274,9 +313,24 @@ async def ingest_notices(nitt: Nitt, *, redo_scans: bool = False) -> IngestSumma
                 url: (id_, hash_, n) for url, id_, hash_, n in await s.execute(select(*columns))
             }
 
+        async def says_the_same(notice_id: int, number: int, text: str) -> bool:
+            query = select(NoticeVersion.text).where(
+                NoticeVersion.notice_id == notice_id, NoticeVersion.version_no == number
+            )
+            async with nitt.deps.db.read() as s:
+                return await s.scalar(query) == text
+
         async def save(url: str, download: _Download) -> str:
             notice_id, stored, versions = known.get(url, (None, None, 0))
             read = await run.text_of(download, stored)
+            # The same document read again: done over only if that gave other text.
+            if (
+                read is not None
+                and notice_id is not None
+                and read[0] == stored
+                and await says_the_same(notice_id, versions, read[1])
+            ):
+                read = None
             if read is None:
                 assert notice_id is not None
                 run.unchanged_ids.append(notice_id)
@@ -286,11 +340,6 @@ async def ingest_notices(nitt: Nitt, *, redo_scans: bool = False) -> IngestSumma
             title = download.docs[0].title or first_line(text) or title_from_url(url)
             issued = find_date(text)
             key = f"notices/{download.hash}.{download.ext}"
-            if stored == download.hash:
-                # A scan being redone: marked first, so that any later run finishes it should
-                # this one stop before the new text is stored.
-                marked = update(Notice).where(Notice.id == notice_id)
-                await run.write(marked.values(current_hash=INCOMPLETE + download.hash))
             await nitt.store.put(key, download.raw)
             chunks = await nitt.corpus.embed(
                 notice_heading(title, issued),
@@ -371,27 +420,26 @@ async def ingest_site(
         async def save(url: str, download: _Download) -> str:
             page_id, stored = known.get(url, (None, None))
             read = await run.text_of(download, stored)
-            if read is None:
+            # A page is one document: while it cannot be converted there is nothing new.
+            if read is None or read[0] == stored == INCOMPLETE + download.hash:
                 assert page_id is not None
                 run.unchanged_ids.append(page_id)
                 return "unchanged"
             hash_, text = read
             title = download.docs[0].title or url
             key = f"pages/{hashlib.sha256(url.encode()).hexdigest()[:16]}.{download.ext}"
-            if stored == download.hash:  # a scan being redone; as for a notice
-                marked = update(SitePage).where(SitePage.id == page_id)
-                await run.write(marked.values(content_hash=INCOMPLETE + download.hash))
             await nitt.store.put(key, download.raw)
             chunks = await nitt.corpus.embed(
                 title, text, reuse=None if page_id is None else ("site_pages", page_id)
             )
             async with nitt.deps.db.session() as s, s.begin():
                 if page_id is None:
-                    page = SitePage(url=url, content_type=download.ext)
+                    page = SitePage(url=url)
                     s.add(page)
                 else:
                     page = await s.get_one(SitePage, page_id)
                 page.title, page.snapshot_key, page.content_hash = title, key, hash_
+                page.content_type = download.ext
                 page.last_scraped_at = run.now()
                 await s.flush()
                 await nitt.corpus.replace(s, "site_pages", page.id, chunks)

@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import urljoin
 
 import httpx
+import pytest
 from botocore.exceptions import ClientError
 from bs4 import BeautifulSoup
 from markdownify import markdownify
@@ -133,7 +134,9 @@ class Site:
     ) -> str:
         url = path if path.startswith("http") else f"{HOST}{path}"
         data = body.encode() if isinstance(body, str) else body
-        kind = content_type or (PDF if data.startswith(b"%PDF") else HTML)
+        kind = content_type
+        if kind is None:
+            kind = PDF if data.startswith(b"%PDF") else HTML
         self.pages[url] = (status, kind, data)
         return url
 
@@ -158,6 +161,7 @@ class Bucket:
         self.puts: list[str] = []
         self.gets: list[str] = []
         self.broken: Callable[[str], bool] = lambda key: False
+        self.refusal = "AccessDenied"  # the code a broken key is refused with
         self.on_call: Callable[[], None] = lambda: None
 
     def head_bucket(self, **kw: Any) -> None:
@@ -166,7 +170,7 @@ class Bucket:
     def put_object(self, *, Key: str, Body: bytes, **kw: Any) -> None:
         self.on_call()
         if self.broken(Key):
-            raise ClientError({"Error": {"Code": "AccessDenied", "Message": ""}}, "PutObject")
+            raise ClientError({"Error": {"Code": self.refusal, "Message": ""}}, "PutObject")
         self.puts.append(Key)
         self.objects[Key] = Body
 
@@ -209,6 +213,7 @@ class World:
         self.clock = FixedClock(NOW)
         self.key = "fc-key"
         self.ocr: list[dict[str, Any]] = []  # what Firecrawl was asked
+        self.ocr_status: dict[str, int] = {}  # URLs that Firecrawl answers with an error
         self.sitemap = tmp_path / "sitemap.json"
         self.threshold = "low"
 
@@ -219,6 +224,8 @@ class World:
     def _firecrawl(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         self.ocr.append(body)
+        if body["url"] in self.ocr_status:
+            return httpx.Response(self.ocr_status[body["url"]])
         markdown = f"Converted text of {body['url']}. " * 5
         return httpx.Response(200, json={"data": {"markdown": markdown}})
 
@@ -245,6 +252,15 @@ class World:
             ),
             converter=lambda: Converter(settings, transport=httpx.MockTransport(self._firecrawl)),
         )
+
+    def lose_database(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """From now on no session opens, until `monkeypatch.undo()`."""
+
+        def gone() -> Any:
+            raise OSError("driver detail")
+
+        monkeypatch.setattr(self.db, "session", gone)
+        monkeypatch.setattr(self.db, "read", gone)
 
     def map(self, *entries: str | dict[str, Any]) -> None:
         """Write the crawl's sitemap: a URL, or an entry's fields."""

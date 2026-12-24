@@ -33,14 +33,15 @@ from lynxlib.core.errors import (
     LLMCallError,
     LLMDisabledError,
     LLMQuotaError,
+    ServiceUnavailable,
 )
 from lynxlib.db import Database
 from lynxlib.documents import content_hash
 from lynxlib.fetch import FetchError
 from lynxlib.retrieval.models import Chunk
 from lynxlib.storage import StorageError
-from nitt.ingest import IngestSummary, ingest_notices
-from nitt.models import Notice, NoticeVersion
+from nitt.ingest import IngestSummary, ingest_notices, ingest_site
+from nitt.models import Notice, NoticeVersion, SitePage
 from nitt.rules import NOTICES_URL
 
 LONG_AGO = datetime(2026, 1, 1)
@@ -427,30 +428,232 @@ async def test_redo_scans_converts_a_scan_that_has_no_stored_conversion(world: W
     assert (notice.current_hash, notice.version_count) == (hash_, 2)
     assert (await world.rows(NoticeVersion))[-1].text.startswith("Converted text of")
 
+    paid = (len(world.ocr), len(world.llm.calls), len(world.bucket.puts))
     assert await run(world, redo_scans=True) == summary(unchanged=1)
-    assert len(world.ocr) == 1
+    assert (len(world.ocr), len(world.llm.calls), len(world.bucket.puts)) == paid
+    assert paid[0] == 1
+    [notice] = await world.rows(Notice)
+    assert notice.version_count == 2
+    assert next(v.text for v in await world.rows(NoticeVersion)) == "only ten pages"
 
 
-async def test_a_redone_scan_that_was_not_embedded_is_finished_by_the_next_run(
-    world: World,
-) -> None:
+async def cut_scan(world: World) -> str:
+    """A scan of which the earlier backend stored only the start."""
     data = scan_pdf("cut at ten pages")
     url = world.site.put("/n/long.pdf", data)
     world.site.notices(url)
-    hash_ = geese_hash(hashlib.sha256(data).hexdigest())
-    await stored_by_geese(world, url, hash_, text="only ten pages")
+    await stored_by_geese(
+        world, url, geese_hash(hashlib.sha256(data).hexdigest()), text="only ten pages"
+    )
+    return url
+
+
+async def assert_redone(world: World) -> None:
+    for notice in await world.rows(Notice):
+        versions = [v for v in await world.rows(NoticeVersion) if v.notice_id == notice.id]
+        assert [v.version_no for v in versions] == [1, 2]
+        assert versions[-1].text.startswith("Converted text of")
+        assert not notice.current_hash.startswith("incomplete:")
+
+
+async def test_a_redo_that_was_not_embedded_is_finished_by_the_next_redo(world: World) -> None:
+    await cut_scan(world)
     world.llm.fail = LLMQuotaError("quota")
     with pytest.raises(LLMQuotaError):
         await run(world, redo_scans=True)
 
     world.llm.fail = None
+    assert await run(world, redo_scans=True) == summary(changed=1)
+    await assert_redone(world)
+    assert len(world.ocr) == 1
+
+
+async def test_a_redo_without_database_writes_is_finished_by_the_next_redo(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await cut_scan(world)
+
+    def gone() -> Any:
+        raise OSError("read-only")
+
+    monkeypatch.setattr(world.db, "session", gone)
+    assert await run(world, redo_scans=True) == summary(failed=1)
+
+    monkeypatch.undo()
+    assert await run(world, redo_scans=True) == summary(changed=1)
+    await assert_redone(world)
+    assert len(world.ocr) == 1
+
+
+async def test_a_redo_cancelled_as_the_conversion_is_stored_is_finished_by_the_next(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await cut_scan(world)
+    put = world.bucket.put_object
+
+    def put_then_cancel(**kw: Any) -> None:
+        put(**kw)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(world.bucket, "put_object", put_then_cancel)
+    with pytest.raises(asyncio.CancelledError):
+        await run(world, redo_scans=True)
+
+    monkeypatch.undo()
+    assert await run(world, redo_scans=True) == summary(changed=1)
+    await assert_redone(world)
+    assert len(world.ocr) == 1
+
+
+async def test_a_redo_updates_every_row_that_shares_a_scan(world: World) -> None:
+    data = scan_pdf("shared")
+    hash_ = geese_hash(hashlib.sha256(data).hexdigest())
+    urls = [world.site.put(f"/n/{name}.pdf", data) for name in ("one", "two")]
+    in_the_site = world.site.put("/f/shared.pdf", data)
+    world.site.notices(*urls)
+    world.map(in_the_site)
+    for url in urls:
+        await stored_by_geese(world, url, hash_, text="only ten pages")
+    async with world.db.session() as s, s.begin():
+        s.add(SitePage(
+            url=in_the_site, title="Old", content_type="pdf", snapshot_key="pages/old",
+            content_hash=hash_, last_scraped_at=LONG_AGO,
+        ))  # fmt: skip
+
+    assert await run(world, redo_scans=True) == summary(changed=2)
+    assert (await ingest_site(world.nitt(), redo_scans=True)).scraped == 1
+
+    await assert_redone(world)
+    assert any(c.source == "site_pages" for c in await world.rows(Chunk))
+    assert len(world.ocr) == 1
+    sent = len(world.llm.calls)
+    await ingest_site(world.nitt(), redo_scans=True)
+    assert (len(world.ocr), len(world.llm.calls)) == (1, sent)
+
+
+async def test_what_is_converted_is_used_while_another_attachment_still_fails(
+    world: World,
+) -> None:
+    html = page(f"{paragraph('fees')}<a href='/f/a.pdf'>A</a><a href='/f/b.pdf'>B</a>")
+    url = world.site.put("/n/1", html)
+    a = world.site.put("/f/a.pdf", scan_pdf("first scan"))
+    b = world.site.put("/f/b.pdf", scan_pdf("second scan"))
+    world.site.notices(url)
+    world.key = ""
+    await run(world)
+    [before] = await world.rows(Notice)
+
+    world.key = "fc-key"
+    world.ocr_status[b] = 403
     assert await run(world) == summary(changed=1)
 
     [notice] = await world.rows(Notice)
     [version] = await world.rows(NoticeVersion)
-    assert (notice.current_hash, version.content_hash) == (hash_, hash_)
-    assert version.text.startswith("Converted text of")
-    assert len(world.ocr) == 1
+    assert notice.current_hash == version.content_hash == before.current_hash
+    assert notice.current_hash.startswith("incomplete:")
+    assert f"Converted text of {a}" in version.text and "second scan" in version.text
+    assert any(f"Converted text of {a}" in c.content for c in await world.rows(Chunk))
+
+    done = (len(world.llm.calls), len(world.bucket.puts))
+    assert await run(world) == summary(unchanged=1)
+    assert (len(world.llm.calls), len(world.bucket.puts)) == done
+
+
+async def test_a_scan_that_cannot_be_read_is_given_up_after_three_runs(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    data = scan_pdf("unreadable")
+    urls = [world.site.put(f"/n/{name}.pdf", data) for name in ("one", "two")]
+    world.site.notices(*urls)
+    world.ocr_status = dict.fromkeys(urls, 400)
+
+    for asked in (1, 2):
+        await run(world)
+        assert len(world.ocr) == asked  # once a run, however many notices share the file
+    assert "--redo-scans" not in caplog.text
+    await run(world)
+    assert len(world.ocr) == 3
+    assert "--redo-scans" in caplog.text
+
+    assert await run(world) == summary(unchanged=2)
+    assert len(world.ocr) == 3
+
+    world.ocr_status = {}
+    assert await run(world, redo_scans=True) == summary(changed=2)
+    assert len(world.ocr) == 4
+    assert not [n for n in await world.rows(Notice) if n.current_hash.startswith("incomplete:")]
+
+
+async def test_a_refused_key_never_gives_a_scan_up(world: World) -> None:
+    [url] = scans(world, 1)
+    world.ocr_status[url] = 403
+
+    for _ in range(4):
+        await run(world)
+
+    assert len(world.ocr) == 4
+
+
+async def test_a_file_too_large_for_the_bucket_does_not_end_the_run(world: World) -> None:
+    urls = scans(world, 3)
+    second = geese_hash(hashlib.sha256(scan_pdf("scan 2")).hexdigest())
+    world.bucket.broken = lambda key: key == f"notices/{second}.pdf"
+    world.bucket.refusal = "EntityTooLarge"
+
+    assert await run(world) == summary(new=2, failed=1)
+    assert [n.canonical_url for n in await world.rows(Notice)] == [urls[0], urls[2]]
+
+
+async def test_a_database_that_is_gone_ends_the_run(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    urls = scans(world, 5)
+
+    def lose_it_at_the_second() -> None:
+        if len(world.ocr) == 2:
+            world.lose_database(monkeypatch)
+
+    world.llm.on_call = lose_it_at_the_second
+
+    with pytest.raises(ServiceUnavailable) as caught:
+        await run(world)
+
+    assert "driver detail" not in caught.value.message
+    assert isinstance(caught.value.__cause__, OSError)
+    assert world.converted == urls[:2]
+    assert len(world.llm.calls) == 2
+
+
+async def test_only_an_unexpected_error_is_logged_with_its_traceback(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    urls = scans(world, 1)
+
+    for error, traced in ((LLMCallError("timeout"), False), (RuntimeError("a bug"), True)):
+        caplog.clear()
+        world.llm.fail = error
+        assert await run(world) == summary(failed=1)
+        [record] = [r for r in caplog.records if r.__dict__["lynx"][1] == "ingest.failed"]
+        assert record.__dict__["lynx"][2]["item"] == urls[0]
+        assert bool(record.exc_info) is traced
+
+
+@pytest.mark.parametrize(
+    ("body", "stored"),
+    [
+        (page(paragraph("fees")), 1),
+        (f"\ufeff\n  <!-- made by hand -->\n<!DOCTYPE HTML>{page(paragraph('fees'))}", 1),
+        (b"PK\x03\x04 a zip with <html> inside", 0),
+        (b"\xd0\xcf\x11\xe0 an old Word file", 0),
+    ],
+)
+async def test_a_body_without_a_type_must_look_like_html(
+    world: World, body: str | bytes, stored: int
+) -> None:
+    url = world.site.put("/n/untyped", body, "")
+    world.site.notices(url)
+
+    assert await run(world) == summary(new=stored, failed=1 - stored)
 
 
 # --- bad files ----------------------------------------------------------------------------
