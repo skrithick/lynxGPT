@@ -61,7 +61,10 @@ Each board is read in the cheapest way that works, and what worked is remembered
   when it repeats on the third run), or if most titles are advertising.
 - A job is removed after two complete runs without it; a failed or partial run removes nothing. A
   failing board waits longer each time, up to 14 days.
-- The pace is per host, and shared by Workday's customers on one server group (`http.py`).
+- The pace is per host. Companies on the same servers share one: Workday's on one server group, and all
+  of Eightfold's (`http.py`). When a new platform refuses many companies at once, that is what it lacks.
+- When 5 job pages in a row fail, whatever the error, the rest are not asked for: the jobs are kept, and
+  the next run reads their texts.
 - Pages, replies and scripts are not trusted. Scripts run in a process of their own without secrets,
   on a time limit, and reach only their site. That is no OS sandbox: run the worker in its container.
 

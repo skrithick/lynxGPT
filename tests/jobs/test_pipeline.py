@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy import func, select
 
 import jobs.pipeline as pipeline
+from jobs.adapters._board import detail_budget
 from jobs.claude_queue import list_sites
 from jobs.extract import FoundPlatform
 from jobs.listing import Listing
@@ -143,6 +144,19 @@ async def test_a_wrong_lead_to_a_platform_is_dropped(tiers: dict[str, Tier]) -> 
     tiers["browser"] = lambda: listing(2)
     done = await read(site())
     assert (done.method, done.board.platform) == ("browser", None)
+
+
+async def test_refused_job_pages_keep_the_jobs_and_remove_none(tiers: dict[str, Tier]) -> None:
+    def refused() -> Listing:
+        budget = detail_budget.get()
+        assert budget
+        budget.refused = HttpError("HTTP 405 for https://x.com/1", 405)
+        return listing(2)
+
+    tiers["api"] = refused
+    done = await read(site(platform="lever"))
+    assert (done.status, len(done.jobs), done.complete) == ("ok", 2, False)
+    assert "job pages refused: HTTP 405" in (done.reason or "")
 
 
 async def test_a_platforms_own_failure_is_not_for_claude(tiers: dict[str, Tier]) -> None:

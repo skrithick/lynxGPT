@@ -35,7 +35,7 @@ from lynxlib.records.record import InvalidRecord
 from lynxlib.scripts.runtime import error_text
 
 CLAIM_SIZE = 300
-# Boards read at a time from one platform, and from one group of Workday's servers. Some 20 such
+# Boards read at a time from one platform, and from one group of servers (`http.py`). Some 20 such
 # groups have a slow pace each: more boards would only wait in line there, and keep other sites out.
 LANE_SIZE = 24
 CLUSTER_LANE_SIZE = 4
@@ -156,6 +156,8 @@ async def read_board(board: BoardState, known: set[str], tools: Tools) -> BoardR
             if problem := problem_with(listing, cleaned, board, tools.settings):
                 failures.append(f"{name}: {problem}")
                 break
+            if budget.refused:
+                failures.append(f"{name}: job pages refused: {why(budget.refused)}")
             board.fail_streak = 0
             board.last_good_count = len(cleaned.jobs)
             return BoardResult(
@@ -166,7 +168,8 @@ async def read_board(board: BoardState, known: set[str], tools: Tools) -> BoardR
                 started_at=started,
                 finished_at=tools.clock.now(),
                 jobs=cleaned.jobs,
-                complete=listing.complete,
+                # A refused page may have been the only one to say that its job is in India.
+                complete=listing.complete and not budget.refused,
                 more_texts=budget.cut,
             )
     board.fail_streak += 1

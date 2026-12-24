@@ -7,7 +7,7 @@ import re
 from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 
-from jobs.adapters._board import detail_budget, with_facts
+from jobs.adapters._board import GONE, detail_budget, with_facts
 from jobs.extract import (
     JOB_RULES,
     FoundPlatform,
@@ -138,8 +138,10 @@ class Reader(ListingReader):
                 except BlockedError:
                     blocks += 1
                 except HttpError as exc:
-                    if exc.status in (404, 410):  # listed, but already closed
+                    if exc.status in GONE:  # listed, but already closed
                         gone.add(id(record))
+                    else:  # sites refuse with other codes than a 403, too
+                        blocks += 1
                 except FetchError as exc:
                     log.info("jobs.page_failed", "Job page not read", error=str(exc))
             if id(record) in gone or (detail is not None and detail.gone):

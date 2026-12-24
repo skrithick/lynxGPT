@@ -13,7 +13,7 @@ from jobs.adapters import detect, smartrecruiters
 from jobs.adapters._board import DetailBudget, detail_budget
 from jobs.http import open_http
 from jobs.settings import JobSettings
-from lynxlib.fetch import AsyncFetcher, BlockedError, FetchError
+from lynxlib.fetch import AsyncFetcher, FetchError
 
 FIX = Path(__file__).parent / "fixtures"
 LIST = json.loads((FIX / "sr_bosch_list.json").read_text("utf-8"))
@@ -78,8 +78,8 @@ async def test_paging_known_and_probe() -> None:
 async def test_detail_failures() -> None:
     gone = await smartrecruiters.fetch(BOARD, Server(LIST["content"], 404).client(), frozenset())
     assert len(gone.records) == 5 and "description" not in gone.records[0]
-    with pytest.raises(BlockedError):
-        await smartrecruiters.fetch(BOARD, Server(LIST["content"], 403).client(), frozenset())
+    refused = await smartrecruiters.fetch(BOARD, Server(LIST["content"], 403).client(), frozenset())
+    assert len(refused.records) == 5 and "description" not in refused.records[0]
 
 
 async def test_wrong_shape_raises() -> None:

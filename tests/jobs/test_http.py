@@ -35,6 +35,8 @@ def client(statuses: list[int], sleeps: list[float], **kw: Any) -> AsyncFetcher:
     [
         ("a.wd1.myworkdayjobs.com", "wd1.myworkdayjobs.com"),
         ("wd5.myworkdaysite.com", "wd5.myworkdaysite.com"),
+        ("nvidia.eightfold.ai", "eightfold.ai"),
+        ("eightfold.ai.evil.com", None),
         ("www.workday.com", None),
         ("wd1.myworkdayjobs.com.evil.com", None),
     ],
@@ -80,6 +82,45 @@ async def test_the_client_uses_the_apps_settings(monkeypatch: pytest.MonkeyPatch
     settings = JobSettings(jobs_user_agent="Mine/1")
     await open_http(settings, transport=httpx.MockTransport(reply)).get_text("https://a.com")
     assert asked[0].headers["User-Agent"] == "Mine/1"
+
+
+@pytest.mark.parametrize("status", [403, 405, 500])
+async def test_a_site_that_refuses_job_pages_is_left_alone(status: int) -> None:
+    asked = 0
+
+    def reply(_request: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        asked += 1
+        return httpx.Response(200 if asked <= 20 else status, text="page")
+
+    http = open_http(
+        JobSettings(jobs_http_retries=0),
+        intervals={"a.com": 0.001},
+        transport=httpx.MockTransport(reply),
+    )
+    budget = DetailBudget(asyncio.get_running_loop().time() + 60)
+    token = detail_budget.set(budget)
+    pages = await asyncio.gather(*(detail(http.get_text("https://a.com")) for _ in range(300)))
+    detail_budget.reset(token)
+    assert len([p for p in pages if p]) == 20
+    assert asked < 60  # those already on their way, not all 300
+    assert budget.refused is not None
+    assert not budget.cut  # not again within the hour
+
+
+async def test_closed_jobs_and_single_failures_do_not_stop_the_others() -> None:
+    statuses = [404] * 8 + [405, 200] * 6
+    http = open_http(
+        JobSettings(),
+        intervals={"a.com": 0.0},
+        transport=httpx.MockTransport(lambda _r: httpx.Response(statuses.pop(0), text="page")),
+    )
+    budget = DetailBudget(asyncio.get_running_loop().time() + 60)
+    token = detail_budget.set(budget)
+    pages = [await detail(http.get_text("https://a.com")) for _ in range(20)]
+    detail_budget.reset(token)
+    assert len([p for p in pages if p]) == 6
+    assert budget.refused is None
 
 
 async def test_time_over_for_details_keeps_the_job_and_frees_the_host() -> None:

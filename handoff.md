@@ -1,11 +1,11 @@
 # Handoff: the Jobs app, the shared pages and the NITT page
 
-State on 2026-12-24, branch `jobs-app`. It covers everything this branch adds to `main`. How things
+State on 2026-12-24. It covers everything that the branch `jobs-app` added to `main`, and the fix after it. How things
 work is in `docs/`; this file says what changed, why, and what is still open.
 
 ## Read this first
 
-1. **Not merged, and nothing runs on a server yet.** Everything works on a developer's machine only.
+1. **Merged into `main`, and nothing runs on a server yet.** Everything works on a developer's machine only.
 2. **Migration 0004 is new** (12 tables). `uv run lynx db upgrade` applies it. It touches no NITT table.
    Take 0005 for the next one.
 3. **`uv sync` is needed:** one new dependency, `tldextract`. The Jobs app also needs
@@ -66,7 +66,11 @@ uv run python server.py             # http://127.0.0.1:8000
   - Setup, with the task's prompt: "Claude" in `docs/jobs.md`.
 - **Parallel and polite.** Up to 256 boards and 200 requests at once, with a lane per platform and per
   Workday server group, and a pace per host that speeds up while answers are quick and slows at a refusal.
-  Workday refuses more than about 2 requests a second for each server group.
+  Workday refuses more than about 2 requests a second for each server group. Eightfold counts all its
+  companies together: read each at its own pace, some 16 were refused (HTTP 405) in the first full read on the
+  new code. They now share 2 a second; 840 requests in 7 minutes were then all answered.
+- **Refused job pages.** After 5 failures in a row, whatever the error, the rest are left for the next
+  run. The jobs are kept, and none counts as closed.
 - **Batched writes.** Many boards are saved in a few statements. An unchanged job is not written again.
 - **Only jobs in India.** Freshers are tagged. Postings older than a year are left out. A job is removed after two
   complete reads without it, and a listing that shrinks by more than half is not believed at first.
