@@ -17,6 +17,7 @@ from ingest_fakes import (
     geese_hash,
     geese_html,
     geese_pdf,
+    make_pdf,
     page,
     paragraph,
     scan_pdf,
@@ -280,3 +281,18 @@ async def test_five_model_failures_in_a_row_end_the_run(world: World) -> None:
         await run(world)
 
     assert len(world.llm.calls) == 0 and await world.rows(SitePage) == []
+
+
+async def test_a_page_without_text_is_stored_under_its_title(world: World) -> None:
+    titled = world.site.put("/f/Old_Order.pdf", make_pdf(""))
+    untitled = world.site.put("/home/blank/", page("", ""))
+    world.map(titled, untitled)
+    world.key = ""
+
+    assert await run(world) == summary(scraped=2)
+
+    [chunk] = await world.rows(Chunk)
+    assert chunk.content == "Old Order"
+    sent = len(world.llm.calls)
+    assert await run(world) == summary(unchanged=2)
+    assert len(world.llm.calls) == sent

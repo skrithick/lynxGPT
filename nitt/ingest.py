@@ -49,6 +49,7 @@ from lynxlib.fetch import (
     Response,
     prefetch,
 )
+from lynxlib.retrieval import EmbeddedChunk
 from lynxlib.storage import ObjectTooLargeError, StorageError
 from nitt.app import Nitt
 from nitt.models import Notice, NoticeVersion, SitePage
@@ -226,6 +227,17 @@ class _Run:
         text = "\n".join(readings[doc].text for doc in download.docs)
         return (hash_ if complete else INCOMPLETE + hash_), text
 
+    async def chunks(
+        self, heading: str, text: str, title: str, *, reuse: tuple[str, int] | None
+    ) -> list[EmbeddedChunk]:
+        """The text's chunks. An item with no text yet, such as a scan not yet converted, is
+        stored under its heading if it has a title, so that it is among the latest ones."""
+        corpus = self.nitt.corpus
+        chunks = await corpus.embed(heading, text, reuse=reuse)
+        if chunks or not title.strip():
+            return chunks
+        return await corpus.embed("", heading, reuse=reuse)
+
     async def write(self, statement: Update) -> None:
         async with self.nitt.deps.db.session() as s, s.begin():
             await s.execute(statement)
@@ -363,9 +375,10 @@ async def ingest_notices(nitt: Nitt, *, redo_scans: bool = False) -> IngestSumma
             issued = find_date(text)
             key = f"notices/{download.hash}.{download.ext}"
             await nitt.store.put(key, download.raw)
-            chunks = await nitt.corpus.embed(
+            chunks = await run.chunks(
                 notice_heading(title, issued),
                 text,
+                title,
                 reuse=None if notice_id is None else ("notices", notice_id),
             )
             now = run.now()
@@ -451,8 +464,11 @@ async def ingest_site(
             title = download.docs[0].title or url
             key = f"pages/{hashlib.sha256(url.encode()).hexdigest()[:16]}.{download.ext}"
             await nitt.store.put(key, download.raw)
-            chunks = await nitt.corpus.embed(
-                title, text, reuse=None if page_id is None else ("site_pages", page_id)
+            chunks = await run.chunks(
+                title,
+                text,
+                download.docs[0].title,  # not the address that stands in for it
+                reuse=None if page_id is None else ("site_pages", page_id),
             )
             async with nitt.deps.db.session() as s, s.begin():
                 if page_id is None:

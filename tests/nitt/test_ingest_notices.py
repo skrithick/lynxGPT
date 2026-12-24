@@ -40,6 +40,7 @@ from lynxlib.documents import content_hash
 from lynxlib.fetch import FetchError
 from lynxlib.retrieval.models import Chunk
 from lynxlib.storage import StorageError
+from nitt.answers import NEWEST_NOTICES
 from nitt.ingest import IngestSummary, ingest_notices, ingest_site
 from nitt.models import Notice, NoticeVersion, SitePage
 from nitt.rules import NOTICES_URL
@@ -861,3 +862,48 @@ async def test_another_kind_of_failure_does_not_reset_the_count(world: World) ->
         await run(world)
 
     assert world.converted == [*urls[:4], urls[5]]
+
+
+# --- a notice without any text ------------------------------------------------------------
+
+
+async def latest(world: World) -> list[str]:
+    hits = await world.nitt().corpus.leading("notices", order_by=NEWEST_NOTICES, limit=8)
+    return [hit.text for hit in hits]
+
+
+async def test_a_scan_without_text_is_among_the_latest_notices(world: World) -> None:
+    url = world.site.put("/n/Fee%20Order.pdf", make_pdf(""))
+    world.site.notices(url)
+    world.key = ""
+
+    assert await run(world) == summary(new=1)
+    assert await latest(world) == ["Notice: Fee Order"]
+    [notice] = await world.rows(Notice)
+    [version] = await world.rows(NoticeVersion)
+    assert version.text == ""
+    assert notice.current_hash.startswith("incomplete:")
+
+    sent = len(world.llm.calls)
+    assert await run(world) == summary(unchanged=1)
+    assert len(world.llm.calls) == sent
+
+    world.key = "fc-key"
+    assert await run(world) == summary(changed=1)
+    [text] = await latest(world)
+    assert "Converted text of" in text
+    assert len(await world.rows(Chunk)) == 1
+
+
+async def test_a_row_without_chunks_is_not_embedded_again(world: World) -> None:
+    data = make_pdf("")
+    url = world.site.put("/n/old.pdf", data)
+    world.site.notices(url)
+    hash_ = geese_hash(hashlib.sha256(data).hexdigest())
+    await stored_by_geese(world, url, f"incomplete:{hash_}", text="")
+    world.key = ""
+
+    for _ in range(2):
+        assert await run(world) == summary(unchanged=1)
+
+    assert world.llm.calls == [] and await world.rows(Chunk) == []
