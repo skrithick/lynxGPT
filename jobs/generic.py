@@ -7,7 +7,7 @@ import re
 from collections.abc import Iterable
 from collections.abc import Set as AbstractSet
 
-from jobs.adapters._board import GONE, detail_budget, with_facts
+from jobs.adapters._board import GONE, REFUSED_AFTER, detail_budget, with_facts
 from jobs.extract import (
     JOB_RULES,
     FoundPlatform,
@@ -30,7 +30,6 @@ from lynxlib.listing.source import PageSource, Reply
 log = get_logger("jobs.generic")
 
 SAMPLE = 3  # job pages read first, to learn how this site serves them
-MAX_BLOCKS = 3  # refused job pages before the rest are left alone
 ENOUGH_JOBS = 100  # with no total given, a listing this long is kept though it may lack some
 DETAILS_S = 1200.0  # for the job pages of one site; the next run reads the rest
 FACTS = {"job_type": "Job type", "salary_text": "Salary", "experience_level": "Experience"}
@@ -128,13 +127,14 @@ class Reader(ListingReader):
             detail = None
             if loop.time() > until:
                 cut_short()
-            elif blocks < MAX_BLOCKS:
+            elif blocks < REFUSED_AFTER:  # in a row
                 try:
                     source = await self.job(record)
                     page = Page.of(source)
                     if sampling:
                         boards.append(find_platform(page, source.replies))
                     detail = read_job(page, record.get("title"), source.replies)
+                    blocks = 0
                 except BlockedError:
                     blocks += 1
                 except HttpError as exc:

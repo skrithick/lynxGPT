@@ -19,8 +19,8 @@ class JobSettings(BaseConfig):
     jobs_http_retries: int = Field(3, ge=0)
     jobs_boards_parallel: int = Field(256, ge=1)
     jobs_browser_parallel: int = Field(2, ge=1)  # Chromium pages; each takes about 300 MB
-    jobs_board_timeout_s: float = Field(1800.0, gt=0)
-    jobs_details_timeout_s: float = Field(1200.0, gt=0)  # of that, for job pages
+    jobs_board_timeout_s: float = Field(1800.0, gt=0)  # for the list; a script, all of its work
+    jobs_details_timeout_s: float = Field(5400.0, gt=0)  # then for the job pages, on a platform
     jobs_interval_hours: int = Field(24, ge=1)
     jobs_drop_ratio: float = Field(0.5, ge=0, le=1)  # a larger fall in count fails the run
     jobs_misses_to_remove: int = Field(2, ge=1)

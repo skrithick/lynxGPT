@@ -111,6 +111,16 @@ async def test_job_pages_left_when_time_is_up(monkeypatch: pytest.MonkeyPatch) -
     assert budget.cut
 
 
+async def test_a_few_refused_pages_among_good_ones_do_not_stop_the_rest() -> None:
+    numbers = range(1001, 1041)
+    pages: Pages = {f"/jobs/{n}": job(n) for n in numbers}
+    refused = [n for n in numbers if n % 4 == 0]
+    pages |= {f"/jobs/{n}": httpx.Response(403) for n in refused}
+    pages["/jobs"] = f"<ul>{''.join(map(card, numbers))}</ul>"
+    listing = await Site(pages).read()
+    assert sum("description" in r for r in listing.records) == len(numbers) - len(refused)
+
+
 async def test_facts_that_only_a_job_page_gives_go_into_its_text() -> None:
     posting = {"@type": "JobPosting", "title": "Engineer number 1001", "description": LONG,
                "employmentType": "FULL_TIME", "datePosted": "2026-12-01"}  # fmt: skip

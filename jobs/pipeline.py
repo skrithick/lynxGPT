@@ -19,7 +19,7 @@ from jobs.browser import BrowserPool
 from jobs.executor import run_script
 from jobs.extract import FoundPlatform
 from jobs.generic import read_html
-from jobs.http import cluster_of, open_http
+from jobs.http import Servers, open_http
 from jobs.listing import Listing
 from jobs.normalize import CleanJob, clean_record, is_clickbait
 from jobs.registry import claim_boards
@@ -30,7 +30,7 @@ from lynxlib.core.errors import LynxError
 from lynxlib.core.lanes import Lanes
 from lynxlib.db import Database
 from lynxlib.db.batch import BatchWriter
-from lynxlib.fetch import AsyncFetcher, BlockedError, host_of
+from lynxlib.fetch import AsyncFetcher, BlockedError
 from lynxlib.records.record import InvalidRecord
 from lynxlib.scripts.runtime import error_text
 
@@ -38,7 +38,7 @@ CLAIM_SIZE = 300
 # Boards read at a time from one platform, and from one group of servers (`http.py`). Some 20 such
 # groups have a slow pace each: more boards would only wait in line there, and keep other sites out.
 LANE_SIZE = 24
-CLUSTER_LANE_SIZE = 4
+CLUSTER_LANE_SIZE = 8
 MIN_FOR_DROP = 10  # a small board may really lose most of its jobs in a day
 BELIEVE_AFTER = 2  # the same fall seen again after this many failures is real
 MAX_BROKEN = 0.5  # share of records without a title or link, above which the page was misread
@@ -58,6 +58,7 @@ class Tools:
     http: AsyncFetcher
     browser: BrowserPool
     clock: Clock
+    servers: Servers = field(default_factory=Servers)
 
 
 @dataclass
@@ -214,10 +215,10 @@ def _tiers(board: BoardState, known: set[str], tools: Tools) -> list[Tier]:
 async def _read_api(board: BoardState, known: set[str], tools: Tools) -> Listing:
     assert board.platform is not None
     budget = detail_budget.get()
-    if budget:
-        now = asyncio.get_running_loop().time()
-        budget.until = now + tools.settings.jobs_details_timeout_s
-    async with asyncio.timeout(tools.settings.jobs_board_timeout_s):
+    tools.servers.note(board.platform, board.config, board.url)
+    async with asyncio.timeout(tools.settings.jobs_board_timeout_s) as limit:
+        if budget:
+            budget.seconds, budget.board = tools.settings.jobs_details_timeout_s, limit
         return await adapters()[board.platform].fetch(board.config, tools.http, known)
 
 
@@ -238,8 +239,9 @@ async def scrape(
         if on_saved:
             on_saved(r)
 
-    http, browser = open_http(settings), BrowserPool(settings)
-    tools = Tools(settings, http, browser, clock)
+    servers = Servers()
+    http, browser = open_http(settings, servers), BrowserPool(settings)
+    tools = Tools(settings, http, browser, clock, servers)
 
     async def save(batch: Sequence[BoardResult]) -> None:
         await save_results(db, batch, settings, clock.now())
@@ -263,7 +265,7 @@ async def scrape(
                 break
             known = await load_known(db, [b.id for b in boards], now, settings)
             for board in boards:
-                cluster = cluster_of(str(board.config.get("host") or host_of(board.url)).lower())
+                cluster = servers.note(board.platform, board.config, board.url)
                 lanes.put(
                     cluster or board.platform or "own",
                     (board, known.get(board.id, set())),

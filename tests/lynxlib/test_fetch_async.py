@@ -243,6 +243,47 @@ async def test_a_429_holds_back_the_other_hosts_on_the_servers() -> None:
     assert sleeps == []
 
 
+async def test_the_pace_of_shared_servers_adapts_between_its_limits() -> None:
+    shared = SharedPace(group_of, 0.5, 15.0, fastest_s=0.1, intervals={"s2.test": 1.0})
+    now, asked = 0.0, 0
+
+    async def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        asked += 1
+        return httpx.Response(429 if refusing and asked % 2 else 200)
+
+    http = AsyncFetcher(
+        settings(), delay_s=0, shared=shared,
+        transport=httpx.MockTransport(reply), sleep=sleep, monotonic=lambda: now,
+    )  # fmt: skip
+
+    async def pace(host: str, count: int) -> float:
+        """Seconds between the last two of `count` requests, to two hosts in turn."""
+        starts = []
+        for n in range(count):
+            await http.get_text(f"https://{'ab'[n % 2]}.{host}/x")
+            starts.append(now)
+        return starts[-1] - starts[-2]
+
+    refusing = False
+    assert await pace("s1.test", 2) == pytest.approx(0.5, rel=0.02)
+    assert await pace("s1.test", 300) == pytest.approx(0.1)
+    assert await pace("s2.test", 300) == 1.0  # fixed
+    refusing = True
+    await http.get_text("https://a.s1.test/x")
+    refusing = False
+    assert await pace("s1.test", 300) == pytest.approx(0.125)  # the old pace doesn't come back
+    refusing = True
+    for _ in range(20):
+        await http.get_text("https://a.s1.test/x")
+    refusing = False
+    assert await pace("s1.test", 3) == pytest.approx(0.5)  # and never slower than the safe one
+
+
 async def test_a_host_that_answers_quickly_is_read_faster_until_it_refuses() -> None:
     http = client([*[httpx.Response(200)] * 100, 429, 200])
     for _ in range(100):

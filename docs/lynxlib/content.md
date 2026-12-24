@@ -47,7 +47,13 @@ async def read(settings: FetchSettings) -> list[dict[str, object]]:
         delay_s=0.25,  # to begin with; FETCH_DELAY_S if left out
         fastest_s=0.04,  # adapts: faster while a host answers quickly, slower for good at a 429
         intervals={"api.example.org": 1.0},  # fixed, for this host and its subdomains
-        shared=SharedPace(servers, interval_s=0.5, pause_s=15.0),
+        shared=SharedPace(
+            servers,
+            interval_s=0.5,  # known to be safe: the start, and the slowest it gets
+            pause_s=15.0,  # for the whole group after a 429
+            fastest_s=0.15,  # adapts like a host's; left out, the pace stays at interval_s
+            intervals={"old.shops.example": 1.0},  # fixed, for the groups named here
+        ),
         parallel=200,
     )
     try:

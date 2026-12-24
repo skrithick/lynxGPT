@@ -9,7 +9,7 @@ from collections.abc import Set as AbstractSet
 from typing import Any
 from urllib.parse import parse_qsl
 
-from jobs.adapters._board import LOCALE, detail, with_facts
+from jobs.adapters._board import GONE, LOCALE, detail, with_facts
 from jobs.listing import Known, Listing, Record
 from lynxlib.documents import parse_country
 from lynxlib.fetch import AsyncFetcher, FetchError, build, expect, read_pages, split_url
@@ -21,6 +21,8 @@ MANY_PLACES = re.compile(r"\d+ Locations?")  # the list's stand-in for several p
 _HOST = re.compile(r"([\w-]+)\.wd\d+\.myworkdayjobs\.com")
 _SHARED_HOST = re.compile(r"wd\d+\.myworkdaysite\.com")
 _FACET_ID = re.compile(r"[0-9a-f]{32}")  # other query parameters (source=...) would be refused
+
+CLOSED = (403, *GONE)  # "permission denied" is a job closed since; what refuses us is a 429
 
 Facets = dict[str, list[str]]
 
@@ -114,19 +116,19 @@ def india_facets(facets: Any) -> list[tuple[Facets, int]]:
     return [(f, n) for _, f, n in named] + [(f, n) for n, f in places]
 
 
-async def _list(http: AsyncFetcher, api: str, facets: Facets) -> tuple[list[Any], int, Any, bool]:
-    """All postings for the facets, then page 1's total and facets, and whether all were read."""
-    available: list[Any] = []
+async def _list(
+    http: AsyncFetcher, api: str, facets: Facets, first: dict[str, Any]
+) -> tuple[list[Any], bool]:
+    """The postings for the facets, up to the cap, and whether all were read. `first` is page 1."""
 
     async def get(offset: int) -> tuple[list[Any], int]:
-        reply = await _page(http, api, facets, offset)
-        if offset:  # later pages carry no total
-            return reply["jobPostings"], 0
-        available.append(reply.get("facets"))
-        return reply["jobPostings"], expect(reply, "total", int)
+        if not offset:
+            return first["jobPostings"], expect(first, "total", int)
+        # later pages carry no total
+        return (await _page(http, api, facets, offset))["jobPostings"], 0
 
     postings, total, complete = await read_pages(get, PAGE, CAP)
-    return postings, total, available[0], complete
+    return postings, complete and total < CAP
 
 
 def _split_by(available: Any, applied: Facets, expected: int) -> tuple[str, list[dict[str, Any]]]:
@@ -146,16 +148,23 @@ async def _every(
     http: AsyncFetcher, api: str, facets: Facets, expected: int
 ) -> tuple[list[Any], bool]:
     """All postings for the facets, splitting again and again while a query hits the cap."""
-    postings, total, available, complete = await _list(http, api, facets)
+    first = await _page(http, api, facets, 0)
+    total = expect(first, "total", int)
     if total < CAP:
-        return postings, complete
+        return await _list(http, api, facets, first)
     expected = max(expected, total)
-    param, values = _split_by(available, facets, expected)
-    for v in values:
-        more, _ = await _every(http, api, {**facets, param: [v["id"]]}, _count(v))
-        postings += more
-    found = len({str(p.get("externalPath")) for p in postings if isinstance(p, dict)})
-    return postings, bool(values) and found >= expected * COVERED
+    param, values = _split_by(first.get("facets"), facets, expected)
+    parts = await asyncio.gather(
+        *(_every(http, api, {**facets, param: [v["id"]]}, _count(v)) for v in values)
+    )
+    postings = [p for part, _ in parts for p in part]
+    if len(_paths(postings)) < expected * COVERED:  # some have no value to split by
+        postings += (await _list(http, api, facets, first))[0]
+    return postings, bool(values) and len(_paths(postings)) >= expected * COVERED
+
+
+def _paths(postings: list[Any]) -> set[str]:
+    return {str(p.get("externalPath")) for p in postings if isinstance(p, dict)}
 
 
 def _maybe_india(job: dict[str, Any]) -> bool:
@@ -164,7 +173,9 @@ def _maybe_india(job: dict[str, Any]) -> bool:
 
 
 def _with_country(location: str, country: str) -> str:
-    return location if parse_country(location) else f"{location}, {country}"
+    """Names the country unless the place does. "Ennore, TN" alone would be in Tennessee."""
+    same = parse_country(location) == parse_country(country)
+    return location if same else f"{location}, {country}"
 
 
 async def fetch(config: dict[str, Any], http: AsyncFetcher, known: AbstractSet[str]) -> Listing:
@@ -206,7 +217,7 @@ async def fetch(config: dict[str, Any], http: AsyncFetcher, known: AbstractSet[s
             if isinstance(known, Known) and (stored := known.places.get(rec["ats_id"])):
                 rec["location"] = stored
                 return rec
-        reply = await detail(http.get_json(f"{api}{path}"))
+        reply = await detail(http.get_json(f"{api}{path}"), gone=CLOSED)
         info = reply.get("jobPostingInfo") if isinstance(reply, dict) else None
         if not isinstance(info, dict):
             return rec

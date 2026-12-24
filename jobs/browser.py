@@ -52,9 +52,8 @@ class _BrowserReader(Reader):
         tab: RenderedPage,
         *,
         private_hosts: Iterable[str],
-        details_s: float,
     ) -> None:
-        super().__init__(http, url, private_hosts=private_hosts, details_s=details_s)
+        super().__init__(http, url, private_hosts=private_hosts)
         self.tab = tab
         self._plain = True  # job pages can be read without the browser
         # The request for one job's text, that job's number in it, and which of its numbers it is.
@@ -249,7 +248,6 @@ class BrowserPool:
         """`private_hosts` are for tests against a local server."""
         self._private_hosts = tuple(private_hosts)
         self._limit_s = settings.jobs_board_timeout_s
-        self._details_s = settings.jobs_details_timeout_s
         self._pages = PagePool(
             parallel=settings.jobs_browser_parallel,
             user_agent=settings.jobs_user_agent,
@@ -270,9 +268,7 @@ class BrowserPool:
         # become the bottleneck
         async with self._page(url) as tab, asyncio.timeout(self._limit_s):
             await tab.open(url)
-            reader = _BrowserReader(
-                http, url, tab, private_hosts=self._private_hosts, details_s=self._details_s
-            )
+            reader = _BrowserReader(http, url, tab, private_hosts=self._private_hosts)
             return await reader.read((await tab.frames())[0], known)
 
     async def evidence(self, url: str) -> PageSource:

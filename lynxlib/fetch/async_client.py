@@ -6,7 +6,7 @@ import asyncio
 import json as jsonlib
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -25,6 +25,7 @@ from lynxlib.fetch.urls import host_of
 QUICK_S = 2.0  # a slower answer means the host has enough to do
 SLOWEST_DELAY_S = 2.0  # what refusals slow a host down to
 SHARED_PAUSE_CAP_S = 60.0
+SHARED_FASTER, SHARED_SLOWER = 0.99, 1.25  # a group's pace after an answer, after a refusal
 
 
 @dataclass(frozen=True)
@@ -33,11 +34,20 @@ class SharedPace:
 
     A group's requests start `interval_s` apart. A 429 to one host holds back the whole group for
     `pause_s`, twice as long with each further attempt.
+
+    With `fastest_s` this adapts: down to `fastest_s` while the group answers, and up for good at
+    each 429 or 503, but never above `interval_s`, which must be a pace known to be safe.
+    `intervals` fixes the pace of the groups it names.
     """
 
     group_of: Callable[[str], str | None]
     interval_s: float
     pause_s: float
+    fastest_s: float | None = None
+    intervals: Mapping[str, float] = field(default_factory=dict)
+
+    def adapts(self, group: str) -> bool:
+        return self.fastest_s is not None and group not in self.intervals
 
 
 def read_json(response: Response) -> Any:
@@ -89,6 +99,9 @@ class AsyncFetcher:
         self._next: dict[str, float] = {}
         self._gaps: dict[str, float] = {}  # of the hosts whose pace adapts
         self._floors: dict[str, float] = {}
+        self._group_gaps: dict[str, float] = {}  # the same for groups, which can be named as a host
+        self._group_floors: dict[str, float] = {}
+        self._group_slowed: dict[str, float] = {}  # when a group's pace last went up
         self._turn: dict[str, asyncio.Lock] = {}
         self._client = httpx.AsyncClient(
             follow_redirects=True,
@@ -135,27 +148,32 @@ class AsyncFetcher:
             (v for k, v in self._intervals.items() if host == k or host.endswith("." + k)), None
         )
         if fixed is not None:
-            await self._turn_of(host, fixed)
+            await self._turn_of(host, lambda: fixed)
             return None
         used = None
         if self._fastest is None:
-            await self._turn_of(host, self._delay)
+            await self._turn_of(host, lambda: self._delay)
         else:
             self._gaps.setdefault(host, self._delay)
             self._floors.setdefault(host, self._fastest)
-            used = await self._turn_of(host)
+            used = await self._turn_of(host, lambda: self._gaps[host])
         if self._shared and (group := self._shared.group_of(host)):
-            await self._turn_of(group, self._shared.interval_s)
+            await self._turn_of(group, lambda: self._group_gap(group))
         return used
 
-    async def _turn_of(self, key: str, fixed: float | None = None) -> float:
+    def _group_gap(self, group: str) -> float:
+        assert self._shared
+        fixed = self._shared.intervals.get(group, self._shared.interval_s)
+        return self._group_gaps.get(group, fixed)
+
+    async def _turn_of(self, key: str, gap_now: Callable[[], float]) -> float:
         async with self._turn.setdefault(key, asyncio.Lock()):
             now = self._mono()
             start = max(now, self._next.get(key, now))
             while start > now:
                 await self._sleep(start - now)
                 now, start = start, max(start, self._next.get(key, start))  # `_hold` may move it
-            gap = self._gaps[key] if fixed is None else fixed  # as it is now, not when we queued
+            gap = gap_now()  # as it is now, not when we queued
             self._next[key] = start + gap
             return gap
 
@@ -168,6 +186,21 @@ class AsyncFetcher:
                 self._gaps[host] = self._floors[host] = slower
         elif took < QUICK_S:
             self._gaps[host] = max(now * 0.97, self._floors[host])
+
+    def _adapt_group(self, host: str, sent_at: float, refused: bool) -> None:
+        shared = self._shared
+        group = shared.group_of(host) if shared else None
+        if shared is None or shared.fastest_s is None or not group or not shared.adapts(group):
+            return
+        now = self._group_gap(group)
+        if not refused:
+            floor = self._group_floors.get(group, shared.fastest_s)
+            self._group_gaps[group] = max(now * SHARED_FASTER, floor)
+        elif sent_at >= self._group_slowed.get(group, sent_at):
+            # Requests sent before the last slowing may be refused with it; they count once.
+            slower = min(now * SHARED_SLOWER, shared.interval_s)
+            self._group_gaps[group] = self._group_floors[group] = slower
+            self._group_slowed[group] = self._mono()
 
     def _hold(self, host: str, seconds: float, attempt: int) -> None:
         """After a 429: nothing more to the host's group for a while, longer each time."""
@@ -212,6 +245,7 @@ class AsyncFetcher:
                 status = resp.status_code
                 if used is not None:
                     self._adapt(host, used, status in (429, 503), self._mono() - sent)
+                self._adapt_group(host, sent, status in (429, 503))
                 if status != 429 and status < 500:
                     break
                 retry_after = resp.headers.get("Retry-After")

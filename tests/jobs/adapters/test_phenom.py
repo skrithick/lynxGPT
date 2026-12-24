@@ -36,7 +36,7 @@ def server(detail: str, total: int = 1) -> Any:
     def handler(req: httpx.Request) -> httpx.Response:
         if req.url.path == "/widgets":
             body = json.loads(req.content)
-            assert body["selected_fields"] == {"country": ["India", "INDIA"]}
+            assert body["selected_fields"] == {"country": ["India", "INDIA", "IND"]}
             assert (body["country"], body["lang"]) == ("global", "en_global")
             jobs = [JOB] if total else []
             result = {"totalHits": total, "data": {"jobs": jobs}}

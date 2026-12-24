@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +9,7 @@ import httpx
 import pytest
 
 from jobs.adapters import detect, workday
+from jobs.adapters._board import DetailBudget, detail_budget
 from jobs.http import open_http
 from jobs.listing import Known
 from jobs.settings import JobSettings
@@ -121,6 +123,30 @@ async def test_capped_query_is_split() -> None:
     assert res.complete and len(res.records) == 2500
 
 
+async def test_a_query_to_split_is_not_paged_first() -> None:
+    jobs = many(1500) + many(1000, "B", 1500)
+    srv = Server(jobs, [facet("team", ("A", "A", 1500), ("B", "B", 1000))])
+    await workday.fetch(BOARD, client(srv), {f"R{i}" for i in range(2500)})
+    assert len(srv.calls) == 2 + 1500 // 20 + 1000 // 20
+
+
+async def test_closed_jobs_do_not_stop_the_reading_of_texts() -> None:
+    srv = Server(many(300))
+    asked: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return srv(request)
+        asked.append(request.url.path)
+        return httpx.Response(403, json={"errorCode": "S22", "message": "permission denied"})
+
+    budget = DetailBudget(math.inf)
+    token = detail_budget.set(budget)
+    res = await workday.fetch(BOARD, client(reply), frozenset())
+    detail_budget.reset(token)
+    assert len(res.records) == len(asked) == 300 and budget.refused is None
+
+
 async def test_capped_without_a_facet_is_incomplete() -> None:
     known = {f"R{i}" for i in range(2500)}
     res = await workday.fetch(BOARD, client(Server(many(2500))), known)
@@ -164,16 +190,18 @@ async def test_the_job_page_settles_the_country(monkeypatch: pytest.MonkeyPatch)
     assert res.records[0]["location"] == "SALEM RDC - 5639, United States of America"
 
 
+# "TN" and "IN" also are Tennessee and Indiana.
+@pytest.mark.parametrize("place", ["DLF CYBERCITY 12B", "Ennore, TN", "MARKSQUARE, Bengaluru, IN"])
 @pytest.mark.parametrize("known", [frozenset(), frozenset({"R1"})])
 async def test_an_office_name_under_the_india_filter_is_in_india(
-    known: frozenset[str], monkeypatch: pytest.MonkeyPatch
+    known: frozenset[str], place: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    info = {**DETAIL["jobPostingInfo"], "location": "DLF CYBERCITY 12B"}
+    info = {**DETAIL["jobPostingInfo"], "location": place}
     monkeypatch.setitem(DETAIL, "jobPostingInfo", info)
-    jobs = [{"title": "t", "externalPath": "/x_R1", "locationsText": "DLF CYBERCITY 12B"}]
+    jobs = [{"title": "t", "externalPath": "/x_R1", "locationsText": place}]
     srv = Server(jobs, [facet("locationCountry", (INDIA, "India", 1))])
     res = await workday.fetch(BOARD, client(srv), known)
-    assert res.records[0]["location"] == "DLF CYBERCITY 12B, India"
+    assert res.records[0]["location"] == f"{place}, India"
 
 
 async def test_a_filter_that_finds_nothing_gives_way_to_the_next() -> None:

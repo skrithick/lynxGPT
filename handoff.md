@@ -1,6 +1,6 @@
 # Handoff: the Jobs app, the shared pages and the NITT page
 
-State on 2026-12-24. It covers everything that the branch `jobs-app` added to `main`, and the fix after it. How things
+State on 2026-12-25. It covers everything that the branch `jobs-app` added to `main`, and the fix after it. How things
 work is in `docs/`; this file says what changed, why, and what is still open.
 
 ## Read this first
@@ -10,7 +10,7 @@ work is in `docs/`; this file says what changed, why, and what is still open.
    Take 0005 for the next one.
 3. **`uv sync` is needed:** one new dependency, `tldextract`. The Jobs app also needs
    `uv run playwright install chromium`.
-4. **Run one worker only, anywhere.** `lynx jobs worker` starts on all 2,834 boards, on all formatting and
+4. **Run one worker only, anywhere.** `lynx jobs worker` starts on all 2,032 boards, on all formatting and
    on every queued Claude request. It has no small mode. A developer's machine and a server that share
    one database must not both run it.
 5. **NITT has a page now, at `/nitt/`,** and no data. Its owner has to know: `AGENTS.md` used to say that NITT
@@ -35,7 +35,7 @@ uv sync
 uv run playwright install chromium
 cp .env.example .env                # DATABASE_URL, ADMIN_TOKEN, LLM_API_KEYS
 uv run lynx db upgrade
-uv run lynx jobs import             # loads the 2,834 boards; reads none
+uv run lynx jobs import             # loads the 2,032 boards; reads none
 uv run lynx jobs scrape --board cred --board capgemini   # no model
 uv run lynx jobs format --limit 20  # a little Gemini quota
 uv run lynx jobs status             # counts, database size, model calls and tokens of the last day
@@ -66,11 +66,13 @@ uv run python server.py             # http://127.0.0.1:8000
   - Setup, with the task's prompt: "Claude" in `docs/jobs.md`.
 - **Parallel and polite.** Up to 256 boards and 200 requests at once, with a lane per platform and per
   Workday server group, and a pace per host that speeds up while answers are quick and slows at a refusal.
-  Workday refuses more than about 2 requests a second for each server group. Eightfold counts all its
-  companies together: read each at its own pace, some 16 were refused (HTTP 405) in the first full read on the
-  new code. They now share 2 a second; 840 requests in 7 minutes were then all answered.
+  Some platforms count all companies on their servers together, so those share a pace. Workday, by server
+  group: from 2 a second up to 6.7, until it refuses (wd1 bears about 3, wd3 all of it). Eightfold:
+  2 a second. Phenom: 4 a second, as 6.7 were refused after 4 minutes.
 - **Refused job pages.** After 5 failures in a row, whatever the error, the rest are left for the next
-  run. The jobs are kept, and none counts as closed.
+  run. The jobs are kept, and none counts as closed. Workday's 403 on one job means that it is closed.
+- **Time limits.** 30 minutes for a list, then 90 for its texts. Before, both shared one limit, so that
+  Accenture's list used it up and none of its 17,800 jobs got a text.
 - **Batched writes.** Many boards are saved in a few statements. An unchanged job is not written again.
 - **Only jobs in India.** Freshers are tagged. Postings older than a year are left out. A job is removed after two
   complete reads without it, and a listing that shrinks by more than half is not believed at first.
@@ -89,14 +91,24 @@ uv run python server.py             # http://127.0.0.1:8000
 
 ### Boards (`jobs/boards/boards.csv`)
 
-- 2,834 boards. 205 came from checking about 12,900 links of `data_new.zip` for jobs in India.
+- 2,032 boards. 205 came from checking about 12,900 links of `data_new.zip` for jobs in India.
+- Cleaned on 2026-12-25, from 2,834:
+  - 110 second sites of a company that is listed already. The one that is kept up and has the most
+    jobs stayed. Companies with different jobs on two sites (Maersk, Blackstone, Sabre) keep both.
+  - 758 accounts that posted nothing anywhere for over a year, tests, and local employers abroad.
+  - Cognizant's and Infosys's own sites, which have bot protection. A small Workday site of Cognizant's stayed.
+  - Site codes as names ("Eofh" is Tata Capital, "Icfcjb" Honeywell Aerospace) became the companies'.
+  - 68 well-known employers were added, such as EY, Mahindra, HSBC, Nomura and Mercedes-Benz. Capgemini is
+    read from its own feed now, no longer a case for Claude.
+- Large employers that no level could read: IBM, TCS, UBS, ICICI Bank, Airtel, Jio, Tech Mahindra,
+  Persistent, Coforge, McKinsey, NXP, BMW, EPAM, Zepto, Myntra, Nykaa, Delhivery, Juspay.
+  ServiceNow, ADP, BNP Paribas, Schneider Electric and Bajaj Finserv refuse robots.
 - Added on request: Wipro (5,108 jobs in a trial read), HCLTech (10,926), Deloitte (2,548), Zoho (2),
-  Cognizant (blocks us). Google, Amazon, Microsoft, Adobe and NVIDIA are in the list and were read.
+  Cognizant (blocked us, removed since). Google, Amazon, Microsoft, Adobe and NVIDIA are in the list and were read.
 - 16 scrapers written for single sites were **removed** on request: accenture-india, amazon-india,
   apple, arm, atlassian, d-e-shaw-india, ericsson, flipkart, goldman-sachs, google-india, infosys, intuit,
   meta, sap-india, swiggy, synopsys-india. The general levels read most of these sites. Lost by it:
-  Infosys (974 jobs) and SAP (86), which refuse us, and part of Meta (14 of 35).
-- Removed as duplicates: a second Kotak board and the Accenture Workday board.
+  Infosys (974 jobs, removed since) and SAP (86), which refuse us, and part of Meta (14 of 35).
 
 ### Pages
 
@@ -178,8 +190,8 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
    Oracle has had no free machine so far. A retry runs on the owner's computer. Then: upload, build the image,
    put Caddy with HTTPS in front, set `TRUST_PROXY_HEADERS=true`, and start with small steps, not the worker.
 2. **First real request to Claude.** The private repository, its token (it expires in January 2027) and the
-   cloud task exist. The issue trigger, network access and the GitHub App were not verified. Capgemini and Flipkart are
-   good first cases.
+   cloud task exist. The issue trigger, network access and the GitHub App were not verified. Flipkart is a
+   good first case.
 3. **Look at the formatting** of 20 to 200 texts before the rest. A full load is some 79,000 texts, about
    4,000 calls, days on the free quota.
 4. **NITT data:** start with `crawl --max-pages 20` and `ingest-site --max-pages 20`.
@@ -188,11 +200,13 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
 ## Known problems
 
 - Without formatting, skills cannot be searched: search covers titles, employers and places.
-- Accenture did not finish in a 9 minute trial; a real run allows 30. It and Kotak were almost a third of all jobs.
-- Some employers' names are site codes until a text is formatted ("Eofh", "CSB").
+- A scrape from nothing should take 65 to 80 minutes (worked out from measured paces, not yet run). Two
+  groups of servers decide it: Accenture, 17,800 jobs at 5 a second, and the 242 companies on Workday's
+  wd1, 10,600 requests at about 3 a second. The rest should be done after some 35 minutes. A scrape on top
+  of what is stored opens only new jobs and takes about 20 minutes.
 - Google's texts can start with a stray letter ("XNote:"), from an icon on its page.
 - A few jobs abroad of Meta and Synopsys are taken for India.
-- Some sites refuse us (Netflix, NetApp, Infosys, SAP, Cognizant, TCS). AMD did not answer at all.
+- Some sites refuse us (Netflix, NetApp, SAP, TCS). AMD did not answer at all.
 - About half of Kotak's jobs and most of Fortis, Startek, Aster and Havells have no text at the source.
 - `uv run pytest` over everything stops at once: `tests/lynxlib/test_cli.py` and `tests/nitt/test_cli.py` have the
   same name. That was so before this branch. Run `tests/lynxlib`, `tests/nitt` and `tests/jobs` one by one.
@@ -200,9 +214,9 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
 
 ## Checks
 
-On this branch, with `main` as of 2026-12-24 (`e9fdf6e`) in it:
+On 2026-12-25:
 
 - `ruff check`, `ruff format --check` and `mypy` (strict) pass.
-- All tests pass: 2,553 in `tests/lynxlib`, 464 in `tests/nitt`, 584 in `tests/jobs`. Skipped: 0.
+- All tests pass: 2,557 in `tests/lynxlib`, 464 in `tests/nitt`, 598 in `tests/jobs`. Skipped: 0.
 - The pages were clicked through in a browser with made-up data, at desktop and phone size. The real server
   serves them all. Real jobs and real NITT answers were not looked at in the new design.

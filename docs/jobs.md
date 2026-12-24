@@ -61,10 +61,13 @@ Each board is read in the cheapest way that works, and what worked is remembered
   when it repeats on the third run), or if most titles are advertising.
 - A job is removed after two complete runs without it; a failed or partial run removes nothing. A
   failing board waits longer each time, up to 14 days.
-- The pace is per host. Companies on the same servers share one: Workday's on one server group, and all
-  of Eightfold's (`http.py`). When a new platform refuses many companies at once, that is what it lacks.
+- The pace is per host. Companies on the same servers share one: Workday's on one server group, all of
+  Eightfold's, and all of Phenom's (`http.py`). Workday's groups speed up until they refuse; the other two
+  have a fixed pace. When a new platform refuses many companies at once, that is what it lacks.
 - When 5 job pages in a row fail, whatever the error, the rest are not asked for: the jobs are kept, and
-  the next run reads their texts.
+  the next run reads their texts. A page that is gone (404, 410, Workday's 403) is a closed job, not a
+  failure.
+- A list has 30 minutes. The texts have 90 minutes more, counted from the first job page.
 - Pages, replies and scripts are not trusted. Scripts run in a process of their own without secrets,
   on a time limit, and reach only their site. That is no OS sandbox: run the worker in its container.
 
@@ -173,6 +176,9 @@ things or to watch usage. Stop the worker first: it does every step by itself.
 
 - **A company:** add `slug,company,url,,` to `jobs/boards/boards.csv`, then `import` and
   `scrape --board SLUG`. Known platforms are recognised by the URL.
+- **One site per company.** Many have a careers page (Phenom, Eightfold) in front of a Workday or Oracle
+  site with the same jobs. List the one that is kept up and has the most jobs. When they are equal, take
+  the one on faster servers: Workday's wd1 and wd5 and all of Eightfold are the slowest.
 - **A platform:** one file in `jobs/adapters/`, found by itself; `jobs/adapters/__init__.py` states the
   contract and `lever.py` is the shortest example. Raise when a reply is no listing: an empty one
   means "no jobs", and two of those remove the board's jobs. Test it with recorded replies.

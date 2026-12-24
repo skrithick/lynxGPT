@@ -18,6 +18,7 @@ from lynxlib.fetch import AsyncFetcher, build, expect, read_pages, split_url
 PAGE = 100
 CAP = 10_000  # bounds a nonsense total
 MARKER = "phApp.ddo = "
+INDIA = ["India", "INDIA", "IND"]  # each site has one spelling, matched letter by letter
 _SEARCH_PATH = re.compile(r"(.*/(?:global|[a-z]{2})/[a-z]{2})/search-results/?")
 
 
@@ -37,7 +38,7 @@ async def _search(
         "from": offset,
         "size": size,
         "jobs": True,
-        "selected_fields": {"country": ["India", "INDIA"]},  # matched letter by letter
+        "selected_fields": {"country": INDIA},
     }
     segs = [s for s in parts.path.split("/") if s]
     if len(segs) >= 2:

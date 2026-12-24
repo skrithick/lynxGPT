@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from jobs.adapters._board import DetailBudget, detail, detail_budget
-from jobs.http import CLUSTER_INTERVAL_S, CLUSTER_PAUSE_S, cluster_of, open_http
+from jobs.http import CLUSTER_INTERVAL_S, CLUSTER_PAUSE_S, Servers, cluster_of, open_http
 from jobs.settings import JobSettings
 from lynxlib.fetch import AsyncFetcher
 
@@ -35,8 +35,6 @@ def client(statuses: list[int], sleeps: list[float], **kw: Any) -> AsyncFetcher:
     [
         ("a.wd1.myworkdayjobs.com", "wd1.myworkdayjobs.com"),
         ("wd5.myworkdaysite.com", "wd5.myworkdaysite.com"),
-        ("nvidia.eightfold.ai", "eightfold.ai"),
-        ("eightfold.ai.evil.com", None),
         ("www.workday.com", None),
         ("wd1.myworkdayjobs.com.evil.com", None),
     ],
@@ -82,6 +80,38 @@ async def test_the_client_uses_the_apps_settings(monkeypatch: pytest.MonkeyPatch
     settings = JobSettings(jobs_user_agent="Mine/1")
     await open_http(settings, transport=httpx.MockTransport(reply)).get_text("https://a.com")
     assert asked[0].headers["User-Agent"] == "Mine/1"
+
+
+def test_a_customers_own_domain_shares_the_pace_of_its_platform() -> None:
+    servers = Servers()
+    assert servers.note("eightfold", {"host": "jobs.ericsson.com"}, "https://x.com") == "eightfold"
+    phenom = {"base": "https://careers.roche.com/global/en"}
+    assert servers.note("phenom", phenom, "https://roche.com/jobs") == "phenom"
+    assert servers.note("workday", {"host": "a.wd1.myworkdayjobs.com"}, "") == (
+        "wd1.myworkdayjobs.com"
+    )
+    assert servers.note("lever", {"slug": "a"}, "https://jobs.lever.co/a") is None
+    assert servers.of("careers.roche.com") == "phenom"
+    assert servers.of("jobs.lever.co") is None
+
+
+async def test_the_time_for_job_pages_starts_with_the_first_one() -> None:
+    async def page() -> str:
+        await asyncio.sleep(0.01)
+        return "page"
+
+    async with asyncio.timeout(0.05) as board:
+        budget = DetailBudget(0, seconds=30, board=board)  # `until` alone would be over
+        token = detail_budget.set(budget)
+        try:
+            assert await detail(page()) == "page"
+            until = budget.until
+            await asyncio.sleep(0.08)  # the limit for the list is no longer the board's
+            assert await detail(page()) == "page"
+        finally:
+            detail_budget.reset(token)
+    assert budget.until == until > asyncio.get_running_loop().time()
+    assert not budget.cut
 
 
 @pytest.mark.parametrize("status", [403, 405, 500])
