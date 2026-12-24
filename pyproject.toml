@@ -30,6 +30,7 @@ lynx = "lynxlib.cli:main"
 
 [project.entry-points."lynx.commands"]
 db = "lynxlib.db.migrate:register"
+nitt = "nitt.cli:register"
 
 [project.optional-dependencies]
 browser = [
