@@ -145,10 +145,16 @@ def _attachments(nitt: Nitt, fetcher: Fetcher, html: str) -> list[Document]:
     return [read[url] for url in links if url in read]
 
 
-def _converted_key(doc: Document) -> str:
-    # A scan goes by its file. A page to render goes by its address too: pages built by
-    # JavaScript can have the same local text.
-    parts = (doc.fingerprint,) if doc.convert == "ocr" else (doc.url, "\n", doc.fingerprint)
+def _converted_key(doc: Document, max_pages: int = 0) -> str:
+    # A scan goes by its file, and by the page cap it was read under, so that lifting the cap reads
+    # it whole. A page to render goes by its address too: pages built by JavaScript can have the
+    # same local text.
+    if doc.convert != "ocr":
+        parts: tuple[str, ...] = (doc.url, "\n", doc.fingerprint)
+    elif max_pages:
+        parts = (doc.fingerprint, f"\nfirst {max_pages} pages")
+    else:
+        parts = (doc.fingerprint,)
     return f"converted/{content_hash(*parts)}.md"
 
 
@@ -172,10 +178,13 @@ class _Run:
         could not be read in `GIVE_UP_AFTER` runs is not sent again."""
         if doc.convert is None:
             return Reading(doc.text, complete=True)
-        key = _converted_key(doc)
+        key = _converted_key(doc, self.nitt.deps.settings.firecrawl_max_pages)
         if key in self.refused:  # once a run, however many items share the document
             return Reading(doc.text, complete=False)
-        saved = await self.nitt.store.get(key)
+        # A conversion of the whole document serves under a cap too.
+        saved = await self.nitt.store.get(_converted_key(doc))
+        if saved is None and key != _converted_key(doc):
+            saved = await self.nitt.store.get(key)
         if saved is not None:
             return Reading(saved.decode("utf-8", errors="replace"), complete=True)
         tally = f"{key.removesuffix('.md')}.failures"

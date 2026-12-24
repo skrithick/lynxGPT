@@ -214,6 +214,7 @@ class World:
         self.key = "fc-key"
         self.ocr: list[dict[str, Any]] = []  # what Firecrawl was asked
         self.ocr_status: dict[str, int] = {}  # URLs that Firecrawl answers with an error
+        self.max_pages = 0  # FIRECRAWL_MAX_PAGES
         self.sitemap = tmp_path / "sitemap.json"
         self.threshold = "low"
 
@@ -226,7 +227,9 @@ class World:
         self.ocr.append(body)
         if body["url"] in self.ocr_status:
             return httpx.Response(self.ocr_status[body["url"]])
-        markdown = f"Converted text of {body['url']}. " * 5
+        cap = body.get("parsers", [{}])[0].get("maxPages")
+        read = f"Text of the first {cap} pages" if cap else "Converted text"
+        markdown = f"{read} of {body['url']}. " * 5
         return httpx.Response(200, json={"data": {"markdown": markdown}})
 
     def nitt(self) -> Nitt:
@@ -234,6 +237,7 @@ class World:
             database_url="postgresql+asyncpg://nobody:x@127.0.0.1:1/none",
             firecrawl_api_key=self.key,
             firecrawl_requests_per_minute=0,
+            firecrawl_max_pages=self.max_pages,
             fetch_retries=0,
             crawl_threshold=self.threshold,
             storage_bucket="files",

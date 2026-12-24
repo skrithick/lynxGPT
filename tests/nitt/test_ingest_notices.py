@@ -761,3 +761,49 @@ async def test_a_dead_list_gives_no_notices(world: World) -> None:
     world.site.put(NOTICES_URL, page("<p>No page found</p>"))
 
     assert await run(world) == summary()
+
+
+# --- a page cap ---------------------------------------------------------------------------
+
+
+async def test_a_scan_converted_under_a_page_cap_is_converted_whole_once_it_is_lifted(
+    world: World,
+) -> None:
+    data = scan_pdf("forty two pages")
+    url = world.site.put("/n/long.pdf", data)
+    world.site.notices(url)
+    world.max_pages = 10
+    assert await run(world) == summary(new=1)
+    assert (await world.rows(NoticeVersion))[0].text.startswith("Text of the first 10 pages")
+
+    world.max_pages = 0
+    assert await run(world) == summary(unchanged=1)
+    assert await run(world, redo_scans=True) == summary(changed=1)
+    [first, second] = await world.rows(NoticeVersion)
+    assert (second.version_no, first.content_hash) == (2, second.content_hash)
+    assert second.text.startswith("Converted text of")
+    assert f"converted/{content_hash(hashlib.sha256(data).hexdigest())}.md" in world.bucket.objects
+
+    paid = (len(world.ocr), len(world.llm.calls))
+    assert await run(world, redo_scans=True) == summary(unchanged=1)
+    assert (len(world.ocr), len(world.llm.calls)) == paid == (2, paid[1])
+
+
+async def test_a_cap_set_later_still_uses_a_whole_conversion(world: World) -> None:
+    scans(world, 1)
+    await run(world)
+
+    world.max_pages = 10
+    assert await run(world, redo_scans=True) == summary(unchanged=1)
+    assert len(world.ocr) == 1
+
+
+async def test_a_capped_scan_that_cannot_be_read_is_given_up_too(world: World) -> None:
+    [url] = scans(world, 1)
+    world.max_pages = 10
+    world.ocr_status[url] = 400
+
+    for _ in range(4):
+        await run(world)
+
+    assert len(world.ocr) == 3
