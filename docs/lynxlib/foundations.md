@@ -190,14 +190,16 @@ def main() -> None:
   `app.mount("/ui", Pages(SHARED))`. No build step: a page links `/ui/base.css` and its script
   imports from the modules.
   - `base.css`: colours for light and dark, type, buttons, inputs, pills, cards, `.alert`, `.prose`,
-    the bar on top (`.bar`, `.sections`), side sheets (`dialog.side`) and the sign-in screen.
+    the navigation (`.rail` with `.brand`, `nav` and `.tools`: on the left of a wide screen, on top of
+    a small one), side sheets (`dialog.side`) and the sign-in screen (`.welcome`).
   - `dom.js`: `el`, `icon`, `day`, `ago`, `count`, `webUrl` and `markdown(text, cite)`. They put text
     from an API on the page only as text. Never use `innerHTML`.
   - `session.js`: `request(path, options)` calls `/api/<path>` with the person's token;
     `startSession(began, ended)` runs the sign-in form. It needs the elements with the ids it looks
     up (`account-form`, `email`, `password`, `sign-out` and so on), and `/api/auth`. A page that
     needs no sign-in uses `request` alone.
-  - `icons.svg`, `favicon.svg` and the two fonts.
+  - `icons.svg` (20 x 20, used through `icon(name)`), `chevron.svg` for selects, `favicon.svg` and the two
+    fonts.
 - uvicorn needs `proxy_headers=False`, or a caller can choose its own IP address and escape the
   limits, and `log_config=None`, or it replaces the JSON logs. Behind a proxy set
   `TRUST_PROXY_HEADERS=true`.

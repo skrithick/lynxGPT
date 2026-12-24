@@ -145,7 +145,7 @@ function row(site, actionable) {
       el("p", { class: "meta" }, [
         site.fail_streak ? `${count(site.fail_streak)} ${site.fail_streak === 1 ? "failure" : "failures"} in a row` : "",
         when ? `last run ${when}` : "",
-      ].filter(Boolean).join(" · "))),
+      ].filter(Boolean).join(", "))),
     el("div", { class: "row-actions" }, actionable && [
       button(state === "failed" ? "Send again" : "Send to Claude", "send", () => send({ slugs: [site.slug] })),
       button("Dismiss", "dismiss", () => askDismiss([site.slug], site.company || site.slug)),

@@ -199,11 +199,11 @@ function card(job) {
     el("div", null,
       el("a", { class: "title", href: jobHref(job.id), "data-job": job.id }, job.title || "Untitled role"),
       el("p", { class: "company" }, job.company),
-      el("p", { class: "where" }, [places(job), mode].filter(Boolean).join(" · ")),
+      el("p", { class: "where" }, el("span", null, places(job)), el("span", { class: "when" }, posted(job))),
       el("p", { class: "meta" },
-        pay && el("span", { class: "tag" }, pay),
+        pay && el("span", { class: "pay" }, pay),
         level && el("span", { class: "tag neutral" }, level),
-        el("span", { class: "when" }, posted(job)))));
+        mode && el("span", { class: "tag neutral" }, mode))));
 }
 
 async function copy(text) {
@@ -645,16 +645,17 @@ function renderJob(job) {
   const similar = (job.similar ?? []).map((other) =>
     el("li", null,
       el("a", { href: jobHref(other.id), "data-job": other.id }, other.title || "Untitled role"),
-      el("span", null, [other.company, places(other), salary(other)].filter(Boolean).join(" · "))));
+      el("span", null, [other.company, places(other), salary(other)].filter(Boolean).join(", "))));
 
   $("#job").replaceChildren(
     el("header", { class: "job-head" },
-      initials(job.company),
-      el("div", null,
-        el("h2", { id: "job-title", tabindex: "-1" }, job.title || "Untitled role"),
-        el("p", null, el("span", { class: "company" }, job.company),
-          el("span", { class: "when" }, job.is_active === false ? " · No longer listed" : "", ` · ${posted(job)}`)))),
-    facts.length && el("dl", { class: "facts" }, facts.map(([term, value]) => el("div", null, el("dt", null, term), el("dd", null, value)))),
+      el("div", { class: "who" }, initials(job.company),
+        el("div", null,
+          el("p", { class: "company" }, job.company),
+          el("p", { class: "when" }, [job.is_active === false && "No longer listed", posted(job)].filter(Boolean).join(". ")))),
+      el("h2", { id: "job-title", tabindex: "-1" }, job.title || "Untitled role"),
+      facts.length && el("dl", { class: "facts" }, facts.map(([term, value]) =>
+        el("div", { class: term === "Salary" && "salary" }, el("dt", null, term), el("dd", null, value))))),
     skills.length ? el("ul", { class: "tags", "aria-label": "Skills" }, skills) : "",
     el("div", { class: "description prose" },
       job.description ? markdown(job.description)
@@ -759,7 +760,7 @@ async function loadStats() {
       `${count(stats.jobs)} jobs at ${count(stats.companies)} companies`,
       stats.added_today ? `${count(stats.added_today)} new today` : "",
       stats.synced_at && ago(stats.synced_at) ? `updated ${ago(stats.synced_at)}` : "",
-    ].filter(Boolean).join(" · ");
+    ].filter(Boolean).join(", ");
   } catch {
     // the header line is optional
   }

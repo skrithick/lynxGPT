@@ -15,30 +15,20 @@
 <body>
   <div id="progress" aria-hidden="true"></div>
   <a class="skip" href="#results-heading">Skip to results</a>
-  <header class="bar">
-    <div class="wrap">
-      <a class="brand" href="./">Lynx</a>
-      <nav class="sections" aria-label="Sections">
-        <a href="./" aria-current="page">Jobs</a>
-        <a href="/nitt/">NITT</a>
-      </nav>
-      <div id="signed-in" class="tools" hidden>
-        <form id="search" class="search" role="search" autocomplete="off">
-          <label class="sr" for="q">Search jobs by title, company, skill or city</label>
-          <svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#search"/></svg>
-          <input id="q" type="search" name="q" role="combobox" aria-autocomplete="list" aria-expanded="false"
-            aria-controls="suggestions" placeholder="Title, company, skill or city" maxlength="200"
-            spellcheck="false" enterkeyhint="search">
-          <ul id="suggestions" role="listbox" aria-label="Suggestions" hidden></ul>
-        </form>
-        <button type="button" id="open-trackers" class="ghost" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#bell"/></svg>Trackers</button>
-        <button type="button" id="sign-out" class="ghost">Sign out</button>
-      </div>
+  <header class="rail">
+    <a class="brand" href="./">Lynx</a>
+    <nav aria-label="Sections">
+      <a href="./" aria-current="page"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#briefcase"/></svg>Jobs</a>
+      <a href="/nitt/"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#book"/></svg>NITT</a>
+    </nav>
+    <div id="signed-in" class="tools" hidden>
+      <button type="button" id="open-trackers" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#bell"/></svg>Trackers</button>
+      <button type="button" id="sign-out"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#leave"/></svg>Sign out</button>
     </div>
   </header>
   <noscript><p class="alert">This page needs JavaScript.</p></noscript>
 
-  <main id="account" class="wrap welcome" hidden>
+  <main id="account" class="welcome" hidden>
     <div class="pitch">
       <h1>Jobs in India, straight from company career pages.</h1>
       <p class="lead">One search over the openings companies publish on their own sites. You apply there, not here.</p>
@@ -48,7 +38,7 @@
         <li><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#bell"/></svg>Save a search as a tracker to hear about new jobs</li>
       </ul>
     </div>
-    <div class="card signin">
+    <div class="signin">
       <h2 id="account-title">Sign in</h2>
       <p id="account-problem" class="alert" role="alert" hidden></p>
       <form id="account-form" class="login">
@@ -63,8 +53,17 @@
     </div>
   </main>
 
-  <main id="app" class="wrap" hidden>
-    <div class="filterbar">
+  <main id="app" hidden>
+    <div class="toolbar">
+      <form id="search" class="search" role="search" autocomplete="off">
+        <label class="sr" for="q">Search jobs by title, company, skill or city</label>
+        <svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#search"/></svg>
+        <input id="q" type="search" name="q" role="combobox" aria-autocomplete="list" aria-expanded="false"
+          aria-controls="suggestions" placeholder="Search by role, company, skill or city" maxlength="200"
+          spellcheck="false" enterkeyhint="search">
+        <ul id="suggestions" role="listbox" aria-label="Suggestions" hidden></ul>
+        <button type="submit" class="anchor">Search</button>
+      </form>
       <div class="quick" role="group" aria-label="Filters">
         <button type="button" id="fresher" class="pill" aria-pressed="false">Freshers</button>
         <select id="add-city" class="pill" aria-label="City"></select>
@@ -96,9 +95,9 @@
           <option value="30">Last month</option>
         </select>
         <button type="button" id="add-filter" class="pill" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#filter"/></svg>More filters</button>
+        <button type="button" id="clear-filters" class="link" hidden>Clear filters</button>
+        <button type="button" id="save-search" class="ghost" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#bell"/></svg>Track this search</button>
       </div>
-      <button type="button" id="clear-filters" class="link" hidden>Clear all</button>
-      <button type="button" id="save-search" class="link" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#bell"/></svg>Track this search</button>
       <div id="popover" role="dialog" aria-label="Filters" hidden><div id="facets"></div></div>
       <ul id="chips" class="chips" aria-label="Active filters" hidden></ul>
     </div>
@@ -118,11 +117,11 @@
         <p id="corrected" class="stats corrected" hidden></p>
         <div id="problem" class="alert" role="alert" hidden></div>
         <ul id="results" class="results"></ul>
-        <div id="empty" class="empty card" hidden></div>
+        <div id="empty" class="empty" hidden></div>
         <nav id="pager" class="pager" aria-label="Pages" hidden></nav>
         <p id="stats" class="stats total"></p>
       </section>
-      <section id="detail" class="card detail" aria-label="Job">
+      <section id="detail" class="detail" aria-label="Job">
         <div id="job-sheet" class="sheet">
           <div class="sheet-bar">
             <button type="button" id="close-job" class="ghost"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#close"/></svg>Close</button>

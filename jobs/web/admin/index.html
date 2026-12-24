@@ -14,21 +14,25 @@
 </head>
 <body>
   <div id="progress" aria-hidden="true"></div>
-  <header class="bar">
-    <div class="wrap">
-      <a class="brand" href="../">Lynx</a>
-      <span class="tag neutral">Admin</span>
-      <button type="button" id="sign-out" class="ghost" hidden>Forget token</button>
+  <header class="rail">
+    <a class="brand" href="../">Lynx</a>
+    <nav aria-label="Sections">
+      <a href="../"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#briefcase"/></svg>Jobs</a>
+      <a href="/nitt/"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#book"/></svg>NITT</a>
+      <a href="./" aria-current="page"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#settings"/></svg>Admin</a>
+    </nav>
+    <div class="tools">
+      <button type="button" id="sign-out" hidden><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#leave"/></svg>Forget token</button>
     </div>
   </header>
 
-  <main class="wrap admin">
+  <main class="admin">
     <h1>Sites needing a scraper</h1>
     <p class="lead">The normal scraper and the browser scraper both failed on these. Claude writes a scraper for the ones that are sent.</p>
     <noscript><p class="alert">This page needs JavaScript.</p></noscript>
     <p id="problem" class="alert" role="alert" hidden></p>
 
-    <form id="login" class="card signin login" hidden>
+    <form id="login" class="card token login" hidden>
       <h2>Admin sign-in</h2>
       <label for="token">Admin token</label>
       <input id="token" type="password" required autocomplete="off" spellcheck="false" aria-describedby="token-hint">

@@ -1,8 +1,9 @@
 # Design guide for the web pages
 
 Colours, type, spacing, controls and motion are from the team's Figma file "lynx" (boards 01-08), read
-on 2026-12-23. The layouts are the owner's choice of 2026-12-24, and differ from the boards on purpose:
-the table of jobs was hard to scan. What is shared is in `lynxlib/web/ui/`; `jobs/web/` and `nitt/web/`
+on 2026-12-23 and again for the redesign of 2026-12-24. The boards show parts, not whole pages: how the
+parts are put together is ours. The table of jobs on the boards became a list, because the open job stands
+beside it. What is shared is in `lynxlib/web/ui/`; `jobs/web/` and `nitt/web/`
 hold only their own.
 
 ## Colour
@@ -18,6 +19,10 @@ hold only their own.
 | Accent container (selected pills, chips, tags) | Pale Teal `#D4F5EE`, ink text | Teal Container `#005048`, ink text |
 | Error | `#B3261E`, tint `#FFEDEA` | `#FFB4AA`, container `#910809` |
 
+| Band (the dark block, see Layout) | Midnight `#102639`, white text | `#1D3246`, ink text |
+| Anchor (the second strong button: Search) | Midnight | Teal Accent |
+
+The values are variables in `lynxlib/web/ui/base.css`; pages use the variables, never a value.
 No pure black, no gradients, no shadows except a faint one under open menus.
 
 ## Type
@@ -38,8 +43,9 @@ Space Grotesk for titles, Inter for reading and labels, no monospace anywhere.
 - Radius: 6 px tags, switches, citations; 8 px buttons, inputs, cards; 10 px menus and popovers. Pills (fully round) are
   only for scope and filters.
 - Focus: 2 px solid accent outline, 2 px offset.
-- Icons: 20 x 20 grid, 1.75 px stroke, round caps (search, filter, jobs, external, chevron, overflow, close, check, error, settings, arrow).
-- Content is at most 1280 px wide, with 32 px side margins (16 px on a phone).
+- Icons are the paths exported from Figma, in `icons.svg`: 20 x 20 grid, round caps. Only `left`, `right`, `send` and
+  `leave` are not on the boards; they are drawn on the same grid.
+- Panes run from edge to edge and are divided by hairlines. Cards are for things that stand alone: an answer, a tracker.
 
 ## Controls
 | | Default | Hover | Pressed | Disabled | Error |
@@ -54,19 +60,24 @@ Space Grotesk for titles, Inter for reading and labels, no monospace anywhere.
 - **Switch**: 44 x 24, radius 6, square-ish thumb.
 
 ## Layout
-- **Bar on top**: brand, the sections Jobs and NITT, and on Jobs the search field, Trackers and Sign out.
-- **Filters**: one row of pills, always there: Freshers, City, Experience, Minimum pay, Any date, More
-  filters. A set one is filled. Chosen cities, companies and the like are chips below it.
-- **Jobs**: cards on the left, the open job on the right; each scrolls on its own. The first job is
-  open until one is chosen. Under 1001 px there are only cards, and a job opens as a side sheet.
-- **Job card**: company initials, title, company, places and work mode, then pay and level as tags and
-  the date. What is not known is left out: no "Unlisted".
+- **Rail**: brand, sections, and on Jobs Trackers and Sign out. On the left with labels from 1360 px, narrow with
+  small labels from 1001 px, and a bar on top below that.
+- **Band**: each page has one dark block, for what matters most there: the promise when signing in, the open job's
+  title and pay, "Ask about NIT Trichy", the counts on the admin page. Never two on one screen.
+- **Search and filters**: the search field with its button, and below it one row of pills: Freshers, City, Experience,
+  Minimum pay, Any date, More filters. A set one is filled. Chosen cities, companies and the like are chips below.
+- **Jobs**: the list on the left, the open job on the right; each scrolls on its own. The first job is
+  open until one is chosen. Under 1001 px there is only the list, and a job opens as a side sheet.
+- **Job row**: company initials, title, company, places and date, then pay, and level and work mode as tags. The open
+  one has the accent container. What is not known is left out: no "Unlisted".
 - **Company initials** stand in for logos. Real ones would come from another host, which the
   Content-Security-Policy refuses and which would learn what people look at.
-- **Signing in**: what the site does on the left, the form in a card on the right.
-- **Admin**: four tiles with the number of sites in each state, which also choose the list.
+- **Signing in**: what the site does on the left, the form on the right.
+- **Admin**: the number of sites in each state, in the band, which also chooses the list.
 - **NITT**: the chat on the left with the question box below it, the notices on the right, and a notice as
-  a side sheet. A citation in an answer is a small numbered link; the sources are listed under it.
+  a side sheet. An answer is a card with its question as the title and the number of sources; `[1]` in the text
+  is a link, and the sources stand side by side under it.
+- Facts are not strung together with middle dots: use a tag, a column or a comma.
 
 ## Motion
 | | Motion | With reduced motion |

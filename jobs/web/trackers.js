@@ -42,7 +42,7 @@ function describe(tracker) {
     tracker.experience_level,
     tracker.min_salary !== null && `from ₹${count(tracker.min_salary)} a year`,
     tracker.remote !== null && (tracker.remote ? "Remote" : "Not remote"),
-  ].filter(Boolean).join(" · ");
+  ].filter(Boolean).join(", ");
 }
 
 let apply = () => {}; // shows the search a tracker stands for

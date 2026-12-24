@@ -23,12 +23,16 @@ function fit() {
   question.style.height = `${Math.min(question.scrollHeight + 2, 160)}px`;
 }
 
+/** "nitt.edu/home/library": where a link leads, without the parts that say nothing. */
+const address = (href) => href.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+
 function sourceList(sources) {
   return el("ol", { class: "sources", "aria-label": "Sources" }, sources.map(({ type, title, url }, i) => {
     const href = webUrl(url);
     const inside = [
-      el("span", { class: "n" }, String(i + 1)),
-      el("span", { class: "name" }, title || href || "Untitled"),
+      el("span", { class: "cite" }, `[${i + 1}]`),
+      el("span", { class: "text" }, el("span", { class: "name" }, title || href || "Untitled"),
+        href && el("span", { class: "stats" }, address(href))),
       el("span", { class: "tag neutral" }, type === "notice" ? "Notice" : "Website"),
     ];
     return el("li", null, href
@@ -43,17 +47,20 @@ function showAnswer(box, { answer, sources }) {
     if (!sources[n - 1]) return null;
     const name = `Source ${n}: ${sources[n - 1].title}`;
     return href
-      ? el("a", { class: "cite", href, target: "_blank", rel: "noopener noreferrer", title: name, "aria-label": name }, String(n))
-      : el("span", { class: "cite", title: name }, String(n));
+      ? el("a", { class: "cite", href, target: "_blank", rel: "noopener noreferrer", title: name, "aria-label": name }, `[${n}]`)
+      : el("span", { class: "cite", title: name }, `[${n}]`);
   };
-  box.replaceChildren(el("div", { class: "prose" }, markdown(answer, cite)), sources.length ? sourceList(sources) : "");
+  box.replaceChildren(el("div", { class: "prose" }, markdown(answer, cite)),
+    ...(sources.length ? [el("h3", { class: "label sources-title" }, "Sources"), sourceList(sources)] : []));
 }
 
 async function ask(text) {
   if (asking || !text) return;
   const mine = (asking = new AbortController());
-  const box = el("div", { class: "answer card" }, el("p", { class: "waiting" }, "Looking through the notices and pages…"));
-  const turn = el("li", null, el("p", { class: "asked" }, text), box);
+  const box = el("div", null, el("p", { class: "waiting" }, "Looking through the notices and pages…"));
+  const found = el("p", { class: "stats" });
+  const turn = el("li", { class: "answer card" },
+    el("div", { class: "answer-head" }, el("h2", { class: "asked" }, text), found), box);
   $("#hello").hidden = true;
   $("#again").hidden = false;
   $("#turns").append(turn);
@@ -68,6 +75,8 @@ async function ask(text) {
       signal: AbortSignal.any([mine.signal, AbortSignal.timeout(120000)]),
     });
     showAnswer(box, reply);
+    const cited = reply.sources.length;
+    found.textContent = cited ? `${count(cited)} cited ${cited === 1 ? "source" : "sources"}` : "";
     turns.push({ question: text, answer: reply.answer });
     $("#status").textContent = "The answer is there.";
   } catch (error) {
@@ -120,9 +129,10 @@ function renderNotices() {
   const words = $("#find").value.toLowerCase().split(/\s+/).filter(Boolean);
   const found = notices.filter(({ title }) => words.every((w) => title.toLowerCase().includes(w)));
   $("#notices").replaceChildren(...found.slice(0, shown).map((notice) => {
-    const button = el("button", { type: "button", class: "ghost item" }, icon("doc"),
+    const button = el("button", { type: "button", class: "ghost item" },
       el("span", null, el("span", { class: "name" }, notice.title),
-        el("span", { class: "stats" }, day(notice.published_at) || "No date")));
+        el("span", { class: "stats" }, day(notice.published_at) || "No date")),
+      /\.pdf$/i.test(notice.canonical_url ?? "") && el("span", { class: "tag neutral" }, "PDF"));
     button.addEventListener("click", () => read(notice));
     return el("li", null, button);
   }));
