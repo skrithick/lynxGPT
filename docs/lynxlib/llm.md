@@ -35,6 +35,9 @@ is waiting: shorter timeout, one retry, less reasoning.
 The token estimate is on purpose too high (3 characters a token). Trim the input rather than raise
 the budget. Failures of the provider are `LLMCallError` and its subclasses (`LLMQuotaError`,
 `LLMRateLimitError`, `LLMTimeoutError`, `LLMAuthError`). Never show or return their text.
+`LLMQuotaError` means that waiting will not help: a daily limit, a 429 whose code or type is
+`insufficient_quota`, or status 402. Other providers may word a used-up quota in a way that reads as
+a rate limit, so a long run should also stop after several failed calls in a row.
 
 ## Other calls
 

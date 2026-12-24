@@ -73,11 +73,27 @@ def _status(exc: BaseException) -> int | None:
     return None
 
 
+def _error_names(exc: BaseException) -> set[str]:
+    """The codes and types of the provider's parsed error, in any of the shapes it comes in."""
+    if not isinstance(exc, openai.APIError):
+        return set()
+    names: list[object] = [exc.code, exc.type]
+    for body in exc.body if isinstance(exc.body, list) else [exc.body]:
+        if isinstance(body, dict):
+            inner = body.get("error")
+            error = inner if isinstance(inner, dict) else body
+            names += [error.get("code"), error.get("type")]
+    return {name for name in names if isinstance(name, str)}
+
+
 def classify_error(exc: BaseException) -> str:
     """Return one of: quota, rate_limit, auth, server, timeout, other."""
     text = str(exc)
     status = _status(exc)
-    if "PerDay" in text or "per day" in text.lower():
+    if "PerDay" in text or "per day" in text.lower() or status == 402:
+        return "quota"
+    # A used-up paid quota answers 429 as a rate limit does; inside a stream it has no status.
+    if status in (429, None) and "insufficient_quota" in _error_names(exc):
         return "quota"
     if status == 429:
         return "rate_limit"

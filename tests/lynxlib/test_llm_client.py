@@ -781,6 +781,60 @@ def test_classify_without_a_status(err: Exception, kind: str) -> None:
     assert retry_hint_s(err) is None
 
 
+# --- a used-up paid quota -------------------------------------------------------------------
+
+EXHAUSTED = "You exceeded your current quota, please check your plan and billing details."
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"error": {"message": EXHAUSTED, "type": "insufficient_quota", "code": "insufficient_quota"}},
+        {"error": {"message": EXHAUSTED, "type": "insufficient_quota"}},
+        {"error": {"message": EXHAUSTED, "code": "insufficient_quota"}},
+        [{"error": {"message": EXHAUSTED, "code": "insufficient_quota"}}],
+    ],
+    ids=["both", "type", "code", "in-a-list"],
+)
+async def test_a_429_for_a_used_up_quota_is_not_a_rate_limit(harness: Harness, body: Any) -> None:
+    reply = error(429, EXHAUSTED)
+    reply.payload = body
+    harness.server.push(reply)
+    client = harness.client(llm_api_keys=[KEYS[0]])
+    with pytest.raises(LLMQuotaError) as caught:
+        await client.generate(MSG, purpose=Purpose.REVIEW)
+    assert caught.value.__cause__ is not None
+    assert classify_error(caught.value.__cause__) == "quota"
+    assert harness.slept == []  # waiting would not bring the quota back
+
+
+async def test_payment_required_is_a_used_up_quota(harness: Harness) -> None:
+    assert classify_error(await _sdk_error(harness, error(402, "Add credits"))) == "quota"
+
+
+async def test_another_429_stays_a_rate_limit(harness: Harness) -> None:
+    reply = error(429, "slow down")
+    reply.payload = {"error": {"message": "slow down", "type": "requests", "code": "rate_limit"}}
+    assert classify_error(await _sdk_error(harness, reply)) == "rate_limit"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        {"message": EXHAUSTED, "type": "insufficient_quota", "code": "insufficient_quota"},
+        {"message": "Add credits", "code": 402},
+    ],
+    ids=["insufficient_quota", "402"],
+)
+async def test_a_quota_that_runs_out_inside_a_stream(
+    harness: Harness, failure: dict[str, Any]
+) -> None:
+    harness.server.push(stream(chunk("He"), {"error": failure}))
+    client = harness.client(llm_api_keys=[KEYS[0]])
+    with pytest.raises(LLMQuotaError):
+        [c async for c in client.stream(MSG, purpose=Purpose.CHAT)]
+
+
 HTML = "<html><body>Sign in to the proxy</body></html>"
 
 
