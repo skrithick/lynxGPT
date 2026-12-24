@@ -10,7 +10,7 @@ work is in `docs/`; this file says what changed, why, and what is still open.
    Take 0005 for the next one.
 3. **`uv sync` is needed:** one new dependency, `tldextract`. The Jobs app also needs
    `uv run playwright install chromium`.
-4. **Run one worker only, anywhere.** `lynx jobs worker` starts on all 2,845 boards, on all formatting and
+4. **Run one worker only, anywhere.** `lynx jobs worker` starts on all 2,834 boards, on all formatting and
    on every queued Claude request. It has no small mode. A developer's machine and a server that share
    one database must not both run it.
 5. **NITT has a page now, at `/nitt/`,** and no data. Its owner has to know: `AGENTS.md` used to say that NITT
@@ -35,7 +35,7 @@ uv sync
 uv run playwright install chromium
 cp .env.example .env                # DATABASE_URL, ADMIN_TOKEN, LLM_API_KEYS
 uv run lynx db upgrade
-uv run lynx jobs import             # loads the 2,845 boards; reads none
+uv run lynx jobs import             # loads the 2,834 boards; reads none
 uv run lynx jobs scrape --board cred --board capgemini   # no model
 uv run lynx jobs format --limit 20  # a little Gemini quota
 uv run lynx jobs status             # counts, database size, model calls and tokens of the last day
@@ -89,7 +89,7 @@ uv run python server.py             # http://127.0.0.1:8000
 
 ### Boards (`jobs/boards/boards.csv`)
 
-- 2,845 boards. 205 came from checking about 12,900 links of `data_new.zip` for jobs in India.
+- 2,834 boards. 205 came from checking about 12,900 links of `data_new.zip` for jobs in India.
 - Added on request: Wipro (5,108 jobs in a trial read), HCLTech (10,926), Deloitte (2,548), Zoho (2),
   Cognizant (blocks us). Google, Amazon, Microsoft, Adobe and NVIDIA are in the list and were read.
 - 16 scrapers written for single sites were **removed** on request: accenture-india, amazon-india,
