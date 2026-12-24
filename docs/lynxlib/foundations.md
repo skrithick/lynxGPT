@@ -5,6 +5,8 @@
 `Settings` combines every block's settings. `Deps` holds what everything needs: `settings`, `db`,
 `cache`, `llm`, `clock`. `build_deps(settings)` makes the production ones, opens no connection and
 makes no model call. Use it as a context manager in commands; in the server `create_app` closes it.
+Without `DATABASE_URL` it raises a `ConfigError`. A server that should start anyway and report it on
+`/api/health` passes `database_optional=True`: every use of the database then raises that error.
 
 ```python
 from lynxlib.deps import Settings, build_deps

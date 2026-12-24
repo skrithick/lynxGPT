@@ -156,7 +156,10 @@ async def ask(deps: Deps, question: str) -> Answer:
 - Every write raises the corpus's version, and cached answers are keyed by it: no manual
   invalidation.
 - Similarity search cannot answer "what is the latest?". Pass `extra_hits`, built on
-  `corpus.leading(source, order_by=..., limit=...)`.
+  `corpus.leading(source, order_by=..., limit=...)`. It is given the question as asked. To decide
+  by what a follow-up means instead ("any more of those?"), pass `extra_hits_take_query=True`: it
+  is then given the query that is searched for (the rewritten follow-up; the question itself where
+  nothing was rewritten or the rewrite failed).
 - Two answerers of one corpus that differ only in `extra_hits` need different prompts or names, or
   they share cached answers.
 - A follow-up costs one extra small call, to rewrite it. The caller passes the history; the server

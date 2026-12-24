@@ -10,6 +10,7 @@ from lynxlib.core.errors import ConfigError
 
 SUPABASE_HOSTS = (".supabase.com", ".supabase.co")
 SUPABASE_TRANSACTION_POOLER_PORT = 6543
+URL_NOT_SET = "DATABASE_URL is not set (add it to .env)"
 _POSTGRES_SCHEMES = ("postgres", "postgresql", "postgresql+asyncpg")
 _TLS_MODES = ("require", "verify-ca", "verify-full")
 
@@ -65,5 +66,5 @@ class DbSettings(BaseConfig):
         """The URL to connect to: `url` if given, else the configured one."""
         url = url or self.database_url
         if not url:
-            raise ConfigError("DATABASE_URL is not set (add it to .env)")
+            raise ConfigError(URL_NOT_SET)
         return url

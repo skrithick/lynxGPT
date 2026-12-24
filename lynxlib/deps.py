@@ -90,13 +90,18 @@ class Deps:
         await self.aclose()
 
 
-def build_deps(settings: Settings) -> Deps:
+def build_deps(settings: Settings, *, database_optional: bool = False) -> Deps:
     """Production wiring. Building it opens no connections and makes no LLM calls.
 
-    It also sets up logging, so that a server and a command log at `LOG_LEVEL`.
+    It also sets up logging, so that a server and a command log at `LOG_LEVEL`. Without
+    `DATABASE_URL` it raises, unless `database_optional`: then each use of the database does.
     """
     configure_logging(settings.log_level)
-    db = Database.from_settings(settings)
+    if database_optional and not settings.database_url:
+        log.warning("db.unconfigured", "DATABASE_URL is not set; nothing can be read or stored")
+        db = Database.unconfigured()
+    else:
+        db = Database.from_settings(settings)
     cache = Cache.from_settings(settings)
     clock = SystemClock()
     llm = build_llm(settings, sink=DbUsageSink(db), clock=clock, cache=cache)

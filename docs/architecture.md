@@ -1,7 +1,8 @@
 # Architecture
 
-Status: `lynxlib` is built. The apps and `server.py` are planned; `docs/nitt.md` has the plan of the
-NITT app and `docs/jobs-api.md` the routes of the Jobs app. The rules are in `docs/guidelines.md`.
+Status: `lynxlib` is built. `server.py` serves the open routes of the NITT app; the rest is
+planned. `docs/nitt.md` has the plan of the NITT app and `docs/jobs-api.md` the routes of the Jobs app.
+The rules are in `docs/guidelines.md`.
 
 ## Shape
 
@@ -38,7 +39,7 @@ import uvicorn
 from lynxlib.deps import Settings, build_deps
 from lynxlib.web.app import create_app
 
-deps = build_deps(Settings())
+deps = build_deps(Settings(), database_optional=True)  # starts, and /api/health says it is down
 app = create_app(deps, mounts=[])  # ("auth", ...), ("nitt", ...), ("jobs", ...)
 
 if __name__ == "__main__":

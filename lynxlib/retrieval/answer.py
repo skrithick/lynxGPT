@@ -63,7 +63,9 @@ class Answerer:
     """Answers questions from `corpus`.
 
     `extra_hits` adds passages that similarity search would miss, such as the newest items; they
-    come before the search's own. It is given the question as asked. Days are those of `tz`.
+    come before the search's own. It is given the question as asked, or with
+    `extra_hits_take_query` the query that is searched for, which for a follow-up is the
+    rewritten one. Days are those of `tz`.
     `extra_hits` is not in the cache key: answerers of one corpus that differ in it need
     different corpus names or prompts.
     """
@@ -78,6 +80,7 @@ class Answerer:
         prompt: AnswerPrompt,
         settings: RetrievalSettings,
         extra_hits: Callable[[str], Awaitable[list[Hit]]] | None = None,
+        extra_hits_take_query: bool = False,
         tz: tzinfo = UTC,
     ) -> None:
         self._corpus = corpus
@@ -87,6 +90,7 @@ class Answerer:
         self._prompt = prompt
         self._settings = settings
         self._extra_hits = extra_hits
+        self._extra_hits_take_query = extra_hits_take_query
         self._tz = tz
 
     async def ask(self, question: str, history: Sequence[Turn] = ()) -> Answer:
@@ -185,7 +189,8 @@ class Answerer:
 
     async def _find(self, question: str, query: str) -> list[Hit]:
         """The extra hits, then what a search finds, each chunk once."""
-        extra = await self._extra_hits(question) if self._extra_hits else []
+        asked = query if self._extra_hits_take_query else question
+        extra = await self._extra_hits(asked) if self._extra_hits else []
         # The limits in the cache key, so that the two cannot differ.
         found = await self._corpus.search(
             query,

@@ -19,7 +19,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 
 from lynxlib.cache import Cache
 from lynxlib.core.clock import SystemClock
-from lynxlib.core.errors import LLMCallError, LLMQuotaError
+from lynxlib.core.errors import ConfigError, LLMCallError, LLMQuotaError
 from lynxlib.core.log import JsonFormatter
 from lynxlib.db import Database
 from lynxlib.deps import Deps, Settings, build_deps
@@ -278,6 +278,29 @@ def test_build_deps_sets_up_logging(level: str, number: int) -> None:
     build_deps(Settings(_env_file=None, database_url=UNREACHABLE, log_level=level))
     assert logging.getLogger("lynx").level == number
     assert any(isinstance(h.formatter, JsonFormatter) for h in logging.getLogger().handlers)
+
+
+def test_build_deps_needs_a_database_unless_told_otherwise() -> None:
+    with pytest.raises(ConfigError, match="DATABASE_URL"):
+        build_deps(Settings(_env_file=None))
+    deps = build_deps(Settings(_env_file=None, database_url=UNREACHABLE), database_optional=True)
+    assert deps.db.engine is not None
+
+
+async def test_without_a_database_the_server_runs_and_says_what_is_missing() -> None:
+    async with build_deps(Settings(_env_file=None), database_optional=True) as deps:
+        for use in (deps.db.session, deps.db.read, lambda: deps.db.exclusive("writer")):
+            with pytest.raises(ConfigError, match="DATABASE_URL"):
+                use()
+        app = create_app(deps)
+        transport = httpx.ASGITransport(app=app)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=transport, base_url="http://test") as client,
+        ):
+            reply = await client.get("/api/health")
+    assert reply.status_code == 503
+    assert reply.json() == {"status": "error", "db": "down", "redis": "off"}
 
 
 def test_an_unknown_log_level_is_a_settings_error() -> None:

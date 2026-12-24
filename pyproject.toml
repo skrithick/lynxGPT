@@ -79,7 +79,7 @@ line-ending = "lf"
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["lynxlib", "nitt", "migrations"]
+files = ["lynxlib", "nitt", "migrations", "server.py"]
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
 

@@ -1,0 +1,427 @@
+"""Cited answers about NITT: the model is a fake, the passages come from a real corpus."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+
+from lynxlib.cache import Cache
+from lynxlib.core.clock import FixedClock
+from lynxlib.core.errors import LLM_UNAVAILABLE, LLMCallError, LLMQuotaError, LLMTimeoutError
+from lynxlib.db import Database
+from lynxlib.deps import Deps, Settings
+from lynxlib.llm import LLMClient, Purpose
+from lynxlib.llm.client import OpenAIClient
+from lynxlib.llm.fake import FakeLLM, hashed_embedding
+from lynxlib.web.app import create_app
+from nitt.answers import PROMPT, wants_recent_notices
+from nitt.app import Nitt
+from nitt.models import Notice, SitePage
+from nitt.parse import notice_heading
+from nitt.routes import router
+
+NOW = datetime(2026, 12, 23, 6, 0, tzinfo=UTC)
+QUESTION = "When are the semester examination fees due at the institute?"
+FEES = "The semester examination fees are due on Friday at the institute."
+
+
+def stored(month: int, day: int) -> datetime:
+    """A time as the tables hold it: naive UTC."""
+    return datetime(2026, month, day, tzinfo=UTC).replace(tzinfo=None)
+
+
+def settings_of(**values: Any) -> Settings:
+    # Every passage is near enough, so that what a test seeds is what is found.
+    return Settings(**{"rag_max_distance": 2.0, **values})
+
+
+def nitt_of(
+    db: Database,
+    llm: LLMClient,
+    *,
+    clock: FixedClock | None = None,
+    cache: Cache | None = None,
+    **values: Any,
+) -> Nitt:
+    deps = Deps(settings_of(**values), db, cache or Cache.disabled(), llm, clock or FixedClock(NOW))
+    return Nitt(deps)
+
+
+@asynccontextmanager
+async def client_of(nitt: Nitt) -> AsyncIterator[httpx.AsyncClient]:
+    app = create_app(nitt.deps, mounts=[("nitt", router(nitt))])
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test/api/nitt") as client:
+        yield client
+
+
+async def ask(nitt: Nitt, question: str, history: Any = None) -> httpx.Response:
+    body: dict[str, Any] = {"question": question}
+    if history is not None:
+        body["history"] = history
+    async with client_of(nitt) as client:
+        return await client.post("/query", json=body)
+
+
+async def add_notice(
+    nitt: Nitt,
+    number: int,
+    title: str,
+    text: str,
+    *,
+    published: datetime | None = None,
+    seen: datetime | None = None,
+) -> int:
+    async with nitt.deps.db.session() as s:
+        notice = Notice(
+            canonical_url=f"https://www.nitt.edu/n/{number}",
+            title=title,
+            published_at=published,
+            current_hash=f"h{number}",
+            first_seen_at=seen or stored(12, 1),
+            last_checked_at=seen or stored(12, 1),
+        )
+        s.add(notice)
+        await s.flush()
+        chunks = await nitt.corpus.embed(notice_heading(title, published), text)
+        await nitt.corpus.replace(s, "notices", notice.id, chunks)
+        await s.commit()
+    return notice.id
+
+
+async def add_page(nitt: Nitt, number: int, title: str, text: str) -> int:
+    async with nitt.deps.db.session() as s:
+        page = SitePage(
+            url=f"https://www.nitt.edu/p/{number}",
+            title=title,
+            content_type="html",
+            snapshot_key=f"pages/{number}.html",
+            last_scraped_at=stored(12, 1),
+        )
+        s.add(page)
+        await s.flush()
+        await nitt.corpus.replace(s, "site_pages", page.id, await nitt.corpus.embed(title, text))
+        await s.commit()
+    return page.id
+
+
+def generations(llm: FakeLLM) -> list[Any]:
+    return llm.calls_for(Purpose.CHAT)
+
+
+def queries(llm: FakeLLM, question: str) -> list[Any]:
+    """The embedding calls made to search for `question`."""
+    return [c for c in llm.calls_for(Purpose.EMBEDDING) if c.messages[0].content == question]
+
+
+def test_the_wording_is_the_earlier_backend_s() -> None:
+    assert PROMPT.system.startswith("You are LinksGPT, an assistant answering questions about")
+    assert PROMPT.system.endswith("list them strictly newest first by date, each with its date.")
+    assert PROMPT.rewrite.startswith("Rewrite the user's last question as one standalone search")
+    assert PROMPT.no_answer == "I don't have enough information to answer that."
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What are the latest notices?",
+        "any new circulars",
+        "recent announcements from the academic office",
+    ],
+)
+def test_recent_notice_questions_are_detected(question: str) -> None:
+    assert wants_recent_notices(question)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "What are the library timings?",
+        "notice period for hostel vacating",
+        "latest placement statistics",
+    ],
+)
+def test_other_questions_are_not(question: str) -> None:
+    assert not wants_recent_notices(question)
+
+
+async def test_an_answer_lists_only_what_it_cites_renumbered(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm)
+    await add_notice(nitt, 1, "Fees", FEES)
+    await add_page(nitt, 1, "Hostels", "Hostel rooms are allotted in July.")
+    llm.push("Rooms are allotted in July [2].")
+    reply = await ask(nitt, QUESTION)
+    assert reply.status_code == 200
+    assert reply.json() == {
+        "answer": "Rooms are allotted in July [1].",
+        "sources": [{"type": "page", "title": "Hostels", "url": "https://www.nitt.edu/p/1"}],
+    }
+    [call] = generations(llm)
+    system, user = call.messages
+    assert system.content == PROMPT.system
+    assert user.content.startswith("Today is 23 December 2026.\n\nContext:\n[1] Notice: Fees")
+    assert user.content.endswith(f"\n\nQuestion: {QUESTION}")
+
+
+async def test_a_cited_notice_is_of_type_notice(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm)
+    await add_notice(nitt, 1, "Fees", FEES)
+    llm.push("Friday [1].")
+    assert (await ask(nitt, QUESTION)).json()["sources"] == [
+        {"type": "notice", "title": "Fees", "url": "https://www.nitt.edu/n/1"}
+    ]
+
+
+async def test_nothing_found_makes_no_model_call(db: Database) -> None:
+    llm = FakeLLM()
+    reply = await ask(nitt_of(db, llm), QUESTION)
+    assert reply.json() == {"answer": PROMPT.no_answer, "sources": []}
+    assert generations(llm) == []
+
+
+async def test_today_is_that_of_kolkata_and_a_new_day_is_answered_anew(db: Database) -> None:
+    llm = FakeLLM()
+    clock = FixedClock(datetime(2026, 12, 23, 18, 29, tzinfo=UTC))  # 23:59 there
+    nitt = nitt_of(db, llm, clock=clock)
+    await add_notice(nitt, 1, "Fees", FEES)
+    llm.push("Friday [1].", "Friday [1].")
+    await ask(nitt, QUESTION)
+    clock.advance(minutes=2)
+    await ask(nitt, QUESTION)
+    first, second = generations(llm)
+    assert "Today is 23 December 2026." in first.messages[1].content
+    assert "Today is 24 December 2026." in second.messages[1].content
+
+
+async def test_a_follow_up_is_rewritten_before_the_search(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm)
+    await add_notice(nitt, 1, "Fees", FEES)
+    llm.push("How to register for the supplementary examinations", "Register on MIS [1]")
+    history = [{"question": "When are the supplementary examinations?", "answer": "In May [1]"}]
+    reply = await ask(nitt, "How do I register for them?", history)
+    assert reply.json()["answer"] == "Register on MIS [1]"
+    assert queries(llm, "How to register for the supplementary examinations")
+    rewrite, answer = generations(llm)
+    assert (rewrite.temperature, rewrite.max_output_tokens) == (0, 60)
+    assert "Earlier in this conversation" in answer.messages[1].content
+    assert "Question: How do I register for them?" in answer.messages[1].content
+
+
+# --- "latest notices" -----------------------------------------------------------------------
+
+
+async def add_ten_notices(nitt: Nitt) -> None:
+    for day in range(1, 8):
+        await add_notice(nitt, day, f"Dated {day}", f"Text {day}", published=stored(12, day))
+    for number, seen in ((8, 1), (9, 3), (10, 2)):
+        await add_notice(nitt, number, f"Undated {number}", f"Text {number}", seen=stored(11, seen))
+
+
+def passages(prompt: str) -> list[str]:
+    context = prompt.split("Context:\n", 1)[1].rsplit("\n\nQuestion:", 1)[0]
+    return [p.split("\n")[0].rsplit(": ", 1)[1] for p in context.split("\n\n")]
+
+
+async def test_latest_notices_adds_the_eight_newest_undated_last(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm, rag_max_distance=0.0)  # similarity finds nothing
+    await add_ten_notices(nitt)
+    llm.push("Here [1].")
+    await ask(nitt, "What are the latest notices?")
+    [call] = generations(llm)
+    assert passages(call.messages[1].content) == [
+        *(f"Dated {day}" for day in range(7, 0, -1)),
+        "Undated 9",
+    ]
+
+
+async def test_other_questions_get_no_newest_notices(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm, rag_max_distance=0.0)
+    await add_ten_notices(nitt)
+    reply = await ask(nitt, "What are the library timings?")
+    assert reply.json()["answer"] == PROMPT.no_answer
+
+
+async def test_latest_notices_never_puts_a_chunk_in_twice(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm)
+    await add_notice(nitt, 1, "Fees", FEES, published=stored(12, 5))
+    llm.push("Here [1].")
+    await ask(nitt, "What are the latest notices?")  # newest and searched, both
+    [call] = generations(llm)
+    assert call.messages[1].content.count(FEES) == 1
+
+
+async def test_a_follow_up_about_latest_notices_gets_them_too(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm, rag_max_distance=0.0)
+    await add_notice(nitt, 1, "Fees", FEES, published=stored(12, 5))
+    llm.push("latest notices from the examination office", "Fees [1].")
+    history = [{"question": "Who sends notices from the examination office?", "answer": "COE"}]
+    reply = await ask(nitt, "Any more of those?", history)
+    assert reply.json()["answer"] == "Fees [1]."
+
+
+# --- what the model is not paid for twice ---------------------------------------------------
+
+
+async def test_a_repeated_question_is_answered_from_the_cache(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm)
+    await add_notice(nitt, 1, "Fees", FEES)
+    llm.push("Friday [1].")
+    first = await ask(nitt, QUESTION)
+    made = len(llm.calls)
+    again = await ask(nitt, f"  {QUESTION.upper()} ")
+    assert again.json() == first.json()
+    assert len(llm.calls) == made  # no model and no embedding call
+
+
+async def test_a_repeated_search_is_not_embedded_again(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm)
+    await add_notice(nitt, 1, "Fees", FEES)
+    llm.push("Friday [1].", "Friday [1].")
+    await ask(nitt, QUESTION)
+    await add_notice(nitt, 2, "Hostels", "Rooms are allotted in July.")  # a new corpus version
+    await ask(nitt, QUESTION)
+    assert len(generations(llm)) == 2
+    assert len(queries(llm, QUESTION)) == 1
+
+
+async def test_cached_answers_last_a_day(db: Database) -> None:
+    now = [0.0]
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm, cache=Cache(monotonic=lambda: now[0]))
+    await add_notice(nitt, 1, "Fees", FEES)
+    llm.push("Friday [1].", "Friday [1].")
+    await ask(nitt, QUESTION)
+    now[0] = timedelta(hours=24).total_seconds() - 1
+    await ask(nitt, QUESTION)
+    assert len(generations(llm)) == 1
+    now[0] += 1
+    await ask(nitt, QUESTION)
+    assert len(generations(llm)) == 2
+
+
+async def test_i_do_not_know_is_not_cached(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm)
+    await add_notice(nitt, 1, "Fees", FEES)
+    llm.push("The passages do not say.", "Friday [1].")
+    await ask(nitt, QUESTION)
+    assert (await ask(nitt, QUESTION)).json()["answer"] == "Friday [1]."
+
+
+async def test_the_title_is_sent_once_for_each_source(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm, chunk_max_tokens=20)
+    text = "\n\n".join(
+        f"Paragraph {n} is about the examination fees of term {n}." for n in range(6)
+    )
+    await add_notice(nitt, 1, "Fees", text, published=stored(12, 5))
+    llm.push("Friday [1].")
+    await ask(nitt, QUESTION)
+    prompt = generations(llm)[0].messages[1].content
+    assert sum(f"Paragraph {n} " in prompt for n in range(6)) > 1  # several chunks
+    assert prompt.count("Notice, issued 05 December 2026: Fees") == 1
+
+
+class Provider:
+    """In place of the SDK client: records the requests of the real `OpenAIClient`."""
+
+    def __init__(self, reply: str | Exception) -> None:
+        self.reply = reply
+        self.requests: list[dict[str, Any]] = []
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._chat))
+        self.embeddings = SimpleNamespace(create=self._embed)
+
+    async def _chat(self, **request: Any) -> Any:
+        self.requests.append(request)
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        message = SimpleNamespace(content=self.reply, tool_calls=None)
+        choice = SimpleNamespace(message=message, finish_reason="stop")
+        return SimpleNamespace(choices=[choice], usage=None, model="m")
+
+    async def _embed(self, **request: Any) -> Any:
+        data = [
+            SimpleNamespace(index=i, embedding=hashed_embedding(text, request["dimensions"]))
+            for i, text in enumerate(request["input"])
+        ]
+        return SimpleNamespace(data=data, usage=None)
+
+    async def close(self) -> None:
+        pass
+
+
+def real_client(provider: Provider) -> OpenAIClient:
+    settings = settings_of(llm_enabled=True, llm_api_keys="test-key")
+    return OpenAIClient(settings, cache=Cache.disabled(), client_factory=lambda *_: provider)
+
+
+async def test_answers_have_an_output_limit_and_no_thinking(db: Database) -> None:
+    provider = Provider("Friday [1].")
+    nitt = nitt_of(db, real_client(provider))
+    await add_notice(nitt, 1, "Fees", FEES)
+    assert (await ask(nitt, QUESTION)).status_code == 200
+    [request] = provider.requests
+    assert request["max_tokens"] == 1024
+    assert request["reasoning_effort"] == "none"
+    assert request["temperature"] == 0.2
+
+
+async def test_an_exhausted_daily_quota_is_not_retried(db: Database) -> None:
+    provider = Provider(RuntimeError("secret-project: GenerateRequestsPerDay exceeded"))
+    nitt = nitt_of(db, real_client(provider))
+    await add_notice(nitt, 1, "Fees", FEES)
+    reply = await ask(nitt, QUESTION)
+    assert len(provider.requests) == 1
+    assert reply.status_code == 429
+    assert reply.json() == {"error": {"code": "llm_quota", "message": LLM_UNAVAILABLE}}
+
+
+# --- while the model cannot be used ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("failure", "status", "code"),
+    [
+        (LLMCallError("secret provider text"), 502, "llm_error"),
+        (LLMTimeoutError("secret provider text"), 504, "llm_timeout"),
+        (LLMQuotaError("secret provider text"), 429, "llm_quota"),
+    ],
+)
+async def test_an_outage_gives_the_fixed_message(
+    db: Database, failure: Exception, status: int, code: str
+) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm)
+    await add_notice(nitt, 1, "Fees", FEES)
+    llm.push(failure)
+    reply = await ask(nitt, QUESTION)
+    assert reply.status_code == status
+    assert reply.json() == {"error": {"code": code, "message": LLM_UNAVAILABLE}}
+
+
+async def test_a_model_that_is_switched_off_gives_the_fixed_message(db: Database) -> None:
+    reply = await ask(nitt_of(db, FakeLLM(enabled=False)), QUESTION)
+    assert reply.status_code == 503
+    assert reply.json() == {"error": {"code": "llm_disabled", "message": LLM_UNAVAILABLE}}
+
+
+async def test_a_model_without_a_key_gives_the_fixed_message(db: Database) -> None:
+    llm = OpenAIClient(settings_of(llm_enabled=True), cache=Cache.disabled())
+    reply = await ask(nitt_of(db, llm), QUESTION)
+    assert reply.status_code == 503
+    assert reply.json() == {"error": {"code": "llm_unconfigured", "message": LLM_UNAVAILABLE}}

@@ -6,7 +6,7 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Coroutine
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, NoReturn, cast
 
 from sqlalchemy import event, text
 from sqlalchemy.exc import DisconnectionError
@@ -18,9 +18,9 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from lynxlib.core.errors import Conflict
+from lynxlib.core.errors import ConfigError, Conflict
 from lynxlib.core.log import get_logger
-from lynxlib.db.settings import DbSettings
+from lynxlib.db.settings import URL_NOT_SET, DbSettings
 
 log = get_logger("db")
 
@@ -88,6 +88,11 @@ class Database:
             async_sessionmaker(ro, expire_on_commit=False),
             engine,
         )
+
+    @classmethod
+    def unconfigured(cls) -> Database:
+        """Stands in where no URL is set: every use raises a `ConfigError` that names it."""
+        return _Unconfigured()
 
     @classmethod
     def for_connection(cls, conn: AsyncConnection) -> Database:
@@ -166,3 +171,16 @@ class Database:
             await asyncio.gather(*self._pending, return_exceptions=True)
         if self.engine is not None:
             await self.engine.dispose()
+
+
+def _refuse() -> NoReturn:
+    raise ConfigError(URL_NOT_SET)
+
+
+class _Unconfigured(Database):
+    def __init__(self) -> None:
+        maker = cast("async_sessionmaker[AsyncSession]", _refuse)
+        super().__init__(maker, maker)
+
+    def exclusive(self, name: str) -> NoReturn:
+        _refuse()  # not the in-process lock of a database without an engine

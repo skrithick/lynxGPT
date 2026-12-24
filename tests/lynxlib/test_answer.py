@@ -711,3 +711,28 @@ async def test_an_empty_reply_is_an_error(db: Database, app_tables: None, reply:
     with pytest.raises(LLMCallError, match="empty"):
         await bench.answerer.ask(QUESTION)
     assert (await bench.answerer.ask(QUESTION)).text == "a [1]"
+
+
+async def test_extra_hits_can_be_given_the_query_instead_of_the_question(
+    db: Database, app_tables: None
+) -> None:
+    bench = Bench(db)
+    given: list[str] = []
+
+    async def extra(text: str) -> list[Hit]:
+        given.append(text)
+        return [hit(1, "passage")]
+
+    answerer = Answerer(
+        bench.corpus,
+        bench.llm,
+        bench.cache,
+        bench.clock,
+        prompt=PROMPT,
+        settings=bench.settings,
+        extra_hits=extra,
+        extra_hits_take_query=True,
+    )
+    bench.llm.push("The fees of the hostel", "Friday [1].")
+    await answerer.ask("and that?", [Turn("Who runs the hostel?", "The warden.")])
+    assert given == ["The fees of the hostel"]
