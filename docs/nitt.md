@@ -125,6 +125,11 @@ uses the database. One that stops partway leaves whole items only, and the next 
 4. Then the raw file is uploaded (under `notices/` or `pages/`), unchanged chunks keep their
    vectors, and one short transaction writes the row, the version and the chunks.
 
+Up to `NITT_INGEST_AT_ONCE` items (default 4; 1: one by one) are at steps 3 and 4 at the same time;
+the database is written one item at a time, in the order of the list, so what is stored does not
+depend on it. Lower it if the model provider refuses calls for their rate, or set
+`LLM_EMBED_DOCS_PER_MINUTE`.
+
 Without a Firecrawl key, without credits, or after a failed conversion, the local text is stored and
 the row is marked `incomplete:`. A later run converts it, and embeds again only then. If Firecrawl
 cannot read a particular document in 3 runs, it is not sent again until `--redo-scans`. The count is
@@ -133,6 +138,9 @@ under its title, so that it is among the latest notices; a page like that likewi
 title.
 
 ### What stops a run
+
+Items already started are dropped, and conversions already sent are waited for and kept, which can
+take a few minutes. Ctrl+C does not wait.
 
 - A missing or refused model key, model calls switched off.
 - A used-up quota that the provider names as one: a daily limit, `insufficient_quota` or status 402.

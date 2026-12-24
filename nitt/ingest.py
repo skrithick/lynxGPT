@@ -9,11 +9,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
-from collections import Counter
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections import Counter, deque
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel
 from sqlalchemy import Update, select, update
@@ -70,6 +71,9 @@ _HTML_TAG = re.compile(rb"<(!doctype html|html|head|body)\b", re.IGNORECASE)
 _LIST_URLS = frozenset({NOTICES_URL, PREVIOUS_NOTICES_URL})
 # No later item would fare better.
 _STOPS = (LLMDisabledError, LLMAuthError, LLMQuotaError, ConfigError, StorageError)
+
+# The last step of an item, in the database: it says what became of the item.
+type Store = Callable[[], Awaitable[str]]
 
 
 class IngestSummary(BaseModel):
@@ -174,6 +178,10 @@ class _Run:
         self.counts: Counter[str] = Counter()
         self.unchanged_ids: list[int] = []
         self.refused: set[str] = set()  # conversions that could not read their document
+        self.converting: set[asyncio.Task[Reading]] = set()
+        self.turns: dict[str, asyncio.Lock] = {}  # by conversion
+        self.stopping = False  # an item met an error that ends the run
+        self.ended = False
 
     def now(self) -> datetime:
         return self.nitt.deps.clock.now().replace(tzinfo=None)  # stored times are naive UTC
@@ -183,7 +191,26 @@ class _Run:
         could not be read in `GIVE_UP_AFTER` runs is not sent again."""
         if doc.convert is None:
             return Reading(doc.text, complete=True)
+        # A task of its own, which outlives the item: `finish_conversions` waits for it.
+        task = asyncio.create_task(self._convert(doc))
+        self.converting.add(task)
+        task.add_done_callback(self.converting.discard)
+        return await asyncio.shield(task)
+
+    async def finish_conversions(self) -> None:
+        """After an error that ends the run: let what was sent be stored, as it is paid for."""
+        self.ended = True
+        if self.converting:
+            log.info("ingest.finishing", "Waiting for conversions", running=len(self.converting))
+            await asyncio.gather(*self.converting, return_exceptions=True)
+
+    async def _convert(self, doc: Document) -> Reading:
         key = _converted_key(doc, self.nitt.deps.settings.firecrawl_max_pages)
+        # Items that share a document take turns, so that the later one finds it converted.
+        async with self.turns.setdefault(key, asyncio.Lock()):
+            return await self._convert_once(doc, key)
+
+    async def _convert_once(self, doc: Document, key: str) -> Reading:
         if key in self.refused:  # once a run, however many items share the document
             return Reading(doc.text, complete=False)
         # A conversion of the whole document serves under a cap too.
@@ -195,6 +222,8 @@ class _Run:
         tally = f"{key.removesuffix('.md')}.failures"
         failures = int(await self.nitt.store.get(tally) or 0)
         if failures >= GIVE_UP_AFTER and not self.redo_scans:
+            return Reading(doc.text, complete=False)
+        if self.ended:  # nobody waits for this one, and it is not paid for yet
             return Reading(doc.text, complete=False)
         reading = await self.converter.read(doc)
         if reading.complete:
@@ -238,6 +267,13 @@ class _Run:
             return chunks
         return await corpus.embed("", heading, reuse=reuse)
 
+    def unchanged(self, row_id: int) -> Store:
+        async def store() -> str:
+            self.unchanged_ids.append(row_id)
+            return "unchanged"
+
+        return store
+
     async def write(self, statement: Update) -> None:
         async with self.nitt.deps.db.session() as s, s.begin():
             await s.execute(statement)
@@ -246,38 +282,82 @@ class _Run:
         self,
         items: list[T],
         load: Callable[[T], _Download],
-        save: Callable[[T, _Download], Awaitable[str]],
+        prepare: Callable[[T, _Download], Awaitable[Store]],
         *,
-        enough: Callable[[], bool] = lambda: False,
+        enough: Callable[[int], bool] = lambda _running: False,
     ) -> None:
-        """`save` every item in order, counting what it says became of each."""
-        seen = 0
-        # Items are saved one at a time, also while several are being fetched.
-        model_failures = 0
-        # Closing drops the downloads that have not started.
-        async with aclosing(prefetch(items, load, workers=WORKERS)) as loaded:
-            async for item, future in loaded:
-                if enough():
-                    break
-                seen += 1
-                if seen % PROGRESS_EVERY == 0:
-                    log.info("ingest.progress", "Ingesting", done=seen, total=len(items))
-                try:
-                    self.counts[await save(item, future.result())] += 1
-                    model_failures = 0
-                except ObjectTooLargeError as exc:  # one file's fault, unlike other storage errors
-                    await self._failed(item, exc)
-                except _STOPS:
-                    raise
-                except DisallowedError as exc:
-                    self.counts["skipped"] += 1
-                    log.warning("ingest.left_out", "Left out a link", reason=exc.message)
-                except Exception as exc:
-                    await self._failed(item, exc)
-                    if isinstance(exc, LLMCallError):
-                        model_failures += 1
-                        if model_failures >= MODEL_FAILURES_IN_A_ROW:
-                            raise
+        """`prepare` a few items at once, and store them one at a time in their order, so that
+        the rows, their ids and the order of errors are as if each had been handled alone.
+
+        `enough` is asked before an item is started, with the number of those not yet stored.
+        """
+        at_once = self.nitt.settings.nitt_ingest_at_once
+        window: deque[tuple[T, asyncio.Task[Store]]] = deque()
+        done = model_failures = 0
+
+        async def start(item: T, download: asyncio.Future[_Download]) -> Store:
+            try:
+                return await prepare(item, download.result())
+            except ObjectTooLargeError:  # one file's fault, unlike other storage errors
+                raise
+            except _STOPS:
+                self.stopping = True
+                raise
+
+        async def settle() -> None:
+            """Store the first of the window, counting what became of it."""
+            nonlocal done, model_failures
+            item, task = window[0]
+            try:
+                store = await task
+                self.counts[await store()] += 1
+                model_failures = 0
+            except ObjectTooLargeError as exc:
+                await self._failed(item, exc)
+            except _STOPS:
+                raise
+            except DisallowedError as exc:
+                self.counts["skipped"] += 1
+                log.warning("ingest.left_out", "Left out a link", reason=exc.message)
+            except Exception as exc:
+                await self._failed(item, exc)
+                if isinstance(exc, LLMCallError):
+                    model_failures += 1
+                    if model_failures >= MODEL_FAILURES_IN_A_ROW:
+                        raise
+            window.popleft()
+            done += 1
+            if done % PROGRESS_EVERY == 0:
+                log.info("ingest.progress", "Ingesting", done=done, total=len(items))
+
+        try:
+            # Closing drops the downloads that have not started.
+            async with aclosing(prefetch(items, load, workers=WORKERS)) as loaded:
+                async for item, download in loaded:
+                    # Also until an item that is listed twice was stored the first time.
+                    while window and (
+                        enough(len(window)) or any(item == other for other, _ in window)
+                    ):
+                        await settle()
+                    if self.stopping or enough(0):
+                        break
+                    window.append((item, asyncio.create_task(start(item, download))))
+                    while len(window) >= at_once:
+                        await settle()
+                while window:
+                    await settle()
+        except Exception:
+            await self._drop(task for _, task in window)
+            await self.finish_conversions()
+            raise
+        finally:
+            await self._drop([*(task for _, task in window), *self.converting])
+
+    async def _drop(self, tasks: Iterable[asyncio.Task[Any]]) -> None:
+        running = list(tasks)
+        for task in running:
+            task.cancel()
+        await asyncio.gather(*running, return_exceptions=True)
 
     async def _failed(self, item: object, exc: Exception) -> None:
         """Count and log an item that failed; end the run if the database is what is gone."""
@@ -354,7 +434,7 @@ async def ingest_notices(nitt: Nitt, *, redo_scans: bool = False) -> IngestSumma
             # As the change hash compares: case and spacing alone are no new text.
             return stored is not None and content_hash(stored) == content_hash(text)
 
-        async def save(url: str, download: _Download) -> str:
+        async def prepare(url: str, download: _Download) -> Store:
             notice_id, stored, versions = known.get(url, (None, None, 0))
             read = await run.text_of(download, stored)
             # The same document read again: done over only if that gave other text.
@@ -367,8 +447,7 @@ async def ingest_notices(nitt: Nitt, *, redo_scans: bool = False) -> IngestSumma
                 read = None
             if read is None:
                 assert notice_id is not None
-                run.unchanged_ids.append(notice_id)
-                return "unchanged"
+                return run.unchanged(notice_id)
             hash_, text = read
             completes = stored == INCOMPLETE + download.hash  # the same document, now converted
             title = download.docs[0].title or first_line(text) or title_from_url(url)
@@ -381,46 +460,50 @@ async def ingest_notices(nitt: Nitt, *, redo_scans: bool = False) -> IngestSumma
                 title,
                 reuse=None if notice_id is None else ("notices", notice_id),
             )
-            now = run.now()
-            number = versions if completes else versions + 1
-            async with nitt.deps.db.session() as s, s.begin():
-                if notice_id is None:
-                    notice = Notice(canonical_url=url, first_seen_at=now)
-                    s.add(notice)
-                else:
-                    notice = await s.get_one(Notice, notice_id)
-                notice.title, notice.published_at = title, issued
-                notice.current_hash, notice.version_count = hash_, number
-                notice.last_checked_at = now
-                await s.flush()
-                if completes:
-                    await s.execute(
-                        update(NoticeVersion)
-                        .where(
-                            NoticeVersion.notice_id == notice.id,
-                            NoticeVersion.version_no == number,
+
+            async def store() -> str:
+                now = run.now()
+                number = versions if completes else versions + 1
+                async with nitt.deps.db.session() as s, s.begin():
+                    if notice_id is None:
+                        notice = Notice(canonical_url=url, first_seen_at=now)
+                        s.add(notice)
+                    else:
+                        notice = await s.get_one(Notice, notice_id)
+                    notice.title, notice.published_at = title, issued
+                    notice.current_hash, notice.version_count = hash_, number
+                    notice.last_checked_at = now
+                    await s.flush()
+                    if completes:
+                        await s.execute(
+                            update(NoticeVersion)
+                            .where(
+                                NoticeVersion.notice_id == notice.id,
+                                NoticeVersion.version_no == number,
+                            )
+                            .values(content_hash=hash_, raw_snapshot_key=key, text=text)
                         )
-                        .values(content_hash=hash_, raw_snapshot_key=key, text=text)
-                    )
-                else:
-                    s.add(
-                        NoticeVersion(
-                            notice_id=notice.id,
-                            version_no=number,
-                            content_hash=hash_,
-                            raw_snapshot_key=key,
-                            text=text,
-                            created_at=now,
+                    else:
+                        s.add(
+                            NoticeVersion(
+                                notice_id=notice.id,
+                                version_no=number,
+                                content_hash=hash_,
+                                raw_snapshot_key=key,
+                                text=text,
+                                created_at=now,
+                            )
                         )
-                    )
-                await nitt.corpus.replace(s, "notices", notice.id, chunks)
-            known[url] = (notice.id, hash_, number)
-            return "changed" if versions else "new"
+                    await nitt.corpus.replace(s, "notices", notice.id, chunks)
+                known[url] = (notice.id, hash_, number)
+                return "changed" if versions else "new"
+
+            return store
 
         def load(url: str) -> _Download:
             return _download(nitt, run.fetcher, url, attachments=True)
 
-        await run.each(links, load, save)
+        await run.each(links, load, prepare)
     return IngestSummary(
         new=run.counts["new"],
         changed=run.counts["changed"],
@@ -452,14 +535,13 @@ async def ingest_site(
         urls = [e["url"] for e in entries if _wanted(e, threshold)]
         run.counts["skipped"] = len(entries) - len(urls)
 
-        async def save(url: str, download: _Download) -> str:
+        async def prepare(url: str, download: _Download) -> Store:
             page_id, stored = known.get(url, (None, None))
             read = await run.text_of(download, stored)
             # A page is one document: while it cannot be converted there is nothing new.
             if read is None or read[0] == stored == INCOMPLETE + download.hash:
                 assert page_id is not None
-                run.unchanged_ids.append(page_id)
-                return "unchanged"
+                return run.unchanged(page_id)
             hash_, text = read
             title = download.docs[0].title or url
             key = f"pages/{hashlib.sha256(url.encode()).hexdigest()[:16]}.{download.ext}"
@@ -470,19 +552,23 @@ async def ingest_site(
                 download.docs[0].title,  # not the address that stands in for it
                 reuse=None if page_id is None else ("site_pages", page_id),
             )
-            async with nitt.deps.db.session() as s, s.begin():
-                if page_id is None:
-                    page = SitePage(url=url)
-                    s.add(page)
-                else:
-                    page = await s.get_one(SitePage, page_id)
-                page.title, page.snapshot_key, page.content_hash = title, key, hash_
-                page.content_type = download.ext
-                page.last_scraped_at = run.now()
-                await s.flush()
-                await nitt.corpus.replace(s, "site_pages", page.id, chunks)
-            known[url] = (page.id, hash_)
-            return "scraped"
+
+            async def store() -> str:
+                async with nitt.deps.db.session() as s, s.begin():
+                    if page_id is None:
+                        page = SitePage(url=url)
+                        s.add(page)
+                    else:
+                        page = await s.get_one(SitePage, page_id)
+                    page.title, page.snapshot_key, page.content_hash = title, key, hash_
+                    page.content_type = download.ext
+                    page.last_scraped_at = run.now()
+                    await s.flush()
+                    await nitt.corpus.replace(s, "site_pages", page.id, chunks)
+                known[url] = (page.id, hash_)
+                return "scraped"
+
+            return store
 
         def load(url: str) -> _Download:
             return _download(nitt, run.fetcher, url, attachments=False)
@@ -490,8 +576,11 @@ async def ingest_site(
         await run.each(
             urls,
             load,
-            save,
-            enough=lambda: max_new is not None and run.counts["scraped"] >= max_new,
+            prepare,
+            # Those being prepared count too: none is paid for and then not wanted.
+            enough=lambda running: (
+                max_new is not None and run.counts["scraped"] + running >= max_new
+            ),
         )
     return SiteIngestSummary(
         scraped=run.counts["scraped"],

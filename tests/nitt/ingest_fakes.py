@@ -217,6 +217,7 @@ class World:
         self.max_pages = 0  # FIRECRAWL_MAX_PAGES
         self.sitemap = tmp_path / "sitemap.json"
         self.threshold = "low"
+        self.at_once = 1  # the tests' one connection cannot serve two items at the same time
 
     @property
     def converted(self) -> list[str]:
@@ -245,7 +246,7 @@ class World:
         deps = Deps(settings, self.db, Cache.disabled(), self.llm, self.clock)
         return Nitt(
             deps,
-            NittSettings(nitt_sitemap_path=self.sitemap),
+            NittSettings(nitt_sitemap_path=self.sitemap, nitt_ingest_at_once=self.at_once),
             store=FileStore(settings, client=self.bucket),
             fetcher=lambda: Fetcher(
                 settings,
