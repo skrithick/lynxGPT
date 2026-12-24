@@ -82,7 +82,8 @@ Each is `uv run lynx nitt <command>`, run from the repository.
   database, and stored pages are not checked again). Notices are not limited. Without it a crawl
   stops at `CRAWL_MAX_PAGES`.
 - For a full crawl set `CRAWL_MAX_DEPTH=5` and `CRAWL_MAX_PAGES=5000`: the library's defaults (3 and
-  1,000) leave out deeper pages. What is not fetched at all is in `nitt/rules.py`.
+  1,000) leave out deeper pages. What is not fetched at all is in `nitt/rules.py`. A PDF is fetched
+  if its address or the text of a link to it says that it is of use ("syllabus", "fee", ...).
 - `--redo-scans`: reads unchanged scans again and tries given-up ones. It is free where a
   conversion is stored, and costs OCR credits where not. A notice whose text comes out different
   gets a new version.
@@ -187,6 +188,8 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
 
 - Only cited sources are listed, renumbered to match the text. With nothing found, the answer is "I
   don't have enough information to answer that."
+- A PDF stored from several addresses gives each passage once, under one of them. Pages are not
+  compared: some that are built by JavaScript look alike before they are rendered.
 - A question about the latest notices also gets the opening of the 8 newest, by publication date.
 - A follow-up is rewritten into a search query with one small extra model call.
 - Answers are cached for `ANSWER_CACHE_TTL_S` (a day), by question, shortened history, day, the

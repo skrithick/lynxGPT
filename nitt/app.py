@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from sqlalchemy import ColumnElement, case
+from sqlalchemy.orm import InstrumentedAttribute
+
 from lynxlib.deps import Deps
 from lynxlib.documents import Converter
 from lynxlib.fetch import Fetcher
@@ -12,6 +15,14 @@ from lynxlib.storage import FileStore
 from nitt.models import Notice, SitePage
 from nitt.rules import SITE_DOMAINS
 from nitt.settings import NittSettings
+
+
+def _same_pdf(
+    hash_: InstrumentedAttribute[str], is_pdf: ColumnElement[bool]
+) -> ColumnElement[str | None]:
+    """The change hash of a PDF, by which copies of one file are known. Not of a page: pages built
+    by JavaScript can have the same local text and say different things."""
+    return case((is_pdf & (hash_ != ""), hash_), else_=None)
 
 
 class Nitt:
@@ -34,8 +45,18 @@ class Nitt:
             deps.llm,
             name="nitt",
             sources={
-                "notices": Source(id=Notice.id, title=Notice.title, url=Notice.canonical_url),
-                "site_pages": Source(id=SitePage.id, title=SitePage.title, url=SitePage.url),
+                "notices": Source(
+                    id=Notice.id,
+                    title=Notice.title,
+                    url=Notice.canonical_url,
+                    same=_same_pdf(Notice.current_hash, Notice.canonical_url.ilike("%.pdf")),
+                ),
+                "site_pages": Source(
+                    id=SitePage.id,
+                    title=SitePage.title,
+                    url=SitePage.url,
+                    same=_same_pdf(SitePage.content_hash, SitePage.content_type == "pdf"),
+                ),
             },
             settings=deps.settings,
         )

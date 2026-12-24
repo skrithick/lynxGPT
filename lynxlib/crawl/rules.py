@@ -20,6 +20,7 @@ from lynxlib.fetch.urls import is_allowed_host
 Relevance = Literal["high", "low", "skip"]
 
 _PREVIEW_CHARS = 1500
+NOT_ALLOWED_PDF = "PDF not on the allowlist"
 _PLACEHOLDERS = frozenset({"url", "title", "content_preview"})
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
 
@@ -45,6 +46,7 @@ class CrawlRules(BaseModel):
     allowed_extensions: tuple[str, ...] = ("", ".html", ".htm", ".php", ".pdf", ".asp", ".aspx")
     blocked_paths: tuple[str, ...] = ()  # unquoted path, query as written; lowercase
     pdf_allow: tuple[str, ...] = ()  # if given, a PDF's path must match one
+    pdf_allow_link_text: tuple[str, ...] = ()  # or the text of a link to it one of these
     pdf_min_year: int | None = None  # drop a PDF whose file name holds an earlier year
     pdf_year_exempt: tuple[str, ...] = ()  # paths the year limit leaves alone
     blocked_link_text: tuple[str, ...] = ()
@@ -67,6 +69,7 @@ class CrawlRules(BaseModel):
         "dead_paths",
         "blocked_paths",
         "pdf_allow",
+        "pdf_allow_link_text",
         "pdf_year_exempt",
         "blocked_link_text",
         "dead_page_text",
@@ -89,6 +92,7 @@ class CrawlRules(BaseModel):
     @field_validator(
         "blocked_paths",
         "pdf_allow",
+        "pdf_allow_link_text",
         "pdf_year_exempt",
         "blocked_link_text",
         "pdf_skip_names",
@@ -155,8 +159,9 @@ def drop_reason(rules: CrawlRules, url: str, link_text: str = "") -> str | None:
     if _matches(rules.blocked_paths, path + query):
         return "blocked path"
     if extension == ".pdf":
-        if rules.pdf_allow and not _matches(rules.pdf_allow, path):
-            return "PDF not on the allowlist"
+        named = _matches(rules.pdf_allow, path) or _matches(rules.pdf_allow_link_text, link_text)
+        if rules.pdf_allow and not named:
+            return NOT_ALLOWED_PDF
         oldest = rules.pdf_min_year
         if (
             oldest is not None

@@ -205,6 +205,22 @@ async def test_second_crawl_adds_only_new_pages(
     assert "/too-deep.html" not in site.requested
 
 
+async def test_a_later_link_can_say_what_a_pdf_is(site: Site, tmp_path: Path) -> None:
+    site.pages = {
+        "/": (
+            f"<html><title>Home</title><body>{FILLER}<a href='/b.html'>B</a>"
+            "<a href='/files/1.pdf'><img src='/icon.png'></a><a href='/files/1.pdf'>Syllabus</a>"
+            "<a href='/files/2.pdf'>Click here</a><a href='/files/3.pdf'>Click here</a>"
+        ),
+        "/b.html": f"<html><body>{FILLER}<a href='/files/2.pdf'>The syllabus</a></body></html>",
+        **{f"/files/{n}.pdf": "a file" for n in (1, 2, 3)},
+    }
+    rules = site.rules(pdf_allow=("fees",), pdf_allow_link_text=("syllabus",))
+    result = await crawl_site(rules, settings(), tmp_path / "sitemap.json")
+    assert sorted(site.paths(result)) == ["/", "/b.html", "/files/1.pdf", "/files/2.pdf"]
+    assert "/files/3.pdf" not in site.requested
+
+
 async def test_two_crawls_in_one_process_each_keep_their_limit(site: Site, tmp_path: Path) -> None:
     links = [f"/p{i}.html" for i in range(12)]
     chain = [f"/n{i}.html" for i in range(8)]

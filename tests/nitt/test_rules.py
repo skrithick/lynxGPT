@@ -92,6 +92,19 @@ def test_links_dropped_by_their_text(link_text: str) -> None:
     assert drop_reason(RULES, SITE + "page.html", "Academics") is None
 
 
+@pytest.mark.parametrize(
+    ("link_text", "fetched"),
+    [
+        ("CSE Syllabus", True), ("Fee structure 2026-27", True), ("B.Tech Curricula", True),
+        ("Examinations", True), ("Time Table", True), ("Hostel allotment", True),
+        ("Click here", False), ("Coffee with the Director", False), ("", False),
+        ("Tender notice", False),
+    ],
+)  # fmt: skip
+def test_a_link_can_say_what_its_pdf_is(link_text: str, fetched: bool) -> None:
+    assert (drop_reason(RULES, SITE + "docs/doc_123.pdf", link_text) is None) is fetched
+
+
 def test_only_the_institute_site_is_crawled_over_https() -> None:
     assert RULES.start_urls == (SITE,)
     assert drop_reason(RULES, "https://example.org/home/") == "domain not allowed"

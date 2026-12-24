@@ -29,7 +29,7 @@ from lynxlib.db import Database
 from lynxlib.documents import content_hash
 from lynxlib.retrieval.models import Chunk
 from lynxlib.storage import StorageError
-from nitt.ingest import SiteIngestSummary, ingest_site
+from nitt.ingest import SiteIngestSummary, ingest_notices, ingest_site
 from nitt.models import SitePage
 from nitt.rules import NOTICES_URL, PREVIOUS_NOTICES_URL
 
@@ -296,3 +296,22 @@ async def test_a_page_without_text_is_stored_under_its_title(world: World) -> No
     sent = len(world.llm.calls)
     assert await run(world) == summary(unchanged=2)
     assert len(world.llm.calls) == sent
+
+
+async def test_copies_of_a_pdf_are_found_once(world: World) -> None:
+    """The same file at three addresses, one of them a notice; and two pages built by JavaScript,
+    which look alike before they are rendered."""
+    pdf = text_pdf("hostel fees")
+    notice = world.site.put("/n/fees.pdf", pdf)
+    world.site.notices(notice)
+    files = [world.site.put(f"/home/{name}.pdf", pdf) for name in ("fees-a", "fees-b")]
+    thin = [world.site.put(f"/home/{n}/", page("<p>Loading</p>", "App")) for n in ("x", "y")]
+    world.map(*files, *thin)
+    await ingest_notices(world.nitt())
+    await run(world)
+
+    hits = await world.nitt().corpus.search("hostel fees", top_k=8, max_distance=2.0)
+
+    assert len([hit for hit in hits if "text layer about hostel fees" in hit.text]) == 1
+    assert {url for url in thin if any(url in hit.text for hit in hits)} == set(thin)
+    assert len(hits) == 3

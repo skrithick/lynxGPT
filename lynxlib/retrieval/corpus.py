@@ -6,11 +6,22 @@ with, and only rows of the current one are searched or reused.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, delete, func, select, text, update
+from sqlalchemy import (
+    ColumnElement,
+    Label,
+    Select,
+    and_,
+    delete,
+    func,
+    null,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
@@ -30,11 +41,16 @@ log = get_logger("retrieval")
 
 @dataclass(frozen=True)
 class Source:
-    """Where one kind of item lives: the id, title and URL columns of an app's table."""
+    """Where one kind of item lives: the id, title and URL columns of an app's table.
+
+    Items with an equal `same`, of any source, are copies of one document: a search gives each of
+    its passages once. NULL is a copy of nothing.
+    """
 
     id: InstrumentedAttribute[Any]
     title: InstrumentedAttribute[Any]
     url: InstrumentedAttribute[Any]
+    same: ColumnElement[Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +74,23 @@ class Hit:
     distance: float  # cosine distance to the query; 0 where nothing was compared
     title: str | None
     url: str | None
+    same: Any = field(default=None, compare=False)  # the item's `Source.same`
+
+
+def without_copies(hits: Iterable[Hit]) -> list[Hit]:
+    """Each passage once, the first of it. All that is found of a document and its copies is
+    credited to the copy that comes first, so that it is cited as one source."""
+    first: dict[Any, Hit] = {}
+    kept: dict[tuple[Any, ...], Hit] = {}
+    for found in hits:
+        hit = found
+        if hit.same is not None:
+            lead = first.setdefault(hit.same, hit)
+            hit = replace(
+                hit, source=lead.source, item_id=lead.item_id, title=lead.title, url=lead.url
+            )
+        kept.setdefault((hit.source, hit.item_id, hit.chunk_index), hit)
+    return list(kept.values())
 
 
 def _contextualize(title: str, headings: str, chunk: TextChunk) -> str:
@@ -204,6 +237,38 @@ class Corpus:
         with watch.step("embed"):
             [vector] = await self._vectors([query], "query")
         distance = Chunk.embedding.cosine_distance(vector).label("distance")
+        # A write session, never committed: ending it rolls back, which undoes the setting below.
+        with watch.step("search"):
+            async with self._db.session() as s:
+                # The index filters only after picking its nearest rows; without this, rows of
+                # another model or corpus could use up every pick and leave few hits or none.
+                await s.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+                limit = top_k
+                while True:
+                    rows = (await s.execute(self._nearest(distance, limit, max_distance))).all()
+                    hits = without_copies(
+                        Hit(
+                            r.source,
+                            r.item_id,
+                            r.chunk_index,
+                            r.content,
+                            r.headings,
+                            float(r.distance),
+                            r.title,
+                            r.url,
+                            r.same,
+                        )
+                        for r in rows
+                    )
+                    # Copies took up places, and there may be more to fill them with.
+                    if len(hits) >= top_k or len(rows) < limit:
+                        return hits[:top_k]
+                    limit *= 4
+
+    def _nearest(
+        self, distance: Label[Any], limit: int, max_distance: float
+    ) -> Select[tuple[Any, ...]]:
+        """The `limit` nearest chunks, less those too far or without an item."""
         # The nearest rows come off the index first; only those few are joined to their items.
         top = (
             select(
@@ -216,7 +281,7 @@ class Corpus:
             )
             .where(Chunk.source.in_(self._sources), Chunk.embedded_with == self._llm.embed_id)
             .order_by(distance)
-            .limit(top_k)
+            .limit(limit)
             .subquery()
         )
         sources = self._sources.values()
@@ -224,35 +289,16 @@ class Corpus:
             top,
             func.coalesce(*(s.title for s in sources)).label("title"),
             func.coalesce(*(s.url for s in sources)).label("url"),
+            func.coalesce(*(null() if s.same is None else s.same for s in sources)).label("same"),
         )
         for name, source in self._sources.items():
             statement = statement.outerjoin(
                 source.id.class_, and_(top.c.source == name, source.id == top.c.item_id)
             )
-        statement = statement.where(
+        return statement.where(
             top.c.distance <= max_distance,
             func.coalesce(*(s.id for s in sources)).is_not(None),  # the item is still there
         ).order_by(top.c.distance)
-        # A write session, never committed: ending it rolls back, which undoes the setting below.
-        with watch.step("search"):
-            async with self._db.session() as s:
-                # The index filters only after picking its nearest rows; without this, rows of
-                # another model or corpus could use up every pick and leave few hits or none.
-                await s.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
-                rows = (await s.execute(statement)).all()
-        return [
-            Hit(
-                r.source,
-                r.item_id,
-                r.chunk_index,
-                r.content,
-                r.headings,
-                float(r.distance),
-                r.title,
-                r.url,
-            )
-            for r in rows
-        ]
 
     async def leading(
         self, source: str, *, order_by: Sequence[ColumnElement[Any]], limit: int
@@ -270,6 +316,7 @@ class Corpus:
                 Chunk.headings,
                 table.title.label("title"),
                 table.url.label("url"),
+                (null() if table.same is None else table.same).label("same"),
             )
             .join(
                 table.id.class_,
@@ -280,7 +327,10 @@ class Corpus:
         )
         async with self._db.read() as s:
             rows = (await s.execute(statement)).all()
-        return [Hit(source, r.item_id, 0, r.content, r.headings, 0.0, r.title, r.url) for r in rows]
+        return [
+            Hit(source, r.item_id, 0, r.content, r.headings, 0.0, r.title, r.url, r.same)
+            for r in rows
+        ]
 
     async def version(self) -> int:
         """How many times the corpus has been written; 0 if never."""

@@ -58,7 +58,10 @@ async def crawl(settings: Settings) -> CrawlResult:
   `CRAWL_THRESHOLD=high`, a model labels the new pages that the rules leave undecided, using
   `classify_prompt` (which may use `{url}`, `{title}`, `{content_preview}`). That costs one call per
   such page; the default "low" costs nothing.
-- `drop_reason(rules, url)` says which rule drops a URL: use it to debug rules.
+- With `pdf_allow`, only PDFs whose path matches it are fetched. `pdf_allow_link_text` also lets in
+  one whose link says what it is ("Syllabus" for `doc_123.pdf`). Any link to it counts, also a later
+  one. The other rules still apply.
+- `drop_reason(rules, url, link_text)` says which rule drops a URL: use it to debug rules.
 
 ## `lynxlib.documents`
 
@@ -155,6 +158,10 @@ async def ask(deps: Deps, question: str) -> Answer:
   `corpus.replace(s, source, item_id, [])`.
 - Every write raises the corpus's version, and cached answers are keyed by it: no manual
   invalidation.
+- One document at several addresses would fill an answer with copies. Give `Source` a `same`
+  expression (such as a hash of the content; NULL: a copy of nothing): items of equal value, of any
+  source, then give each passage once, credited to the copy that comes first. All stay stored.
+  Copies are taken to have equal text: passages are matched by their position.
 - Similarity search cannot answer "what is the latest?". Pass `extra_hits`, built on
   `corpus.leading(source, order_by=..., limit=...)`. It is given the question as asked. To decide
   by what a follow-up means instead ("any more of those?"), pass `extra_hits_take_query=True`: it

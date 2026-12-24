@@ -104,12 +104,19 @@ RULES = CrawlRules(
         r"/webmail",
         r"/erp(/|$)",
     ),
-    # PDFs are most of the site, so one must look like core content to be fetched at all.
+    # PDFs are most of the site, so one must look like core content to be fetched.
     pdf_allow=(
         r"curriculum|syllabus|regulation|rules|ordinance|fee|calendar|time[-_ ]?table"
         r"|brochure|prospectus",
         r"admission|policy|nirf|annual[-_]report|circular|notice|scholarship|holiday",
         r"placement|exam|hostel|conduct|disciplin|\borcr[-_]|\bair[-_]\d{4}",
+    ),
+    # Or a link must say so: many files are named like "doc_123.pdf".
+    pdf_allow_link_text=(
+        r"\b(curricul(um|a)|syllab(us|i)|regulations?|rules|ordinances?|fees?|calendar"
+        r"|time[- ]?tables?|brochure|prospectus|admissions?|polic(y|ies)|nirf|annual\s+report"
+        r"|circulars?|notices?|scholarships?|holidays?|placements?|exam(s|inations?)?|hostels?"
+        r"|conduct|disciplin(e|ary)|orcr)\b",
     ),
     pdf_min_year=2020,  # an older year in a file name marks an archived document
     # These apply until replaced, however old: curricula to the batches still running.

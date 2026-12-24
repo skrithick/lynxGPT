@@ -21,7 +21,7 @@ from lynxlib.retrieval.citations import (
     group_by_source,
     keep_cited,
 )
-from lynxlib.retrieval.corpus import Corpus, Hit
+from lynxlib.retrieval.corpus import Corpus, Hit, without_copies
 from lynxlib.retrieval.history import Turn, compact_history, needs_rewrite
 from lynxlib.retrieval.settings import RetrievalSettings
 
@@ -215,7 +215,7 @@ class Answerer:
         return self._cache.key("answer", self._corpus.name, version, today.isoformat(), digest)
 
     async def _find(self, question: str, query: str, watch: Stopwatch) -> list[Hit]:
-        """The extra hits, then what a search finds, each chunk once."""
+        """The extra hits, then what a search finds, each passage once."""
         asked = query if self._extra_hits_take_query else question
         extra: list[Hit] = []
         if self._extra_hits:
@@ -228,10 +228,7 @@ class Answerer:
             max_distance=self._settings.rag_max_distance,
             watch=watch,
         )
-        unique: dict[tuple[str, int, int], Hit] = {}
-        for hit in [*extra, *found]:
-            unique.setdefault((hit.source, hit.item_id, hit.chunk_index), hit)
-        return list(unique.values())
+        return without_copies([*extra, *found])
 
     async def _standalone(self, question: str, earlier: str) -> str | None:
         """A follow-up rewritten so that search can find it on its own; None if that fails."""

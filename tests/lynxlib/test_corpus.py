@@ -297,6 +297,50 @@ async def test_search_applies_top_k_and_max_distance(db: Database, app_tables: N
     assert [h.item_id for h in await corpus.search("alpha beta")] == [1, 2]  # default 0.7
 
 
+def copies(db: Database) -> Corpus:
+    """Articles of one date, and pages of one title, count as copies of one document."""
+    day = func.to_char(Article.published, "YYYY-MM-DD")
+    return make(
+        db,
+        articles=Source(Article.id, Article.title, Article.url, same=day),
+        pages=Source(Page.id, Page.title, Page.url, same=Page.title),
+    )
+
+
+async def test_a_document_and_its_copies_give_each_passage_once(
+    db: Database, app_tables: None
+) -> None:
+    day = date(2026, 1, 2)
+    await add(db, *(article(n, published=day) for n in range(1, 8)), article(8), article(9))
+    await add(db, Page(id=1, title="2026-01-02", url="https://x/p/1"))
+    await add(db, row(1, "alpha beta"), *(row(n, "alpha beta x") for n in range(2, 8)))
+    # A second passage, found in a copy only: it is kept, and credited to the first.
+    await add(db, row(1, "alpha beta y z", source="pages", index=1))
+    await add(db, row(8, "alpha gamma delta"), row(9, "alpha gamma delta"))
+
+    hits = await copies(db).search("alpha beta", top_k=4, max_distance=2.0)
+
+    # Items 8 and 9 fill the places of the copies; without a value they are copies of nothing.
+    assert [(h.source, h.item_id, h.chunk_index) for h in hits[:2]] == [
+        ("articles", 1, 0),
+        ("articles", 1, 1),
+    ]
+    assert hits[1].text == "alpha beta y z"
+    assert (hits[1].title, hits[1].url) == ("T", "https://x/a/1")
+    assert {h.item_id for h in hits[2:]} == {8, 9}
+    assert len(await copies(db).search("alpha beta", top_k=2, max_distance=2.0)) == 2
+    plain = await make(db).search("alpha beta", top_k=4, max_distance=2.0)
+    assert len({h.item_id for h in plain}) == 4  # as before where no source says `same`
+
+
+async def test_leading_says_what_an_item_is_a_copy_of(db: Database, app_tables: None) -> None:
+    await add(db, article(1, published=date(2026, 1, 2)), row(1, "alpha"))
+    order = (Article.id.desc(),)
+    [hit] = await copies(db).leading("articles", order_by=order, limit=5)
+    [plain] = await make(db).leading("articles", order_by=order, limit=5)
+    assert (hit.same, plain.same) == ("2026-01-02", None)
+
+
 async def test_search_leaves_out_items_that_are_gone(db: Database, app_tables: None) -> None:
     await add(db, article(1))
     await add(db, row(1, "alpha"), row(2, "alpha"))

@@ -20,6 +20,7 @@ from scrapy.linkextractors import LinkExtractor
 
 from lynxlib.core.log import configure_logging, get_logger
 from lynxlib.crawl.rules import (
+    NOT_ALLOWED_PDF,
     CrawlRules,
     Relevance,
     classify,
@@ -63,7 +64,10 @@ class SiteSpider(scrapy.Spider):
         self.entries = read_sitemap(order.sitemap)
         self.known = {e["url"] for e in self.entries}
         self.new = 0
-        self.links = LinkExtractor(deny_extensions=[], unique=True)  # the rules decide, not these
+        # The rules decide, not the extractor. Where they read link texts, a page's every link to
+        # a URL counts, not just the first.
+        self.by_text = bool(order.rules.pdf_allow_link_text)
+        self.links = LinkExtractor(deny_extensions=[], unique=not self.by_text)
 
     async def start(self) -> AsyncIterator[scrapy.Request]:
         for start in self.order.rules.start_urls:
@@ -82,10 +86,12 @@ class SiteSpider(scrapy.Spider):
         if pdf or not isinstance(response, TextResponse):
             return
         for link in self.links.extract_links(response):
-            yield response.follow(
-                normalize(self.order.rules, link.url),
-                meta={"discovered_from": response.url, "link_text": link.text.strip()},
-            )
+            url, text = normalize(self.order.rules, link.url), link.text.strip()
+            # Not even requested: a URL is requested once, and a later link may have a better text.
+            if self.by_text and drop_reason(self.order.rules, url, text) == NOT_ALLOWED_PDF:
+                self.seen.dropped[NOT_ALLOWED_PDF] = None
+                continue
+            yield response.follow(url, meta={"discovered_from": response.url, "link_text": text})
 
     def _add(self, response: Response, relevance: Relevance, pdf: bool) -> None:
         if response.url in self.known:

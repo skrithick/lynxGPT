@@ -316,6 +316,18 @@ def test_the_year_limit_reads_every_year_in_the_name() -> None:
     assert drop_reason(bare, f"{SITE}/report-2021.pdf") is None
 
 
+def test_a_link_can_say_what_its_pdf_is() -> None:
+    rules = RULES.model_copy(update={"pdf_allow_link_text": (r"\bsyllabus\b",)})
+    url = f"{SITE}/files/doc_123.pdf"
+    assert drop_reason(rules, url, "CSE Syllabus") is None
+    assert drop_reason(rules, url, "Click here") == "PDF not on the allowlist"
+    assert drop_reason(RULES, url, "CSE Syllabus") == "PDF not on the allowlist"
+    # The other rules still count.
+    assert drop_reason(rules, f"{SITE}/login/doc.pdf", "Syllabus") == "blocked path"
+    assert drop_reason(rules, f"{SITE}/files/doc_2012.pdf", "Syllabus") == "PDF too old"
+    assert drop_reason(rules, url, "Syllabus tender") == "blocked link text"
+
+
 def test_the_query_is_matched_as_written() -> None:
     assert drop_reason(RULES, f"{SITE}/x.aspx?next=%2Flogin") is None
     assert drop_reason(RULES, f"{SITE}/x.aspx?next=/LOGIN") == "blocked path"
@@ -352,6 +364,8 @@ def test_rules_survive_json() -> None:
         {"allowed_domains": ("example.test", "")},
         {"blocked_paths": ("",)},
         {"pdf_allow": (" ",)},
+        {"pdf_allow_link_text": ("(",)},
+        {"pdf_allow_link_text": ("",)},
         {"pdf_year_exempt": ("",)},
         {"blocked_link_text": ("",)},
         {"dead_page_text": ("",)},
