@@ -74,12 +74,15 @@ These write to the database, and most cost model or OCR credits.
 ```sh
 uv run lynx nitt crawl --max-pages 20         # a small first run: 20 pages, no notices
 uv run lynx nitt ingest-site --max-pages 20
-uv run lynx nitt refresh                      # everything; use this one in schedules
+uv run lynx nitt refresh                      # everything: crawl, pages, then notices
 uv run lynx nitt --help                       # ingest-notices, flush, reembed and the options
 ```
 
 Notices have no limit, also not with `--max-pages`. The first `ingest-notices` or `refresh`
 processes every notice on the list, which costs model and OCR credits.
+
+In schedules, run `ingest-notices` on its own and often, beside a daily or weekly `refresh`: in
+`refresh` the notices come last, so one failed step before them means none that day.
 
 Run them from the repository's root, on the machine of the server: the crawl keeps its list of pages
 in a local file. Options, exit codes and what stops a run are in [the app's page](docs/nitt.md).

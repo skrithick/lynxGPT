@@ -98,7 +98,13 @@ Each is `uv run lynx nitt <command>`, run from the repository.
 
 An ingest is bad when more items failed than were handled (new, changed, unchanged or stored), or
 when the notice list gave no usable link. With `--max-pages`, only pages not yet stored are tried,
-so old dead links alone can give 1. **Schedule plain `refresh`.**
+so old dead links alone can give 1.
+
+### Schedules
+
+Run `ingest-notices` on its own and often, beside a daily or weekly plain `refresh`. In `refresh`
+the notices come last, so a failed crawl, a storage error or a slow site means none that day. An
+update that starts while another one runs is refused (exit 1) and waits for its next turn.
 
 ## What an update does
 
@@ -111,25 +117,33 @@ uses the database. One that stops partway leaves whole items only, and the next 
    unchanged.
 3. A scan or a page built by JavaScript is converted by Firecrawl. A complete conversion is stored
    under `converted/` before anything is embedded, and looked up there first, so it is paid for
-   once. A scan is read whole unless `FIRECRAWL_MAX_PAGES` says otherwise.
+   once. A scan is read whole unless `FIRECRAWL_MAX_PAGES` says otherwise. One read under a cap
+   counts as complete, and its conversion is kept apart: after lifting the cap, `--redo-scans` reads
+   it whole, for credits.
 4. Then the raw file is uploaded (under `notices/` or `pages/`), unchanged chunks keep their
    vectors, and one short transaction writes the row, the version and the chunks.
 
 Without a Firecrawl key, without credits, or after a failed conversion, the local text is stored and
 the row is marked `incomplete:`. A later run converts it, and embeds again only then. If Firecrawl
 cannot read a particular document in 3 runs, it is not sent again until `--redo-scans`. The count is
-kept under `converted/`.
+kept under `converted/`. A notice with no text yet, such as a scan not yet converted, is stored
+under its title, so that it is among the latest notices; a page like that likewise, if it has a
+title.
 
 ### What stops a run
 
-- A missing or refused model key, a used-up daily quota, model calls switched off.
+- A missing or refused model key, model calls switched off.
+- A used-up quota that the provider names as one: a daily limit, `insufficient_quota` or status 402.
+- 5 items in a row that fail on a model call, whatever the provider's words (some word a used-up
+  quota like a passing rate limit). Any item handled in between, unchanged ones too, starts the
+  count again.
 - A missing or unusable setting, or a vector of the wrong width.
 - A storage failure, except a file too large for the bucket (below).
 - A database that can no longer be read.
 - For notices, a notice list that cannot be fetched.
 
-Anything else (a rate limit or timeout that outlasts the retries, a broken file) fails that item
-only: it is logged, counted as `failed` and tried next run. Running out of Firecrawl credits or a
+Anything else (a rate limit or timeout that outlasts the retries, a broken file) fails that item:
+it is logged, counted as `failed` and tried next run. Running out of Firecrawl credits or a
 refused Firecrawl key does not stop a run; documents stay incomplete.
 
 ### Items that are left out or fail
@@ -151,6 +165,9 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
 - `flush` deletes the four tables' rows, empties the sitemap and deletes the files under `notices/`
   and `pages/`. It keeps `converted/`: those conversions were paid for. It also drops cached
   answers. The database is cleared even if the files cannot be deleted.
+- After a flush every notice is new again. Its version history and `first_seen_at` are gone,
+  everything is embedded again, scans with no conversion under `converted/` are paid for again, and
+  a frontend that listens for new notices sees all of them.
 - `reembed` embeds the stored chunk texts that another model embedded, in batches that are each
   kept, then rebuilds the vector index. It reads no documents. Searches wait during the rebuild.
 
@@ -226,7 +243,7 @@ its own.
    place here to keep the list of pages.
 3. Rename the settings (below). **A name that is not known is ignored without a message.**
 4. **Unset `FIRECRAWL_MAX_PAGES`, or set it to 0.** The old setup used 10, so long scans were cut
-   off. A conversion made under a cap is stored as complete and reused.
+   off. A scan read under a cap counts as complete, and stays cut until `--redo-scans`.
 5. Compare the live tables `notice`, `noticeversion`, `sitepage` and `chunk` with migrations 0002
    and 0003. A table that exists is left as it is, whatever its columns. pgvector 0.8 or newer is
    needed.
@@ -278,7 +295,8 @@ uv run lynx nitt reembed
   version, because a newer PDF reader can extract its text a little differently. A notice with an
   attached PDF outside nitt.edu gets a new version without that text.
 - Scans that the old backend cut at 10 pages, or stored without OCR, stay so. `--redo-scans` reads
-  them again; on old data that costs credits for every scan.
+  them again; on old data that costs credits for every scan. A notice that the old backend stored
+  without any text is not among the latest notices until then, or until it changes.
 - Pages built by JavaScript that it stored without conversion stay so too. `--redo-scans` does not
   reach them: it reads only scans again.
 

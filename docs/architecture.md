@@ -81,6 +81,10 @@ same thing in the same way.
 `nitt/` is the example to follow. Its operations take one object (`Nitt`) that holds what they
 need, and its settings are a `BaseConfig` of their own.
 
+The bucket and the vector store are shared by all apps, so an app added later must start its
+stored files' names and its `Chunk.source` values with its own name. The prefixes `notices/`,
+`pages/` and `converted/` and the sources `notices` and `site_pages` are NITT's.
+
 A new app must also be added to:
 
 - `pyproject.toml`: the wheel's `packages`, ruff's `src` and `known-first-party`, mypy's `files`,
