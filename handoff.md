@@ -1,0 +1,204 @@
+# Handoff: the Jobs app, the shared pages and the NITT page
+
+State on 2026-12-24, branch `jobs-app`. It covers everything this branch adds to `main`. How things
+work is in `docs/`; this file says what changed, why, and what is still open.
+
+## Read this first
+
+1. **Not merged, and nothing runs on a server yet.** Everything works on a developer's machine only.
+2. **Migration 0004 is new** (12 tables). `uv run lynx db upgrade` applies it. It touches no NITT table.
+   Take 0005 for the next one.
+3. **`uv sync` is needed:** one new dependency, `tldextract`. The Jobs app also needs
+   `uv run playwright install chromium`.
+4. **Run one worker only, anywhere.** `lynx jobs worker` starts on all 2,845 boards, on all formatting and
+   on every queued Claude request. It has no small mode. A developer's machine and a server that share
+   one database must not both run it.
+5. **NITT has a page now, at `/nitt/`,** and no data. Its owner has to know: `AGENTS.md` used to say that NITT
+   has no frontend. Loading data (`crawl`, `ingest-site`, `ingest-notices`) costs model and OCR credits
+   and was not done.
+6. **`lynxlib` grew a lot.** Existing calls keep working, but a few things behave differently:
+   see [what the NITT app may notice](#what-the-nitt-app-may-notice).
+7. **Never tried for real:** the Docker image, ARM64, a scraper request through GitHub, tracker emails,
+   the formatting on the new code, NITT against its real services.
+8. **Money and quotas:** formatting uses Gemini keys on the free quota. Claude's scrapers use the plan of
+   whoever owns the cloud task. Supabase's free plan ends at 500 MB, and a full load is expected to take
+   about 400 MB.
+9. **Secrets** are in `.env` only, never in git. `.env.example` lists the names. `.env.gemini` is no longer
+   read: the Gemini keys go in `LLM_API_KEYS`.
+10. **`data_new.zip` is not in the repository.** It is somebody else's list of career sites. Its useful
+    boards are already in `jobs/boards/boards.csv`.
+
+## Try it
+
+```sh
+uv sync
+uv run playwright install chromium
+cp .env.example .env                # DATABASE_URL, ADMIN_TOKEN, LLM_API_KEYS
+uv run lynx db upgrade
+uv run lynx jobs import             # loads the 2,845 boards; reads none
+uv run lynx jobs scrape --board cred --board capgemini   # no model
+uv run lynx jobs format --limit 20  # a little Gemini quota
+uv run lynx jobs status             # counts, database size, model calls and tokens of the last day
+uv run python server.py             # http://127.0.0.1:8000
+```
+
+`/` leads to `/jobs/` (create an account there), `/jobs/admin/` asks for `ADMIN_TOKEN`, `/nitt/` is open.
+
+## What is new
+
+### Jobs app (`jobs/`, docs in `docs/jobs.md`)
+
+- **Three levels of scraping, none of which needs a model, then Claude.**
+  1. Plain requests: 15 adapters for job platforms (Ashby, Breezy, CareerPuck, Eightfold, Greenhouse,
+     Jobvite, Lever, MyNextHire, Oracle, Phenom, Rippling, SmartRecruiters, SuccessFactors, Taleo,
+     Workday; `jobs/adapters/`), and `generic.py` for any other site.
+  2. Playwright (`browser.py`), when a page needs JavaScript.
+  3. Claude (`claude.py`, `claude_queue.py`), when both failed. It writes a scraper once; after that the
+     saved script runs without a model.
+  What worked for a board is remembered. A site that blocks us is not worked around, nor sent to Claude.
+- **Claude works through GitHub, so the server holds no Claude sign-in.** The worker opens an issue in a
+  private repository, a cloud task answers with a pull request, and the script is checked, tried in the
+  script runner and saved. One second try, 24 hours to answer, three open requests at most.
+  - `JOBS_CLAUDE_AUTO_SEND`: `false` (default) waits for an admin, who sends one, several or all sites.
+  - `JOBS_CLAUDE_AUTO_ACCEPT`: `false` (default) puts a script live when a person merged it, `true` as soon as
+    it passes the checks. With both `true`, code nobody read runs on the server. It runs in a process of
+    its own without secrets, which is not an OS sandbox.
+  - Setup, with the task's prompt: "Claude" in `docs/jobs.md`.
+- **Parallel and polite.** Up to 256 boards and 200 requests at once, with a lane per platform and per
+  Workday server group, and a pace per host that speeds up while answers are quick and slows at a refusal.
+  Workday refuses more than about 2 requests a second for each server group.
+- **Batched writes.** Many boards are saved in a few statements. An unchanged job is not written again.
+- **Only jobs in India.** Freshers are tagged. Postings older than a year are left out. A job is removed after two
+  complete reads without it, and a listing that shrinks by more than half is not believed at first.
+- **Formatting (`formatter.py`, `layout.py`).** Each distinct text goes to the model once, by the hash of
+  the raw text, about 20 to a call. The model only says which block belongs where and names the facts;
+  the code builds the text from the original words, and drops a salary or experience whose numbers are
+  not in it. Calls are spread over all keys and models.
+- **Search (`index.py`, `query.py`).** A local SQLite file, refreshed every minute, answers in 3 to 8 ms at
+  over 90,000 results, with facets, spelling, suggestions, and phrases that set filters ("remote java
+  pune"). Postings with the same text show as one. No embeddings, by the owner's decision.
+- **Trackers (`trackers.py`).** Saved searches with a daily email, when SMTP is set up.
+- **Worker, commands, API.** `worker`, `scrape`, `format`, `claude-list`, `claude-send`, `claude-run`, `index`,
+  `status`, `import`, `discover`, `prune`. The routes follow `docs/jobs-api.md` and need sign-in; that
+  page also lists what was added to the contract: `suggest`, `stats`, facets, `similar`, the admin routes.
+- **Left out by the owner's decision:** AI chat and AI search.
+
+### Boards (`jobs/boards/boards.csv`)
+
+- 2,845 boards. 205 came from checking about 12,900 links of `data_new.zip` for jobs in India.
+- Added on request: Wipro (5,108 jobs in a trial read), HCLTech (10,926), Deloitte (2,548), Zoho (2),
+  Cognizant (blocks us). Google, Amazon, Microsoft, Adobe and NVIDIA are in the list and were read.
+- 16 scrapers written for single sites were **removed** on request: accenture-india, amazon-india,
+  apple, arm, atlassian, d-e-shaw-india, ericsson, flipkart, goldman-sachs, google-india, infosys, intuit,
+  meta, sap-india, swiggy, synopsys-india. The general levels read most of these sites. Lost by it:
+  Infosys (974 jobs) and SAP (86), which refuse us, and part of Meta (14 of 35).
+- Removed as duplicates: a second Kotak board and the Accenture Workday board.
+
+### Pages
+
+- **Shared look, `lynxlib/web/ui/`, served at `/ui/`:** colours, type, controls, icons, fonts, sign-in, and
+  helpers that put text on a page only as text. No build step and no framework.
+- **`/jobs/`:** job cards on the left, the open job beside them; on a phone it opens over the list. Common filters are
+  always visible. Pay shows only when known. Trackers, links to share, `j`/`k` keys, light and dark.
+- **`/jobs/admin/`:** the sites no scraper could read, by state, with buttons to send or dismiss.
+- **`/nitt/`:** a question box whose answers link to their numbered sources, and the list of notices with a
+  title search. No sign-in, like the routes behind it. It only calls the existing `/api/nitt` routes.
+- Company logos are coloured initials: real ones would come from another host, which the page's security
+  policy refuses and which would learn what people look at.
+- Colours, fonts and controls are from the team's Figma file; the layout differs from it on purpose
+  (`docs/jobs-design.md`).
+
+### `lynxlib`
+
+General code went into the library, as `docs/guidelines.md` asks, each part with tests and docs.
+
+| Block | New |
+| --- | --- |
+| `core` | `lanes` (many items at once, slow kinds apart), `repeat` (a step for ever) |
+| `fetch` | `AsyncFetcher` (many hosts, a pace for each, public addresses only), `SharedPace`, reply and sitemap helpers, `canonical_url`, `registrable_domain` |
+| `db` | `batch`: many rows as one parameter, and a writer that saves in batches |
+| `documents` | `blocks`, `dom`, `embedded`, `feed`; Indian salaries, cities and places; `soften_capitals`, `strip_contacts`, `digest` |
+| `llm` | `slots` (several keys and models, each at its quota), `partial` (a reply that was cut off) |
+| `records` | `batch.sync_many`, `changes`, `keep_known`, `opaque` |
+| `registry`, `review` | `apply_entries`, `disable_missing`, `batch`; `open_reviews`, `resolve_reviews` |
+| `search` | `local`, `local_sync`, `words`: the local index |
+| `alerts` | digests over a local index |
+| `listing` (new block) | finds a site's list of records by rules, or in a browser |
+| `agent` | `oneshot` (one request for a script, and its trial), `handoff` (through GitHub) |
+| `scripts` | `run_source`, `add_version`, a check of the domains a script names, known items skipped, `complete` |
+| `accounts` | `routes`: register, login, logout, me |
+| `web` | `pages`, `replies` (ETag), `ui/` |
+| `cli` | `positive`, `safe_errors` |
+
+New settings of the library: `LLM_MODELS`, `LLM_KEY_RPM`, `LLM_KEY_TPM`, `LLM_QUOTA_RESET_TZ`, `SDK_PER_HOST`.
+Unset, they change nothing. The app's are `JOBS_*` and `GITHUB_TOKEN` (`jobs/settings.py`).
+
+### What the NITT app may notice
+
+- `server.py` also mounts `/api/auth`, `/api/jobs`, `/ui/`, `/jobs/`, `/nitt/`, and `/` now leads to `/jobs/`.
+- For scraper scripts: an error page from a server now counts as a failure, not as an empty list;
+  "load more" stops at a hidden or disabled button; a run that stops at `max_pages` counts as incomplete.
+- Existing tests that had to change: `test_usage_db.py` used `0004` as a migration that does not exist (now
+  `9999`), `tests/nitt/test_routes.py` listed every route of the server (it now leaves out `/api/auth` and
+  `/api/jobs`), `test_scripts_run.py` (2 lines), and `conftest.py` (knows the new tables and settings).
+  Other existing tests only got additions.
+
+### Server files
+
+`Dockerfile`, `docker-compose.yml`, `.dockerignore`, `.env.example`: one image for `server` and `worker`, with
+Redis, and a `setup` step that migrates and imports the boards. Steps: "Running it on a server" in `docs/jobs.md`.
+
+### Database (migration 0004)
+
+- The app's: `jobs`, `job_changes`, `job_texts`, `job_sites`.
+- The library's, for all apps: `sites`, `scraper_versions`, `scrape_runs`, `review_items`, `users`, `sessions`,
+  `saved_searches`, `digest_log`.
+- All with row level security. A description is stored once, however many jobs share it, and its raw text is
+  replaced by the formatted one.
+
+## How it got here
+
+1. The pipeline was built as a separate app from an earlier experiment, whose old tables were wiped.
+2. Full reads of all boards on 2026-12-23, without a model: 123,310 jobs, 114,983 with text, 355 MB. The first
+   took about an hour, the last 22 minutes. These figures are from **before** the move onto the library.
+3. `main` was pulled with its rules, and the app was moved onto `lynxlib`. Its Python went from 12,234 to
+   7,571 lines. Recorded replies of 79 sites gave the same 950 jobs before and after, and 196 of 196
+   searches gave the same results.
+4. The Claude level first ran a command on the machine. It now goes through GitHub.
+5. The jobs tables were wiped again on 2026-12-24 and rebuilt with migration 0004.
+6. The pages were redesigned, and the NITT page was added.
+
+## Still to do
+
+1. **Server.** The network and the SSH key at Oracle (Mumbai, free ARM size: 2 cores, 12 GB) are ready, but
+   Oracle has had no free machine so far. A retry runs on the owner's computer. Then: upload, build the image,
+   put Caddy with HTTPS in front, set `TRUST_PROXY_HEADERS=true`, and start with small steps, not the worker.
+2. **First real request to Claude.** The private repository, its token (it expires in January 2027) and the
+   cloud task exist. The issue trigger, network access and the GitHub App were not verified. Capgemini and Flipkart are
+   good first cases.
+3. **Look at the formatting** of 20 to 200 texts before the rest. A full load is some 79,000 texts, about
+   4,000 calls, days on the free quota.
+4. **NITT data:** start with `crawl --max-pages 20` and `ingest-site --max-pages 20`.
+5. **Emails:** `EMAIL_ENABLED`, `SMTP_*`, `APP_BASE_URL`.
+
+## Known problems
+
+- Without formatting, skills cannot be searched: search covers titles, employers and places.
+- Accenture did not finish in a 9 minute trial; a real run allows 30. It and Kotak were almost a third of all jobs.
+- Some employers' names are site codes until a text is formatted ("Eofh", "CSB").
+- Google's texts can start with a stray letter ("XNote:"), from an icon on its page.
+- A few jobs abroad of Meta and Synopsys are taken for India.
+- Some sites refuse us (Netflix, NetApp, Infosys, SAP, Cognizant, TCS). AMD did not answer at all.
+- About half of Kotak's jobs and most of Fortis, Startek, Aster and Havells have no text at the source.
+- `uv run pytest` over everything stops at once: `tests/lynxlib/test_cli.py` and `tests/nitt/test_cli.py` have the
+  same name. That was so before this branch. Run `tests/lynxlib`, `tests/nitt` and `tests/jobs` one by one.
+- More limits are at the end of `docs/jobs.md` and of each page in `docs/lynxlib/`.
+
+## Checks
+
+On this branch, with `main` as of 2026-12-24 (`e9fdf6e`) in it:
+
+- `ruff check`, `ruff format --check` and `mypy` (strict) pass.
+- All tests pass: 2,553 in `tests/lynxlib`, 464 in `tests/nitt`, 584 in `tests/jobs`. Skipped: 0.
+- The pages were clicked through in a browser with made-up data, at desktop and phone size. The real server
+  serves them all. Real jobs and real NITT answers were not looked at in the new design.

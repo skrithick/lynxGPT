@@ -40,6 +40,7 @@ from lynxlib.core.errors import (
 from lynxlib.db import Database
 from lynxlib.documents.text import storable
 from lynxlib.llm import LLMClient
+from lynxlib.records import changes
 from lynxlib.records.record import RecordType
 from lynxlib.registry.models import Site
 from lynxlib.retrieval.models import EMBED_DIM
@@ -436,31 +437,12 @@ async def recent_changes(
     `id` is the entry's own, `record_id` the record's. `site` is a slug.
     """
     _check_count("limit", limit)
-    table = st.table
-    log = st.kind.change_model
-    record = [table.c[n] for n in dict.fromkeys((st.title, *st.summary)) if n != "id"]
-    statement = (
-        select(
-            log.id,
-            log.record_id,
-            log.kind,
-            log.reactivated,
-            log.diff,
-            log.created_at,
-            *record,
-            Site.slug.label("site"),
-        )
-        .select_from(log)
-        .join(table, table.c.id == log.record_id)
-        .join(Site, Site.id == log.site_id)
-        .order_by(log.created_at.desc(), log.id.desc())
-        .limit(limit)
+    return await changes.recent_changes(
+        db,
+        st.kind,
+        columns=[n for n in dict.fromkeys((st.title, *st.summary)) if n != "id"],
+        change=_check_text("kind", kind) if kind else None,
+        site=_check_text("site", site) if site else None,
+        since=since,
+        limit=limit,
     )
-    if kind:
-        statement = statement.where(log.kind == _check_text("kind", kind))
-    if site:
-        statement = statement.where(Site.slug == _check_text("site", site))
-    if since:
-        statement = statement.where(log.created_at >= since)
-    async with db.read() as s:
-        return _rows(await s.execute(statement))

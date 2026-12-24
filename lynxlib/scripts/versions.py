@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lynxlib.core.errors import Conflict, NotFound
@@ -63,6 +65,46 @@ async def list_versions(db: Database, slug: str) -> list[VersionRow]:
             )
             for v in rows
         ]
+
+
+async def add_version(
+    db: Database,
+    slug: str,
+    source: str,
+    *,
+    strategy: str,
+    origin: str,
+    allowed_domains: Sequence[str],
+    report: dict[str, Any],
+    now: datetime,
+) -> int:
+    """Store a script as the site's next version, a candidate; returns its number.
+
+    It runs only once `activate_version` accepts it. Check it before: nothing here does.
+    """
+    async with db.session() as s, s.begin():
+        site = await find_site(s, slug)
+        await s.refresh(site, with_for_update=True)  # of two at once, each gets its own number
+        latest = await s.scalar(
+            select(func.max(ScraperVersion.version)).where(ScraperVersion.site_id == site.id)
+        )
+        version = (latest or 0) + 1
+        s.add(
+            ScraperVersion(
+                site_id=site.id,
+                version=version,
+                status="candidate",
+                strategy=strategy,
+                origin=origin,
+                allowed_domains=list(allowed_domains),
+                file_hash=hashlib.sha256(source.encode()).hexdigest(),
+                source=source,
+                validation_report=report,
+                created_at=now,
+            )
+        )
+    log.info("versions.added", "Version stored", site=slug, version=version, origin=origin)
+    return version
 
 
 async def _locked(s: AsyncSession, slug: str, version: int) -> tuple[Site, ScraperVersion]:

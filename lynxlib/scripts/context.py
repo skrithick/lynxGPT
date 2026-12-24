@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from html import unescape
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -29,30 +30,51 @@ _LONG_STRING = 80  # shorter strings in a page's data are labels, not prose
 MIN_DESCRIPTION_CHARS = 500
 # A shuffling API can serve a page of repeats mid-list, so one such page isn't the end
 REPEAT_PAGES_TO_STOP = 5
+_NOT_CONTENT = ("script", "style", "nav", "header", "footer", "noscript")
 
 
-def _strings(value: Any) -> Iterator[str]:
-    """Every string inside a JSON value."""
+def _strings(value: Any, *, at_keys: bool = True) -> Iterator[str]:
+    """Every string inside a JSON value; without `at_keys`, not the type names and the like
+    that JSON-LD keeps under "@type" and "@id"."""
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):
-        for item in value.values():
-            yield from _strings(item)
+        for key, item in value.items():
+            if at_keys or not key.startswith("@"):
+                yield from _strings(item, at_keys=at_keys)
     elif isinstance(value, list):
         for item in value:
-            yield from _strings(item)
+            yield from _strings(item, at_keys=at_keys)
 
 
-def _hydrated_text(html: str) -> str | None:
+def _hydrated(html: str, *, at_keys: bool = True) -> list[str]:
     """The long strings in data a page's scripts hand to JSON.parse."""
     found: list[str] = []
     for m in _HYDRATED.finditer(html):
         try:
             data = json.loads(json.loads(f'"{m[1]}"'))
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
-        found += [text for text in _strings(data) if len(text) >= _LONG_STRING]
-    return clean_text(" ".join(found))
+        strings = _strings(data, at_keys=at_keys)
+        found += [text for text in strings if len(text) >= _LONG_STRING]
+    return found
+
+
+def _as_html(text: str) -> str:
+    """HTML that a page may have escaped once more to put it in its data."""
+    return unescape(text) if "<" not in text and "&lt;" in text else text
+
+
+def _parts_html(entry: Mapping[str, Any], fields: Sequence[str] | Mapping[str, str]) -> str:
+    """The text of an entry's properties, each under its heading if it has one."""
+    headings = fields if isinstance(fields, Mapping) else {}
+    parts: list[str] = []
+    for key in fields:
+        strings = _strings(entry.get(key), at_keys=False)
+        if texts := [_as_html(t) for t in strings if t.strip()]:
+            parts += [f"<h3>{headings[key]}</h3>"] if headings.get(key) else []
+            parts += [f"<div>{t}</div>" for t in texts]
+    return "".join(parts)
 
 
 class Context:
@@ -64,17 +86,25 @@ class Context:
         settings: ScriptSettings,
         *,
         proxy: str | None = None,
+        known: Collection[str] = (),
+        known_key: str = "id",
     ) -> None:
+        """`known` holds the `known_key`s of the items whose details need not be fetched."""
         if barrier.armed():  # a script has been loaded: it gets one context, and makes none
             raise TypeError("Context is only for type hints; use the one passed to scrape()")
         self.site_url = site_url
         self.allowed_domains = tuple(allowed_domains)
         self.mode = mode
+        # What the run reports; a script cannot name these.
+        self.complete = True  # False once pages may have been left out
+        self.details = self.details_failed = 0
+        self._known = frozenset(known)
+        self._known_key = known_key
         self._settings = settings
         self.http = Fetcher(
             FetchSettings(
                 fetch_delay_s=settings.sdk_request_delay_s,
-                fetch_per_host=1,
+                fetch_per_host=settings.sdk_per_host,
                 fetch_retries=settings.sdk_retries,
                 fetch_timeout_s=settings.sdk_timeout_s,
                 fetch_user_agent=settings.sdk_user_agent,
@@ -155,19 +185,36 @@ class Context:
     def clean(self, text: object) -> str | None:
         return clean_text(text)
 
+    def schema_data(self, html: str, schema_type: str) -> dict[str, Any]:
+        """A page's schema.org data of one type as it stands, or {}."""
+        for tag in self.soup(html).select('script[type="application/ld+json"]'):
+            try:
+                data = json.loads(tag.string or "", strict=False)
+            except (ValueError, RecursionError):
+                continue
+            entries = data.get("@graph", data) if isinstance(data, dict) else data
+            for entry in entries if isinstance(entries, list) else [entries]:
+                if isinstance(entry, dict) and entry.get("@type") == schema_type:
+                    return entry
+        return {}
+
     def page_description(
         self,
         html: str,
         selector: str | None = None,
         *,
         schema_type: str,
-        fields: Sequence[str],
+        fields: Sequence[str] | Mapping[str, str],
+        as_html: bool = False,
     ) -> str | None:
         """A detail page's text: from `selector`, its schema.org data, or the page itself.
 
         `schema_type` is the schema.org type the page describes and `fields` those of its
-        properties that hold the text, joined in that order.
+        properties that hold the text, joined in that order. With `as_html` the text keeps its
+        markup, `selector` takes all it matches, and `fields` may give each property a heading.
         """
+        if as_html:
+            return self._description_html(html, selector, schema_type, fields)
         soup = self.soup(html)
         if selector and (el := soup.select_one(selector)):
             return clean_text(el.get_text(" "))
@@ -183,13 +230,40 @@ class Context:
                     text = clean_text(" ".join(_strings(parts)))
                     if text and len(text) >= MIN_DESCRIPTION_CHARS:
                         return text
-        hydrated = _hydrated_text(html)
-        for tag in soup(["script", "style", "nav", "header", "footer", "noscript"]):
+        hydrated = clean_text(" ".join(_hydrated(html)))
+        for tag in soup(_NOT_CONTENT):
             tag.decompose()
         body = soup.find("main") or soup.body
         text = clean_text(body.get_text(" ")) if body else None
         # some pages are empty until a script fills them in from this data
         return hydrated if hydrated and len(text or "") < MIN_DESCRIPTION_CHARS else text
+
+    def _description_html(
+        self,
+        html: str,
+        selector: str | None,
+        schema_type: str,
+        fields: Sequence[str] | Mapping[str, str],
+    ) -> str | None:
+        soup = self.soup(html)
+        if selector and (found := soup.select(selector)):
+            inner = {id(el) for outer in found for el in outer.select(selector)}
+            return "".join(
+                f"<div>{el.decode_contents()}</div>" for el in found if id(el) not in inner
+            )
+        described = _parts_html(self.schema_data(html, schema_type), fields)
+        if len(clean_text(described) or "") >= MIN_DESCRIPTION_CHARS:
+            return described
+        for tag in soup([*_NOT_CONTENT, "template", "form"]):
+            tag.decompose()
+        body = soup.find("main") or soup.body
+        text = body.decode_contents() if body else ""
+        if len(clean_text(text) or "") >= MIN_DESCRIPTION_CHARS:
+            return text
+        # some pages are empty until a script fills them in from this data
+        strings = dict.fromkeys(_as_html(t) for t in _hydrated(html, at_keys=False))
+        hydrated = "".join(f"<div>{t}</div>" for t in strings)
+        return hydrated or (text if clean_text(text) else described) or None
 
     def paginate(
         self,
@@ -219,7 +293,13 @@ class Context:
             repeats += 1
             if repeats == REPEAT_PAGES_TO_STOP:
                 break
+        else:
+            self.complete = False
         return out
+
+    def _is_known(self, item: dict[str, Any]) -> bool:
+        key = item.get(self._known_key)
+        return key is not None and str(key) in self._known
 
     def fetch_details(
         self,
@@ -228,13 +308,17 @@ class Context:
         workers: int | None = None,
         only: Callable[[dict[str, Any]], bool] | None = None,
     ) -> list[dict[str, Any]]:
+        tried: list[bool] = []  # whether each fetch worked; lists are safe between threads
+
         def one(item: dict[str, Any]) -> dict[str, Any]:
             merged = dict(item)
-            if only is not None and not only(item):
+            if self._is_known(item) or (only is not None and not only(item)):
                 return merged
             try:
                 extra = fetch(item)
+                tried.append(True)
             except Exception as e:
+                tried.append(False)
                 log.warning("scripts.detail_failed", "detail fetch failed", error=repr(e))
                 return merged
             for k, v in (extra or {}).items():
@@ -243,7 +327,11 @@ class Context:
             return merged
 
         n = workers or self._settings.sdk_detail_workers
-        if n == 1:  # a browser page can't move between threads
-            return [one(item) for item in items]
-        with ThreadPoolExecutor(max_workers=max(1, n)) as pool:
-            return list(pool.map(one, items))
+        try:
+            if n == 1:  # a browser page can't move between threads
+                return [one(item) for item in items]
+            with ThreadPoolExecutor(max_workers=max(1, n)) as pool:
+                return list(pool.map(one, items))
+        finally:
+            self.details += len(tried)
+            self.details_failed += tried.count(False)

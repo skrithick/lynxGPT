@@ -2,21 +2,29 @@
 
 On Windows it is held in a kernel object (`CreateJobObjectW`) that ends its processes when
 closed, which the system does itself if this process dies; `taskkill /T` is what is left if that
-fails. Elsewhere the child leads a session of its own, and its process group is killed.
+fails. Elsewhere the child leads a session of its own, and its process group is killed, with
+what still runs below it in other groups.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 import signal
 import subprocess
 import sys
+import threading
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import IO
 
 from lynxlib.core.log import get_logger
 
 log = get_logger("scripts")
+
+_POLL_S = 0.05
 
 if sys.platform == "win32":
     import ctypes
@@ -83,19 +91,44 @@ if sys.platform == "win32":
         return None
 
 
-class ProcessTree:
-    """`child` started with stdin and stderr piped and stdout discarded."""
+def _descendants(pid: int) -> list[int]:
+    """Every process under `pid`, from /proc; none where there is no /proc."""
+    children: dict[int, list[int]] = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            # The name, in brackets, may hold spaces; the parent is the second field after it.
+            parent = int(stat.read_text(errors="replace").rpartition(")")[2].split()[1])
+            children.setdefault(parent, []).append(int(stat.parent.name))
+    found, queue = [], [pid]
+    while queue:
+        under = children.get(queue.pop(), [])
+        found += under
+        queue += under
+    return found
 
-    def __init__(self, cmd: list[str], *, env: dict[str, str], cwd: str) -> None:
+
+class ProcessTree:
+    """`child` started with stdin and stderr piped and stdout discarded, or as asked."""
+
+    def __init__(
+        self,
+        cmd: list[str],
+        *,
+        env: dict[str, str],
+        cwd: str,
+        stdin: int | IO[bytes] = subprocess.PIPE,  # its end tells the child the parent is gone
+        stdout: int | IO[bytes] = subprocess.DEVNULL,
+        stderr: int | IO[bytes] = subprocess.PIPE,
+    ) -> None:
         self._container: int | None = None
         flags = 0
         if sys.platform == "win32":
             flags = _CREATE_SUSPENDED  # so that nothing it starts can be outside the container
         self.child = subprocess.Popen(
             cmd,
-            stdin=subprocess.PIPE,  # its end tells the child that the parent is gone
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stdin=stdin,
+            stdout=stdout,
+            stderr=stderr,
             env=env,
             cwd=cwd,
             start_new_session=True,
@@ -139,8 +172,32 @@ class ProcessTree:
                         check=False,
                         timeout=30,
                     )
-        else:  # the child leads the group, which outlives it
+        else:
+            # Playwright gives Chromium a group of its own.
+            for pid in _descendants(self.child.pid):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.kill(pid, signal.SIGKILL)
+            # the child leads the group, which outlives it
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(self.child.pid, signal.SIGKILL)
         self.child.kill()
         self.child.wait()
+
+
+async def in_own_thread[T](work: Callable[[threading.Event], T], name: str) -> T:
+    """`work(stop)` in a thread of its own: programs are long, and the default executor's
+    threads are shared. When cancelled, `stop` is set and the work has ended before the
+    cancellation goes on, also if cancelled again, without holding up the event loop."""
+    stop = threading.Event()
+    thread = ThreadPoolExecutor(1, thread_name_prefix=name)
+    waiting = asyncio.get_running_loop().run_in_executor(thread, work, stop)
+    thread.shutdown(wait=False)
+    try:
+        return await asyncio.shield(waiting)
+    except asyncio.CancelledError:
+        stop.set()
+        while not waiting.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait([waiting])
+        waiting.exception()  # seen, if it failed
+        raise

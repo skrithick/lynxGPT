@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -16,14 +16,13 @@ from lynxlib.core.errors import NotFound
 from lynxlib.core.log import get_logger
 from lynxlib.db import Database
 from lynxlib.records.record import (
-    InvalidRecord,
     RecordType,
-    RecordTypeError,
-    diff_values,
+    changed_fields,
     embed_hash_of,
     embeddable,
+    keeps_known,
     lock_table,
-    normalized,
+    read_records,
 )
 from lynxlib.records.settings import RecordSettings
 from lynxlib.registry.models import Site
@@ -50,50 +49,6 @@ class SyncResult:
 def _any(ids: Sequence[str]) -> Any:
     """`= ANY(:ids)`: one parameter however many ids there are."""
     return any_(bindparam("ids", list(ids), type_=ARRAY(Text), unique=True))
-
-
-def _read_records(
-    kind: RecordType,
-    records: Sequence[object],
-    defaults: Mapping[str, str],
-    now: datetime,
-    res: SyncResult,
-) -> tuple[dict[str, dict[str, Any]], bool]:
-    """The values to store by id, counting in `res` what is left out; and whether every record
-    could be read, so that those not among them are known to be missing."""
-    found: dict[str, dict[str, Any]] = {}
-    errors: list[Exception] = []
-    for raw in records:
-        try:
-            values = normalized(kind, raw, defaults, now)
-            why = kind.in_scope(values) if kind.in_scope else None
-        except RecordTypeError:
-            raise
-        except Exception as exc:  # one odd record must not fail the others
-            if isinstance(exc, InvalidRecord):
-                reason = exc.reason
-            else:
-                reason = "normalize_error"
-                errors.append(exc)
-            res.invalid += 1
-            res.invalid_reasons[reason] = res.invalid_reasons.get(reason, 0) + 1
-            continue
-        res.valid += 1
-        if why:
-            res.out_of_scope[why] = res.out_of_scope.get(why, 0) + 1
-        else:
-            found.setdefault(values["id"], values)
-    if errors:
-        # With nothing left this is a fault in the record type.
-        if not res.valid:
-            raise errors[0]
-        log.warning(
-            "records.normalize_failed",
-            "Records could not be read, so nothing is counted as missing",
-            count=len(errors),
-            error=repr(errors[0]),
-        )
-    return found, not errors
 
 
 async def _count_misses(
@@ -124,6 +79,8 @@ async def _upsert(
     set_: dict[str, Any] = {c: new[c] for c in columns}
     for c in kind.fill_once:
         set_[c] = func.coalesce(table.c[c], new[c])
+    for c in kind.keep_known:
+        set_[c] = func.coalesce(new[c], table.c[c])
     await s.execute(statement.on_conflict_do_update(index_elements=[table.c.id], set_=set_), rows)
 
 
@@ -156,10 +113,14 @@ async def sync(
         if site is None:
             raise NotFound(f"site {site_id} not found")
         defaults = {"name": site.name, "slug": site.slug, "url": site.url}
-        found, all_read = _read_records(kind, records, defaults, now, res)
+        read = read_records(kind, records, defaults, now)
+        found, all_read = read.rows, read.all_read
+        res.valid, res.invalid = read.valid, read.invalid
+        res.invalid_reasons, res.out_of_scope = read.invalid_reasons, read.out_of_scope
 
         seen = list(found)
-        stored = select(table.c.id, table.c.is_active, table.c.content_hash)
+        compared = [table.c[c] for c in kind.keep_known]
+        stored = select(table.c.id, table.c.is_active, table.c.content_hash, *compared)
         existing = {r.id: r for r in await s.execute(stored.where(table.c.id == _any(seen)))}
         same: list[str] = []
         changed: list[str] = []
@@ -181,7 +142,9 @@ async def sync(
                 res.reactivated += back
                 write.append(rid)
                 note("added", rid, reactivated=back)
-            elif old.content_hash == values["content_hash"]:
+            elif old.content_hash == values["content_hash"] and keeps_known(
+                kind, old._asdict(), values
+            ):
                 same.append(rid)
             else:
                 changed.append(rid)
@@ -193,9 +156,7 @@ async def sync(
             query = select(*columns).where(table.c.id == _any(changed))
             for row in (await s.execute(query)).mappings().all():
                 rid = row["id"]
-                diff = diff_values(
-                    kind.content_fields, dict(row), found[rid], settings.diff_text_max
-                )
+                diff = changed_fields(kind, dict(row), found[rid], settings.diff_text_max)
                 if diff:
                     res.updated += 1
                     note("updated", rid, diff=diff)

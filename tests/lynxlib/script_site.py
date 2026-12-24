@@ -140,6 +140,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send(cards(first, min(first + PER_PAGE - 1, int(query["total"]))))
         elif path == "/loadmore/":
             self.send(listing(23, "document.getElementById('more').onclick=more;"))
+        elif path == "/lastpage/":
+            self.send(
+                '<button id=next onclick="this.dataset.n=1+ +(this.dataset.n||0);'
+                "this.disabled=this.dataset.n=='2'\">Next</button>"
+            )
+        elif path == "/down/":
+            self.send("<p>back soon</p>", 503)
         elif path == "/scroll/":
             self.send(
                 listing(

@@ -1,0 +1,69 @@
+// Turns the API's values into words.
+
+import { ago } from "/ui/dom.js";
+
+const LABELS = {
+  full_time: "Full-time", part_time: "Part-time", contract: "Contract",
+  internship: "Internship", temporary: "Temporary",
+  onsite: "On-site", hybrid: "Hybrid", remote: "Remote",
+};
+
+export const label = (value) => LABELS[value] ?? String(value);
+
+const num = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(+v) ? null : +v);
+const short = (n) => n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+
+function range(min, max, one) {
+  if (min !== null && max !== null) return min === max ? one(min) : `${one(min)}–${one(max)}`;
+  return min !== null ? `From ${one(min)}` : `Up to ${one(max)}`;
+}
+
+const rupees = (text) => text.replace(/^(From |Up to )?/, "$1₹");
+
+/** The server's salary_text when it sent one, otherwise the same from the numbers. */
+export function salary(job) {
+  if (job?.salary_text) return String(job.salary_text);
+  const min = num(job?.salary_min), max = num(job?.salary_max);
+  if (min === null && max === null) return "";
+  const code = String(job.salary_currency || "INR").toUpperCase();
+  const period = String(job.salary_period || "year").toLowerCase();
+  const per = period === "year" ? "" : ` a ${period}`;
+  if (code === "INR") {
+    const low = min ?? max, top = max ?? min;
+    if (period !== "year") return rupees(range(min, max, short)) + per;
+    if (low < 100000) return `${rupees(range(min, max, short))} a year`;
+    if (low >= 1e7) return `${rupees(range(min, max, (n) => short(n / 1e7)))} Cr`;
+    if (top >= 1e7 && min !== null && max !== null) {
+      return `₹${short(min / 1e5)} LPA–${short(max / 1e7)} Cr`;
+    }
+    return `${rupees(range(min, max, (n) => short(n / 1e5)))} LPA`;
+  }
+  try {
+    const money = new Intl.NumberFormat("en", {
+      style: "currency", currency: code, notation: "compact", maximumFractionDigits: 1,
+    });
+    return range(min, max, (n) => money.format(n)) + (per || " a year");
+  } catch {
+    return `${code} ${range(min, max, short)}${per}`; // not a currency code Intl knows
+  }
+}
+
+export function experience(job) {
+  const min = num(job?.experience_min), max = num(job?.experience_max);
+  if (min === null && max === null) return "";
+  const years = (n) => (n === 1 ? "yr" : "yrs");
+  if (min !== null && max !== null) {
+    return min === max ? `${min} ${years(min)}` : `${min}–${max} yrs`;
+  }
+  return min !== null ? `${min}+ yrs` : `Up to ${max} ${years(max)}`;
+}
+
+export const posted = (job) =>
+  job.posted_at ? `Posted ${ago(job.posted_at)}` : job.first_seen_at ? `Found ${ago(job.first_seen_at)}` : "";
+
+export function places(job) {
+  const cities = Array.isArray(job.cities) ? job.cities.filter(Boolean) : [];
+  if (!cities.length) return job.location || "";
+  const more = cities.length - 3;
+  return cities.slice(0, 3).join(", ") + (more > 0 ? ` +${more} more` : "");
+}

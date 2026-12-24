@@ -9,17 +9,53 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import contextmanager
 from importlib.metadata import entry_points
 
 from pydantic import ValidationError
 
-from lynxlib.core.errors import ExitCode, LynxError
-from lynxlib.core.log import configure_logging
+from lynxlib.core.errors import LLM_UNAVAILABLE, ExitCode, LLMCallError, LynxError
+from lynxlib.core.log import configure_logging, get_logger
+
+log = get_logger("cli")
 
 GROUP = "lynx.commands"
 Handler = Callable[[argparse.Namespace], Awaitable[int]]
 Registrar = Callable[["argparse._SubParsersAction[argparse.ArgumentParser]"], None]
+
+
+def positive(text: str) -> int:
+    """An argument's `type=`: a whole number above 0."""
+    number = int(text) if text.isdecimal() else 0
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a whole number above 0")
+    return number
+
+
+@contextmanager
+def safe_errors() -> Iterator[None]:
+    """Around a command's work: a failed model call, database or system error ends the command
+    with one line that says only what kind it was. Its own text can quote a key or a URL."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    try:
+        yield
+    except LLMCallError as exc:
+        raise LynxError(f"{LLM_UNAVAILABLE} ({exc.code})") from exc
+    except (OSError, SQLAlchemyError) as exc:
+        log.warning("cli.command_failed", "A command failed", **_safe_detail(exc))
+        raise LynxError(f"The database or the system failed ({type(exc).__name__})") from exc
+
+
+def _safe_detail(exc: Exception) -> dict[str, object]:
+    """What can be logged of the error: never a statement, its parameters or a URL."""
+    detail: dict[str, object] = {"error": type(exc).__name__}
+    if isinstance(exc, OSError):
+        detail |= {"errno": exc.errno, "file": exc.filename}
+    elif driver := getattr(exc, "orig", None):
+        detail["cause"] = type(driver.__cause__ or driver).__name__
+    return detail
 
 
 def registrars() -> list[Registrar]:

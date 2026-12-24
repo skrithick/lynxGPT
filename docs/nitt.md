@@ -1,7 +1,8 @@
 # NITT app
 
 Answers questions from the notices and site pages of nitt.edu, and lists them. It is built on
-`lynxlib`, in `nitt/`, and served by `server.py` under `/api/nitt`. Setup, settings and how to
+`lynxlib`, in `nitt/`, and served by `server.py` under `/api/nitt`. Its page, `nitt/web/` at `/nitt/`,
+has a question box and the list of notices, and needs no sign-in. Setup, settings and how to
 start the server are in the [README](../README.md). Coming from the earlier backend (geese)? Read
 [switching](#switching-from-the-earlier-backend-geese) first.
 

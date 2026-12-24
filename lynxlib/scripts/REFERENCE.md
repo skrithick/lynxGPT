@@ -30,7 +30,7 @@ def scrape(ctx: Context) -> list[dict]: ...
 - ctx.log(msg, **fields): write a log line.
 
 ## ctx.http
-One request at a time per host, with delays and retries.
+Few requests at a time per host (one, unless the operator set more), with delays and retries.
 - get(url, params=None, headers=None) -> Response
 - get_json(url, params=None, headers=None) -> parsed JSON
 - post(url, json=None, data=None, headers=None) -> Response
@@ -43,10 +43,11 @@ One request at a time per host, with delays and retries.
 Chromium, started on first use; images, fonts and media are blocked and the page stays on the
 allowed domains.
 - ctx.page: the Playwright sync Page, for what the methods below do not cover.
-- ctx.goto(url): open a page and wait for it to settle.
+- ctx.goto(url): open a page and wait for it to settle. Raises the same errors as ctx.http.
 - ctx.scroll_until_stable(max_rounds=30, pause_s=0.6, item_selector=None) -> rounds: infinite
   scroll.
-- ctx.click_until_gone(selector, max_clicks=50, pause_s=0.6) -> clicks: "Load more" buttons.
+- ctx.click_until_gone(selector, max_clicks=50, pause_s=0.6) -> clicks: "Load more" buttons, until
+  gone, hidden or disabled.
 - ctx.wait_for_items(selector, timeout_s=15.0, frame_url_contains=None) -> bool: wait for a JS
   page, or with `frame_url_contains` its iframe, to show its items; False if it never does.
 - ctx.wait_for_text(chars=1500, timeout_s=8.0) -> bool: wait for a JS page to fill in its text;
@@ -63,14 +64,18 @@ allowed domains.
   page or site_url; pass the page's soup so that its `<base href>` is honoured.
 - ctx.clean(text) -> plain text with whitespace collapsed, or None
 - ctx.paginate(fetch_page, start=1, max_pages=None) -> list: calls fetch_page(n) -> list[dict],
-  drops repeated items, and stops on an empty page or 5 pages of nothing but repeats.
-- ctx.page_description(html, selector=None, *, schema_type, fields) -> str or None: a detail
-  page's text, from `selector`, from its schema.org data of type `schema_type` (the properties in
-  `fields`), or from the page itself.
+  drops repeated items, and stops on an empty page or 5 pages of nothing but repeats. A run that
+  stops at max_pages counts as incomplete.
+- ctx.schema_data(html, schema_type) -> dict: the page's schema.org (JSON-LD) entry of that type,
+  as it stands, or {}.
+- ctx.page_description(html, selector=None, *, schema_type, fields, as_html=False) -> str or None:
+  a detail page's text, from `selector`, from its schema.org data of type `schema_type` (the
+  properties in `fields`), or from the page itself. With as_html=True it keeps the markup, takes
+  all that `selector` matches, and `fields` may be a dict of property -> heading ("" for none).
 - ctx.fetch_details(items, fetch, workers=None, only=None) -> list: fetch(item) -> dict or None
-  per item, in parallel, skipping items where only(item) is False; non-empty values are merged
-  into the item, and a failure leaves the item as it was. Use workers=1 when fetch uses the
-  browser.
+  per item, in parallel, skipping items where only(item) is False and those whose details are
+  stored already; non-empty values are merged into the item, and a failure leaves the item as it
+  was. Use workers=1 when fetch uses the browser.
 
 ## Example: api (a JSON endpoint)
 ```python

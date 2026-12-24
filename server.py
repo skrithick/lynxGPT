@@ -2,16 +2,40 @@
 
 from __future__ import annotations
 
-import uvicorn
+from pathlib import Path
 
+import uvicorn
+from fastapi.responses import RedirectResponse
+
+from jobs.app import Jobs
+from jobs.routes import router as jobs_router
+from lynxlib.accounts.routes import router as accounts_router
 from lynxlib.deps import Settings, build_deps
 from lynxlib.web.app import create_app
+from lynxlib.web.pages import SHARED, Pages
 from nitt.app import Nitt
-from nitt.routes import router
+from nitt.routes import router as nitt_router
 
 # Without a database it still starts, so that /api/health can say what is missing.
 deps = build_deps(Settings(), database_optional=True)
-app = create_app(deps, mounts=[("nitt", router(Nitt(deps)))])
+app = create_app(
+    deps,
+    mounts=[
+        ("auth", accounts_router()),
+        ("nitt", nitt_router(Nitt(deps))),
+        ("jobs", jobs_router(Jobs(deps))),
+    ],
+)
+HERE = Path(__file__).parent
+app.mount("/ui", Pages(SHARED))
+app.mount("/jobs", Pages(HERE / "jobs" / "web"))
+app.mount("/nitt", Pages(HERE / "nitt" / "web"))
+
+
+@app.get("/", include_in_schema=False)
+def home() -> RedirectResponse:
+    return RedirectResponse("/jobs/")
+
 
 if __name__ == "__main__":
     # Both off: see `lynxlib.web` in docs/lynxlib/foundations.md.

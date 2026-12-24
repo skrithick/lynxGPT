@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -23,31 +24,50 @@ async def open_review(
     s: AsyncSession, site_id: int, reason: str, detail: str | None, now: datetime
 ) -> int:
     """Open (or refresh) the site's single open review item; returns its id."""
-    stmt = (
-        insert(ReviewItem)
-        .values(
-            site_id=site_id,
-            status="open",
-            reason_code=reason,
-            detail=detail,
-            opened_at=now,
-            updated_at=now,
-        )
-        .on_conflict_do_update(
-            index_elements=[ReviewItem.site_id],
-            index_where=text("status = 'open'"),
-            set_={
+    return (await open_reviews(s, [(site_id, reason, detail)], now))[site_id]
+
+
+async def open_reviews(
+    s: AsyncSession, items: Sequence[tuple[int, str, str | None]], now: datetime
+) -> dict[int, int]:
+    """`open_review` for many sites in one statement: (site id, reason, detail) of each, a site
+    at most once; returns the item ids by site id."""
+    if not items:
+        return {}
+    statement = insert(ReviewItem).values(
+        [
+            {
+                "site_id": site_id,
+                "status": "open",
                 "reason_code": reason,
                 "detail": detail,
+                "opened_at": now,
                 "updated_at": now,
-                "occurrences": ReviewItem.occurrences + 1,
-            },
-        )
-        .returning(ReviewItem.id)
+            }
+            for site_id, reason, detail in items
+        ]
     )
-    item_id = (await s.execute(stmt)).scalar_one()
-    log.info("review.opened", "Review item opened", site_id=site_id, reason=reason, item_id=item_id)
-    return item_id
+    statement = statement.on_conflict_do_update(
+        index_elements=[ReviewItem.site_id],
+        index_where=text("status = 'open'"),
+        set_={
+            "reason_code": statement.excluded.reason_code,
+            "detail": statement.excluded.detail,
+            "updated_at": now,
+            "occurrences": ReviewItem.occurrences + 1,
+        },
+    )
+    rows = await s.execute(statement.returning(ReviewItem.site_id, ReviewItem.id))
+    opened = {row.site_id: row.id for row in rows}
+    for site_id, reason, _ in items:
+        log.info(
+            "review.opened",
+            "Review item opened",
+            site_id=site_id,
+            reason=reason,
+            item_id=opened[site_id],
+        )
+    return opened
 
 
 async def mark_needs_review(
@@ -85,6 +105,25 @@ async def resolve_review(
     if ids:
         log.info("review.resolved", "Review item resolved", item_ids=ids, by=by)
     return ids
+
+
+async def resolve_reviews(
+    s: AsyncSession, site_ids: Sequence[int], *, now: datetime, by: str, note: str | None = None
+) -> list[int]:
+    """`resolve_review` for many sites in one statement; returns the sites that had an open item."""
+    rows = await s.scalars(
+        update(ReviewItem)
+        .where(ReviewItem.site_id.in_(site_ids), ReviewItem.status == "open")
+        .values(
+            status="resolved", resolved_at=now, resolved_by=by, resolution_note=note, updated_at=now
+        )
+        .returning(ReviewItem.site_id)
+        .execution_options(synchronize_session=False)
+    )
+    resolved = list(rows)
+    if resolved:
+        log.info("review.resolved", "Review items resolved", site_ids=resolved, by=by)
+    return resolved
 
 
 @dataclass(frozen=True)

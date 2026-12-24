@@ -15,11 +15,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from script_site import ScriptSite, descendants, serve, start_parent, wait_gone, write_script
+from script_site import HEAD, ScriptSite, descendants, serve, start_parent, wait_gone, write_script
 
 from lynxlib.core.errors import ConfigError
 from lynxlib.scripts import child, executor, tree
-from lynxlib.scripts.executor import ExecResult, run_script
+from lynxlib.scripts.executor import ExecResult, run_script, run_source
 from lynxlib.scripts.settings import ScriptSettings
 
 FAST = ScriptSettings(
@@ -539,3 +539,40 @@ async def test_a_child_that_lingers_after_answering_is_killed_at_once(
         result = await run(write_script(tmp_path, "def scrape(ctx):\n    return []\n"))
     assert result.error_kind is None
     assert spawned[0].returncode is not None
+
+
+DETAILS = """
+def scrape(ctx):
+    def fetch(item):
+        if item["ref"] == 2:
+            raise ValueError("no page")
+        return {"text": "read"}
+
+    items = ctx.paginate(lambda n: [{"title": str(n), "ref": n}], max_pages=3)
+    return ctx.fetch_details(items, fetch)
+"""
+
+
+async def run_text(source: str, **kwargs: Any) -> ExecResult:
+    return await run_source(
+        source,
+        site_url="http://127.0.0.1/",
+        allowed_domains=["127.0.0.1"],
+        mode="headless",
+        settings=FAST,
+        timeout_s=60,
+        **kwargs,
+    )
+
+
+async def test_a_source_run_skips_known_items_and_says_what_is_missing() -> None:
+    many = [str(n) for n in range(3, 20_000)]  # more than a command line holds
+    result = await run_text(HEAD + DETAILS, known=many, known_key="ref")
+    assert result.error_kind is None, result.stderr_tail
+    assert [r.get("text") for r in result.records] == ["read", None, None]
+    assert (result.complete, result.details, result.details_failed) == (False, 2, 1)
+
+
+async def test_a_caller_may_set_the_result_cap() -> None:
+    result = await run_text(HEAD + DETAILS, max_result_bytes=10)
+    assert "larger than 10 bytes" in (result.error or "")

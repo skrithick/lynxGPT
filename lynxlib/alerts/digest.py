@@ -13,9 +13,9 @@ import html
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 
-from sqlalchemy import ColumnElement, ScalarSelect, func, insert, or_, select, text, update
+from sqlalchemy import ScalarSelect, func, insert, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from lynxlib.accounts.models import User
@@ -50,12 +50,28 @@ class Mail:
 DigestTemplate = Callable[[Sequence[Mapping[str, Any]], int, str], Mail]
 
 
+class Matcher(Protocol):
+    """Finds the new records of saved searches somewhere else than in the record's own table, such
+    as `alerts.local.LocalMatcher`."""
+
+    def condition(self, filters: Mapping[str, Any], words: Sequence[str]) -> Any:
+        """A saved search, ready for `find`. Raises if it no longer works, or would match every
+        record."""
+
+    async def find(
+        self, conditions: Sequence[Any], start: datetime, end: datetime, limit: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        """The first of the records new in (start, end] that meet any condition, as the template
+        takes them with their `id`, and how many there are. Raises if it cannot see all of them
+        yet: the digest then fails, and the next run asks for them again."""
+
+
 @dataclass(frozen=True)
 class Alerts:
     """What the digests of one record type are made with."""
 
     db: Database
-    search: SearchType
+    search: SearchType | Matcher
     template: DigestTemplate
     mailer: Mailer
     clock: Clock
@@ -119,11 +135,15 @@ def window_end_of(user_id: Any) -> ScalarSelect[datetime]:
     )
 
 
-def _conditions(alerts: Alerts, searches: Sequence[SavedSearch]) -> list[ColumnElement[bool]]:
-    out = []
+def _conditions(alerts: Alerts, searches: Sequence[SavedSearch]) -> list[Any]:
+    out: list[Any] = []
+    st = alerts.search
     for saved in searches:
         try:
-            out.append(match_condition(alerts.search, saved.filters, saved.title_words))
+            if isinstance(st, SearchType):
+                out.append(match_condition(st, saved.filters, saved.title_words))
+            else:
+                out.append(st.condition(saved.filters, saved.title_words))
         except Exception as exc:  # the app's filters have changed since it was saved
             log.warning(
                 "digest.search_skipped",
@@ -138,14 +158,17 @@ def _conditions(alerts: Alerts, searches: Sequence[SavedSearch]) -> list[ColumnE
 async def _find_matches(
     s: AsyncSession,
     alerts: Alerts,
-    conditions: list[ColumnElement[bool]],
+    conditions: list[Any],
     start: datetime,
     end: datetime,
 ) -> tuple[list[dict[str, Any]], int]:
     """The first of the records first seen in (start, end] that meet any condition, and how many
     there are."""
+    st = alerts.search
+    if not isinstance(st, SearchType):
+        return await st.find(conditions, start, end, alerts.settings.digest_max_records)
+    table = st.table
     await s.execute(text("SET LOCAL jit = off"))  # avoids a one-off JIT delay on big OR queries
-    st, table = alerts.search, alerts.search.table
     names = list(dict.fromkeys(("id", st.title, *st.summary)))
     statement = (
         select(*(table.c[n] for n in names), func.count().over().label("_total"))

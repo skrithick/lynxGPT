@@ -302,3 +302,46 @@ def test_parse_posted_too_long_to_be_a_date(text: str) -> None:
 
 def test_parse_posted_length_is_counted_after_stripping() -> None:
     assert parse_posted(" " * 500 + "3 days ago" + " " * 500, NOW) == NOW - timedelta(days=3)
+
+
+# --- salaries as Indian texts write them ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("INR 10-12 lakh", Salary(D(1_000_000), D(1_200_000), "INR", "year")),
+        ("4.5 LPA to 6 LPA", Salary(D(450_000), D(600_000), "INR", "year")),
+        ("₹ 3,00,000 - 4,50,000 P.A.", Salary(D(300_000), D(450_000), "INR", "year")),
+        ("Up to 12 LPA", Salary(None, D(1_200_000), "INR", "year")),
+        ("from 5 LPA", Salary(D(500_000), None, "INR", "year")),
+        ("Rs. 25,000 per month", Salary(D(25_000), D(25_000), "INR", "month")),
+        ("Rs 25000 pm", Salary(D(25_000), D(25_000), "INR", "month")),
+        ("1.2 Cr", Salary(D(12_000_000), D(12_000_000), "INR", "year")),
+        ("USD 100k-120k per year", Salary(D(100_000), D(120_000), "USD", "year")),
+    ],
+)
+def test_parse_salary_indian(text: str, expected: Salary) -> None:
+    assert parse_salary(text, indian=True) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,
+        "",
+        "Competitive",
+        "Grade 10",
+        "As per norms",
+        "10",
+        "900 crore",
+        "9" * 1_100_000 + " l",
+    ],
+    ids=["none", "empty", "word", "grade", "norms", "bare", "too-much", "too-long"],
+)
+def test_parse_salary_indian_none(text: str | None) -> None:
+    assert parse_salary(text, indian=True) is None
+
+
+def test_parse_salary_reads_indian_units_only_when_asked() -> None:
+    assert parse_salary("12 LPA") == Salary(D(12), D(12), None, "hour")

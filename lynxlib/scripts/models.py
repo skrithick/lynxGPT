@@ -61,6 +61,8 @@ class ScrapeRun(Base):
         ForeignKey("scraper_versions.id", ondelete="SET NULL")
     )
     trigger: Mapped[str] = mapped_column(Text, server_default="manual")
+    # How the records were got, where an app reads sites in other ways than by a script.
+    method: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default="running")
     reason_code: Mapped[str | None] = mapped_column(Text)
     error: Mapped[str | None] = mapped_column(Text)

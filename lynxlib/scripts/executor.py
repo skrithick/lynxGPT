@@ -18,9 +18,8 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +30,7 @@ from lynxlib.scripts.child import ERROR_KINDS, ERROR_TAIL, MAX_RECORDS
 from lynxlib.scripts.guard import GuardViolation, ensure_safe
 from lynxlib.scripts.proxy import Proxy
 from lynxlib.scripts.settings import ScriptSettings
-from lynxlib.scripts.tree import ProcessTree
+from lynxlib.scripts.tree import ProcessTree, in_own_thread
 
 log = get_logger("executor")
 
@@ -69,6 +68,9 @@ class ExecResult:
     error: str | None
     duration_ms: int
     stderr_tail: str
+    complete: bool = True  # False: the script may have left records out
+    details: int = 0  # detail fetches tried,
+    details_failed: int = 0  # and those that failed, whose items lack their details
 
 
 def inherited_env() -> dict[str, str]:
@@ -115,6 +117,7 @@ def _command(
     settings: ScriptSettings,
     out: Path,
     proxy: str,
+    known: Path | None = None,
 ) -> list[str]:
     return [
         *_screen(mode, settings, sys.platform, os.environ),
@@ -128,10 +131,18 @@ def _command(
         f"--mode={mode}",
         f"--out={out}",
         f"--proxy={proxy}",
+        *([f"--known={known}"] if known else []),
     ]
 
 
-_Answer = tuple[list[dict[str, Any]], str | None, str | None]  # records, error kind, error
+@dataclass
+class _Answer:
+    records: list[dict[str, Any]] = field(default_factory=list)
+    error_kind: str | None = None
+    error: str | None = None
+    complete: bool = True
+    details: int = 0
+    details_failed: int = 0
 
 
 def _drain(child: subprocess.Popen[bytes], tail: bytearray) -> None:
@@ -145,6 +156,7 @@ def _drain(child: subprocess.Popen[bytes], tail: bytearray) -> None:
 def _supervise(
     command: Callable[[Path], tuple[list[str], dict[str, str]]],
     limit: float,
+    max_bytes: int,
     stop: threading.Event,
     tail: bytearray,
 ) -> _Answer:
@@ -156,8 +168,8 @@ def _supervise(
         cmd, env = command(folder)
         timed_out, exit_code = _watch(cmd, env, folder, out, limit, stop, tail)
         if timed_out:
-            return [], "timeout", f"timed out after {limit}s"
-        return _result(out, exit_code)
+            return _Answer([], "timeout", f"timed out after {limit}s")
+        return _result(out, exit_code, max_bytes)
     finally:
         remove_folder(folder)
 
@@ -220,24 +232,30 @@ def _watch(
     return timed_out, exit_code
 
 
-def _result(out: Path, exit_code: int | None) -> _Answer:
+def _result(out: Path, exit_code: int | None, max_bytes: int) -> _Answer:
     """What the child left."""
     try:
-        if out.stat().st_size > MAX_RESULT_BYTES:
-            return [], "script_error", f"result larger than {MAX_RESULT_BYTES} bytes"
+        if out.stat().st_size > max_bytes:
+            return _Answer([], "script_error", f"result larger than {max_bytes} bytes")
         data = json.loads(out.read_text(encoding="utf-8"))
         records, error = data["records"], data["error"]
         if error:
             kind = error["kind"] if error["kind"] in ERROR_KINDS else "script_error"
-            return [], kind, str(error["message"])[:ERROR_TAIL]
+            return _Answer([], kind, str(error["message"])[:ERROR_TAIL])
         if not isinstance(records, list) or not all(isinstance(r, dict) for r in records):
             raise TypeError("records is not a list of dicts")
         if len(records) > MAX_RECORDS:
-            return [], "script_error", f"scrape() returned more than {MAX_RECORDS} records"
+            error = f"scrape() returned more than {MAX_RECORDS} records"
+            return _Answer([], "script_error", error)
+        return _Answer(
+            records,
+            complete=bool(data.get("complete", True)),
+            details=int(data.get("details", 0)),
+            details_failed=int(data.get("details_failed", 0)),
+        )
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         left = "" if out.exists() else f" (exit {exit_code})"
-        return [], "script_error", f"no valid output from script process{left}"
-    return records, None, None
+        return _Answer([], "script_error", f"no valid output from script process{left}")
 
 
 async def run_script(
@@ -248,37 +266,116 @@ async def run_script(
     mode: str,
     settings: ScriptSettings,
     timeout_s: float | None = None,
+    known: Collection[str] = (),
+    known_key: str = "id",
+    max_result_bytes: int | None = None,
 ) -> ExecResult:
     """Run `scrape(ctx)` of `script` in a child process. Cancelling kills it first.
 
     A script's failure is in the result's `error_kind`; only a server unfit to run it raises.
+    `known` holds the `known_key`s of the items whose details are stored already:
+    `ctx.fetch_details` leaves them as they are. A larger result than `max_result_bytes`
+    (`MAX_RESULT_BYTES` when left out) is refused.
     """
+    source = await asyncio.to_thread(script.read_text, encoding="utf-8")
+    path = await asyncio.to_thread(script.resolve)
+    return await _run(
+        source,
+        path,
+        site_url=site_url,
+        allowed_domains=allowed_domains,
+        mode=mode,
+        settings=settings,
+        timeout_s=timeout_s,
+        known=known,
+        known_key=known_key,
+        max_result_bytes=max_result_bytes,
+    )
+
+
+async def run_source(
+    source: str,
+    *,
+    site_url: str,
+    allowed_domains: list[str],
+    mode: str,
+    settings: ScriptSettings,
+    timeout_s: float | None = None,
+    known: Collection[str] = (),
+    known_key: str = "id",
+    max_result_bytes: int | None = None,
+) -> ExecResult:
+    """`run_script` for a script that is not in a file."""
+    return await _run(
+        source,
+        None,
+        site_url=site_url,
+        allowed_domains=allowed_domains,
+        mode=mode,
+        settings=settings,
+        timeout_s=timeout_s,
+        known=known,
+        known_key=known_key,
+        max_result_bytes=max_result_bytes,
+    )
+
+
+async def _run(
+    source: str,
+    script: Path | None,
+    *,
+    site_url: str,
+    allowed_domains: list[str],
+    mode: str,
+    settings: ScriptSettings,
+    timeout_s: float | None,
+    known: Collection[str],
+    known_key: str,
+    max_result_bytes: int | None,
+) -> ExecResult:
     started = time.monotonic()
     tail = bytearray()
+    name = str(script or site_url)
 
-    def done(
-        records: list[dict[str, Any]], kind: str | None = None, error: str | None = None
-    ) -> ExecResult:
+    def done(answer: _Answer) -> ExecResult:
         ms = int((time.monotonic() - started) * 1000)
         stderr = tail.decode(errors="replace")[-STDERR_TAIL:]
-        if kind:
-            log.info("executor.error", "Script failed", script=str(script), kind=kind)
+        if answer.error_kind:
+            log.info("executor.error", "Script failed", script=name, kind=answer.error_kind)
         else:
-            log.info("executor.ok", "Script finished", script=str(script), records=len(records))
-        return ExecResult(records, kind, error, ms, stderr)
+            log.info("executor.ok", "Script finished", script=name, records=len(answer.records))
+        return ExecResult(
+            answer.records,
+            answer.error_kind,
+            answer.error,
+            ms,
+            stderr,
+            answer.complete,
+            answer.details,
+            answer.details_failed,
+        )
 
     try:
-        ensure_safe(await asyncio.to_thread(script.read_text, encoding="utf-8"))
+        ensure_safe(source)
     except GuardViolation as e:
-        return done([], "guard_violation", e.message[:ERROR_TAIL])
-    path = await asyncio.to_thread(script.resolve)
+        return done(_Answer([], "guard_violation", e.message[:ERROR_TAIL]))
     limit = settings.scrape_timeout_s if timeout_s is None else timeout_s
+    max_bytes = MAX_RESULT_BYTES if max_result_bytes is None else max_result_bytes
 
     # All the browser fetches goes through this; it stays up until the script's processes
     # are gone.
     async with Proxy(allowed_domains, settings.sdk_private_hosts) as proxy:
 
         def command(folder: Path) -> tuple[list[str], dict[str, str]]:
+            path = script
+            if path is None:
+                path = folder / "script.py"
+                path.write_text(source, encoding="utf-8", newline="\n")
+            ids = None
+            if known:  # in a file: a command line would not hold thousands
+                ids = folder / "known.json"
+                text = json.dumps({"known": list(known), "known_key": known_key})
+                ids.write_text(text, encoding="utf-8")
             cmd = _command(
                 path,
                 site_url=site_url,
@@ -287,25 +384,12 @@ async def run_script(
                 settings=settings,
                 out=folder / "out.json",
                 proxy=f"127.0.0.1:{proxy.port}",
+                known=ids,
             )
             return cmd, _child_env(settings, str(folder))
 
-        stop = threading.Event()
-        # A thread of this script's own: scripts are long, and the default executor's are
-        # shared.
-        thread = ThreadPoolExecutor(1, thread_name_prefix="lynx-script")
-        waiting = asyncio.get_running_loop().run_in_executor(
-            thread, _supervise, command, limit, stop, tail
-        )
-        thread.shutdown(wait=False)
-        try:
-            return done(*await asyncio.shield(waiting))
-        except asyncio.CancelledError:
-            stop.set()
-            # Killed, reaped and cleared away before the cancellation goes on, also if
-            # cancelled again, and without holding up the event loop.
-            while not waiting.done():
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.wait([waiting])
-            waiting.exception()  # seen, if it failed
-            raise
+        def supervise(stop: threading.Event) -> _Answer:
+            return _supervise(command, limit, max_bytes, stop, tail)
+
+        # Killed, reaped and cleared away before a cancellation goes on.
+        return done(await in_own_thread(supervise, "lynx-script"))

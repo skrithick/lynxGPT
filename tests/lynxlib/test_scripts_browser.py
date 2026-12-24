@@ -69,6 +69,16 @@ def test_load_more_until_gone(ctx: Context, site: ScriptSite) -> None:
     assert ctx.abs_url("items/1") == f"{site.url}/loadmore/items/1"
 
 
+def test_a_button_left_disabled_is_the_end(ctx: Context, site: ScriptSite) -> None:
+    ctx.goto(f"{site.url}/lastpage/")
+    assert ctx.click_until_gone("#next", pause_s=0.1) == 2
+
+
+def test_a_server_error_is_not_a_page(ctx: Context, site: ScriptSite) -> None:
+    with pytest.raises(UnreachableError, match="503"):
+        ctx.goto(f"{site.url}/down/")
+
+
 def test_scroll_until_stable_and_waiting(ctx: Context, site: ScriptSite) -> None:
     ctx.goto(f"{site.url}/scroll/")
     assert ctx.scroll_until_stable(pause_s=0.3, item_selector="li.card") >= 3

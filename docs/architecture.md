@@ -1,18 +1,17 @@
 # Architecture
 
-Status: `lynxlib`, the NITT app and `server.py` are built. The Jobs app and the account routes are
-planned. [nitt.md](nitt.md) describes the NITT app, [jobs-api.md](jobs-api.md) the routes of the
-Jobs app. The rules are in [guidelines.md](guidelines.md).
+Status: `lynxlib`, both apps, the account routes and `server.py` are built. [nitt.md](nitt.md)
+describes the NITT app, [jobs.md](jobs.md) and [jobs-api.md](jobs-api.md) the Jobs app. The rules are in [guidelines.md](guidelines.md).
 
 ## Shape
 
 ```text
 lynxlib/         building blocks, organised by capability; knows no app
 nitt/            answers and notices from institute data
-jobs/            job openings, alerts and assistant (not built)
+jobs/            job openings, search, trackers, and their web pages
 server.py        one FastAPI process that mounts the apps
 migrations/      one history for all tables
-tests/lynxlib/   tests/nitt/
+tests/lynxlib/   tests/nitt/   tests/jobs/
 docs/
 ```
 
@@ -32,37 +31,59 @@ All apps are served on one port. Each has its own prefix:
 | `/api/auth` | accounts, shared by all apps |
 | `/api/nitt` | the NITT app |
 | `/api/jobs` | the Jobs app |
+| `/jobs/`, `/jobs/admin/` | its pages, from `jobs/web/` |
+| `/nitt/` | the NITT app's page, from `nitt/web/` |
+| `/ui/` | what all pages share, from `lynxlib/web/ui/` |
+| `/` | leads to `/jobs/` |
 
 `server.py` is:
 
 ```python
-import uvicorn
+from pathlib import Path
 
+import uvicorn
+from fastapi.responses import RedirectResponse
+
+from jobs.app import Jobs
+from jobs.routes import router as jobs_router
+from lynxlib.accounts.routes import router as accounts_router
 from lynxlib.deps import Settings, build_deps
 from lynxlib.web.app import create_app
+from lynxlib.web.pages import SHARED, Pages
 from nitt.app import Nitt
-from nitt.routes import router
+from nitt.routes import router as nitt_router
 
 # Without a database it still starts, so that /api/health can say what is missing.
 deps = build_deps(Settings(), database_optional=True)
-app = create_app(deps, mounts=[("nitt", router(Nitt(deps)))])
+app = create_app(
+    deps,
+    mounts=[
+        ("auth", accounts_router()),
+        ("nitt", nitt_router(Nitt(deps))),
+        ("jobs", jobs_router(Jobs(deps))),
+    ],
+)
+HERE = Path(__file__).parent
+app.mount("/ui", Pages(SHARED))
+app.mount("/jobs", Pages(HERE / "jobs" / "web"))
+app.mount("/nitt", Pages(HERE / "nitt" / "web"))
+
+
+@app.get("/", include_in_schema=False)
+def home() -> RedirectResponse:
+    return RedirectResponse("/jobs/")
+
 
 if __name__ == "__main__":
     # Both off: see `lynxlib.web` in docs/lynxlib/foundations.md.
     uvicorn.run(app, host="127.0.0.1", port=8000, proxy_headers=False, log_config=None)
 ```
 
-It only puts things together: no routes, no logic. Importing it connects to nothing, and must stay
+It only puts things together: no routes but the way from `/` to the first page, no logic. Importing it connects to nothing, and must stay
 so.
 
-A second app goes beside the first: it shares `deps` and adds one entry to `mounts`.
-
-```python
-mounts = [("nitt", router(Nitt(deps))), ("jobs", jobs_router(Jobs(deps)))]  # names are examples
-```
-
-The account routes serve every app, so they are not part of one. They belong beside
-`lynxlib.accounts`, as a router that `server.py` mounts under `auth`. NITT itself has no logins.
+Another app goes beside these: it shares `deps` and adds one entry to `mounts`. The account routes
+serve every app, so they are the library's (`lynxlib.accounts.routes`). NITT itself has no logins.
 
 ## Inside an app
 
@@ -104,10 +125,13 @@ A new app must also be added to:
 
 | Not built | How it can be added |
 | --- | --- |
-| Frontend | from the OpenAPI schema; `CORS_ORIGINS` exists |
-| Admin dashboard | operations are plain functions; model usage is recorded in `llm_usage` |
-| Docker | all settings come from the environment, and there is one entry point |
+| NITT admin dashboard | operations are plain functions; model usage is recorded in `llm_usage` |
+| Jobs assistant (chat, AI search) | `chat` exists; left out by the owner's decision |
 | NITT logins, stored chats | `accounts` and `chat` exist |
 | NITT email alerts | ingestion reports what is new or changed |
 
-No stubs for these. They are listed so that nobody builds against them, or makes them harder.
+Both apps have pages, and the Jobs app an admin page and Docker files, because the owner asked for
+them. A page of an app may link to the other app's, but loads files only from its own folder and
+`/ui/`.
+
+No stubs for the above. They are listed so that nobody builds against them, or makes them harder.

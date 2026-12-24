@@ -1,7 +1,7 @@
 [project]
 name = "lynxgpt"
 version = "0.1.0"
-description = "lynxlib: building blocks for LLM-backed web apps"
+description = "lynxlib: building blocks for LLM-backed web apps, and the jobs app built on it"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "openai>=2.54,<3",
@@ -23,6 +23,7 @@ dependencies = [
     "scrapy>=2.20,<2.21",
     "pyyaml>=6,<7",
     "tzdata>=2025.1",
+    "tldextract>=5.4,<6",
 ]
 
 [project.scripts]
@@ -30,6 +31,7 @@ lynx = "lynxlib.cli:main"
 
 [project.entry-points."lynx.commands"]
 db = "lynxlib.db.migrate:register"
+jobs = "jobs.cli:register"
 nitt = "nitt.cli:register"
 
 [project.optional-dependencies]
@@ -54,12 +56,12 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["lynxlib", "nitt"]
+packages = ["lynxlib", "nitt", "jobs"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["lynxlib", "nitt", "migrations", "tests"]
+src = ["lynxlib", "nitt", "jobs", "migrations", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S", "SIM", "RUF", "PL", "PT", "DTZ", "TC", "C4", "PIE", "RET", "ARG"]
@@ -69,7 +71,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["lynxlib", "nitt"]
+known-first-party = ["lynxlib", "nitt", "jobs"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "ARG", "PLR", "PT011", "PT018"]
@@ -80,12 +82,12 @@ line-ending = "lf"
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["lynxlib", "nitt", "migrations", "server.py"]
+files = ["lynxlib", "nitt", "jobs", "migrations", "server.py"]
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["pgvector.*", "asyncpg.*", "boto3.*", "botocore.*"]
+module = ["lxml.*", "pgvector.*", "asyncpg.*", "boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

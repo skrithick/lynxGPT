@@ -72,6 +72,10 @@ comma-separated. Durations end in `_S` and are in seconds.
 | `LLM_MAX_OUTPUT_TOKENS` | `4096` |  |
 | `LLM_MAX_TOKENS_PARAM` | `max_tokens` | some OpenAI models want `max_completion_tokens` |
 | `LLM_TEMPERATURE` | empty | empty: the provider's |
+| `LLM_MODELS` | empty | comma-separated, spread over every key; empty: `LLM_MODEL` |
+| `LLM_KEY_RPM` | `0` | requests a minute of one key and model; 0: no pacing |
+| `LLM_KEY_TPM` | `0` | input tokens a minute of one key and model; 0: no pacing |
+| `LLM_QUOTA_RESET_TZ` | `America/Los_Angeles` | a daily quota starts again at its midnight |
 
 ## Web
 
@@ -199,6 +203,7 @@ comma-separated. Durations end in `_S` and are in seconds.
 | Variable | Default | |
 | --- | --- | --- |
 | `SDK_REQUEST_DELAY_S` | `1.0` |  |
+| `SDK_PER_HOST` | `1` | requests to one host at once; above 1 they are HTTP/1.1 |
 | `SDK_RETRIES` | `3` |  |
 | `SDK_TIMEOUT_S` | `30.0` |  |
 | `SDK_USER_AGENT` | `LynxBot/1.0 (+crawler; contact: admin@localhost)` | set a real contact |

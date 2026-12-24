@@ -107,7 +107,7 @@ def drop_stray_links(records: list[dict[str, Any]], allowed: list[str]) -> list[
     return kept if len(records) - len(kept) <= len(records) * STRAY_RATIO else records
 
 
-def _scrape(args: argparse.Namespace) -> list[dict[str, Any]]:
+def _scrape(args: argparse.Namespace) -> dict[str, Any]:
     script = Path(args.script)
     source = script.read_text(encoding="utf-8")
     ensure_safe(source)
@@ -116,7 +116,8 @@ def _scrape(args: argparse.Namespace) -> list[dict[str, Any]]:
     with contextlib.suppress(ImportError):  # loaded now rather than behind the barrier
         import playwright.sync_api  # noqa: F401
     settings = ScriptSettings()
-    with Context(args.site_url, allowed, mode, settings, proxy=args.proxy) as ctx:
+    known = json.loads(Path(args.known).read_text(encoding="utf-8")) if args.known else {}
+    with Context(args.site_url, allowed, mode, settings, proxy=args.proxy, **known) as ctx:
         barrier.arm(
             writable=Path.cwd(),
             script=script,
@@ -129,7 +130,13 @@ def _scrape(args: argparse.Namespace) -> list[dict[str, Any]]:
         raise TypeError(f"scrape() must return list[dict], got {type(result).__name__}")
     if len(result) > MAX_RECORDS:
         raise ValueError(f"scrape() returned more than {MAX_RECORDS} records")
-    return drop_stray_links(result, allowed)
+    return {
+        "records": drop_stray_links(result, allowed),
+        "error": None,
+        "complete": ctx.complete,
+        "details": ctx.details,
+        "details_failed": ctx.details_failed,
+    }
 
 
 def _classify(exc: BaseException) -> tuple[str, str]:
@@ -153,7 +160,7 @@ def _failed(kind: str, message: str) -> str:
 
 def _answer(args: argparse.Namespace) -> str:
     try:
-        text = json.dumps({"records": _scrape(args), "error": None}, default=str)
+        text = json.dumps(_scrape(args), default=str)
     except BaseException as e:
         text = _failed(*_classify(e))
     refused = barrier.refusal()  # also when the script caught it
@@ -186,6 +193,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--mode", choices=["headless", "headed"], required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--proxy", required=True)  # host:port, for the browser
+    parser.add_argument("--known")  # a JSON file with the context's `known` and `known_key`
     args = parser.parse_args(argv)
     _end_with_parent()
     configure_logging()

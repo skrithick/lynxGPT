@@ -1,0 +1,154 @@
+/* The Jobs pages. Colours, type and controls are in /ui/base.css; the guide is docs/jobs-design.md. */
+
+/* ---------- Search in the bar ---------- */
+.tools { display: flex; flex: 1; align-items: center; gap: 4px; min-width: 0; }
+.tools > button { flex: none; color: var(--ink-2); font-weight: 600; padding-inline: 12px; }
+.search { position: relative; flex: 1; min-width: 0; margin-right: 8px; }
+.search > .icon { position: absolute; left: 14px; top: 12px; color: var(--ink-2); pointer-events: none; }
+.search:focus-within > .icon { color: var(--accent); }
+.search #q { width: 100%; padding-left: 44px; background: var(--canvas); transition: border-color 220ms var(--ease); }
+.search #q:focus { border-color: var(--accent); }
+
+#suggestions, #popover {
+  position: absolute;
+  z-index: 8;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgb(6 29 48 / 0.22);
+  animation: pop 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@keyframes pop { from { opacity: 0; transform: scale(0.96); } }
+#suggestions { inset: calc(100% + 6px) 0 auto; max-height: 60vh; overflow-y: auto; padding: 4px; transform-origin: top; }
+#suggestions li { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; padding: 8px 12px; border-radius: 8px; cursor: pointer; }
+#suggestions li:hover { background: var(--subtle); }
+#suggestions li[aria-selected="true"] { background: var(--container); }
+.kind { flex: none; font-size: 13px; color: var(--ink-2); text-transform: capitalize; }
+
+/* ---------- Filters ---------- */
+.filterbar { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 16px; }
+.quick { display: flex; flex-wrap: wrap; gap: 8px; }
+select.pill { max-width: 180px; padding-right: 8px; cursor: pointer; }
+select.pill.selected option { background: var(--surface); }
+#save-search { margin-left: auto; font-weight: 600; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; }
+.chips li, .chips .pill { max-width: 100%; }
+.chips .pill { min-height: 32px; padding: 4px 8px 4px 12px; text-align: left; }
+.chips .icon { width: 16px; height: 16px; }
+#popover { top: calc(100% - 8px); left: 0; width: min(920px, 100%); max-height: min(70vh, 560px); overflow-y: auto; padding: 24px; transform-origin: top; }
+#popover #facets { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 24px 32px; align-items: start; }
+#filter-slot #facets { display: grid; gap: 24px; }
+#show-results { width: 100%; }
+
+/* ---------- The list and the open job ---------- */
+.heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 12px; }
+.heading h1 { font-size: 20px; line-height: 26px; }
+.sort select { min-height: 40px; padding: 6px 8px; border-color: transparent; background: transparent; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.corrected { padding-bottom: 12px; }
+.results { display: grid; gap: 8px; }
+.job { position: relative; display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 12px; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; transition: border-color 150ms var(--ease); }
+.job:hover { border-color: var(--ink-2); }
+.job.open { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.job:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.job .title:focus-visible { outline: none; }
+.title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font: 600 16px/22px var(--title); color: var(--ink); text-decoration: none; }
+.job:hover .title, .job.open .title { color: var(--accent); }
+.company { font-weight: 600; font-size: 14px; line-height: 20px; }
+.where { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; line-height: 20px; color: var(--ink-2); }
+.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.when { font-size: 13px; line-height: 18px; color: var(--ink-2); }
+.meta .when { margin-left: auto; }
+.initials { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px; font: 700 16px/1 var(--title); letter-spacing: 0.02em; }
+.tint0 { background: var(--container); color: var(--ink); }
+.tint1 { background: var(--accent); color: var(--on-accent); }
+.tint2 { background: var(--subtle); color: var(--accent); }
+.tint3 { background: var(--ink); color: var(--surface); }
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 16px; font-size: 13px; }
+.total { padding: 16px 0; text-align: center; }
+
+.job-head { display: flex; gap: 16px; align-items: flex-start; }
+.job-head .initials { flex: none; width: 56px; height: 56px; border-radius: 12px; font-size: 20px; }
+.job-head h2 { margin-bottom: 4px; font-size: 24px; font-weight: 600; line-height: 30px; text-wrap: balance; }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px 24px; margin-top: 24px; padding: 16px; background: var(--canvas); border-radius: 10px; }
+.facts dd { margin-top: 4px; font-weight: 600; }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 20px; }
+button.skill { min-height: 32px; padding: 4px 12px; border-radius: 999px; background: transparent; font: 600 13px/18px var(--body); color: var(--ink-2); }
+button.skill:hover:not(:disabled) { border-color: var(--accent); color: var(--ink); }
+.description { max-width: 70ch; margin-top: 24px; }
+.similar { margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--line); }
+.similar h3 { margin-bottom: 8px; font-size: 18px; font-weight: 600; line-height: 24px; }
+.similar li { padding: 10px 0; }
+.similar li + li { border-top: 1px solid var(--line); }
+.similar a { display: block; font: 600 15px/22px var(--title); color: var(--ink); text-decoration: none; }
+.similar a:hover { color: var(--accent); }
+.similar span { font-size: 13px; line-height: 18px; color: var(--ink-2); }
+.sheet-foot .more { margin-left: auto; }
+
+/* On a wide screen the page itself stands still; the list and the job scroll beside each other. */
+@media (min-width: 1001px) {
+  body:has(#app:not([hidden])) { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
+  #app:not([hidden]) { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+  .split { display: grid; flex: 1; grid-template-columns: minmax(360px, 5fr) 8fr; gap: 20px; min-height: 0; padding-bottom: 20px; }
+  .split.none { grid-template-columns: minmax(0, 1fr); }
+  .split.none .detail { display: none; }
+  .list { min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 0 8px 0 3px; margin-left: -3px; }
+  .heading { position: sticky; top: 0; z-index: 2; background: var(--canvas); }
+  .job { scroll-margin-top: 56px; }
+  .detail { min-height: 0; overflow: hidden; }
+  .detail .sheet-bar { display: none; }
+  .detail .sheet-body { padding: 28px 32px 32px; }
+  .detail .sheet-foot { padding-inline: 32px; }
+}
+@media (max-width: 1000px) { .detail { display: none; } }
+
+/* ---------- Trackers ---------- */
+#trackers .lead { margin-bottom: 16px; }
+.tracker { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.tracker > p { flex: 1 1 240px; }
+#tracker-status { margin-top: 12px; }
+#tracker-form { margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--line); }
+#tracker-form h3 { font-size: 18px; font-weight: 600; line-height: 24px; }
+
+/* ---------- Admin ---------- */
+.admin { padding-block: 32px 48px; }
+.admin > .lead { margin: 4px 0 24px; }
+.admin > .signin { max-width: 420px; margin: 8vh auto 0; }
+.bar #sign-out:last-child { margin-left: auto; }
+.tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.tile { flex-direction: column; align-items: flex-start; gap: 2px; padding: 16px 20px; border-radius: 12px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.tile strong { font: 700 30px/36px var(--title); color: var(--ink); }
+.tile[aria-pressed="true"], .tile[aria-pressed="true"]:hover:not(:disabled) { border-color: var(--accent); background: var(--container); color: var(--ink); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 16px 0 12px; }
+.actions .check { margin-right: auto; padding-left: 16px; }
+#confirm > span:last-child { display: flex; gap: 8px; }
+#confirm:not([hidden]) { background: var(--surface); border-color: var(--line); }
+.message:not(:empty) { padding-bottom: 12px; }
+.sites { margin-top: 12px; }
+.site { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 4px 12px; padding: 16px; }
+.site + .site { border-top: 1px solid var(--line); }
+.site > input { margin-top: 2px; }
+.site .row-actions { align-items: start; }
+.site h2 { font-size: 16px; font-weight: 600; line-height: 22px; }
+.site p { font-size: 13px; line-height: 18px; color: var(--ink-2); margin-top: 4px; }
+.site .reason { color: var(--error); }
+.row-actions { display: flex; align-items: center; gap: 8px; }
+.admin .empty { margin-top: 12px; }
+
+@media (max-width: 800px) {
+  .tools { display: contents; }
+  .search { flex: 1 0 100%; order: 3; margin: 0; }
+  .tools > button { padding-inline: 8px; }
+  #open-trackers { width: 44px; margin-left: auto; font-size: 0; gap: 0; } /* only its icon */
+  .bar > .wrap { column-gap: 8px; }
+  .sections a { padding-inline: 10px; }
+  .filterbar { padding-block: 12px; }
+  .quick { flex-wrap: nowrap; overflow-x: auto; margin-inline: -16px; padding: 2px 16px; scrollbar-width: none; }
+  .quick > * { flex: none; }
+  .job-head .initials { width: 44px; height: 44px; font-size: 16px; }
+  .job-head h2 { font-size: 20px; line-height: 26px; }
+  .sheet-foot .primary { flex: 1 0 100%; }
+  .tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .site { grid-template-columns: 20px minmax(0, 1fr); }
+  .row-actions { grid-column: 2; flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) { #suggestions, #popover { animation: fade 100ms; } }
