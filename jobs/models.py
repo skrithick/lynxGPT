@@ -87,7 +87,7 @@ class JobText(Base):
     )
 
     hash: Mapped[str] = mapped_column(Text, primary_key=True)
-    body: Mapped[str] = mapped_column(Text)  # raw blocks while pending, then formatted Markdown
+    body: Mapped[str] = mapped_column(Text)  # raw while pending, then "" or Markdown
     state: Mapped[str] = mapped_column(Text, server_default="pending")
     attempts: Mapped[int] = mapped_column(SmallInteger, server_default="0")
     created_at: Mapped[datetime] = mapped_column(TS, server_default=func.now())
@@ -120,7 +120,7 @@ class JobText(Base):
     women: Mapped[bool | None] = mapped_column(Boolean)  # only for women, or prefers them
     closes_on: Mapped[date | None] = mapped_column(Date)
     industry: Mapped[str | None] = mapped_column(Text)  # the employer's
-    # the short version of `body`, shown first
+    # the short version of the text, which is dropped when it has one: see `formatter.kept_text`
     key_duties: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     key_needs: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
 

@@ -18,6 +18,7 @@ from typing import Any
 
 from jobs.facts import BENEFITS, BRANCHES, DEGREES, INDUSTRIES, SHIFTS, checked
 from jobs.points import Line, key_points, narrows
+from jobs.scope import labelled_years
 from lynxlib.documents.parsers import MAX_SALARY, parse_salary
 from lynxlib.documents.text import squash, storable
 from lynxlib.llm import Message
@@ -731,6 +732,8 @@ def assemble(blocks: Sequence[Block], parts: object) -> tuple[str, float]:
 
 
 def _experience(entry: dict[str, Any], source: _Source) -> tuple[float | None, float | None]:
+    if stated := labelled_years(source.text):  # else the years of a single skill may win
+        return stated
     # with the block after it: "Experience" is often a label on a line of its own
     pairs = zip(source.parts, [*source.parts[1:], ""], strict=True)
     parts = [f"{part} {after}" for part, after in pairs if _YEARS.search(part)]

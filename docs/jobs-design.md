@@ -72,7 +72,8 @@ Space Grotesk for titles, Inter for reading and labels, no monospace anywhere.
 - **Job row**: company initials, title, company, places and date, then pay, and level and work mode as tags. The open
   one has the accent container. What is not known is left out: no "Unlisted".
 - **An open job's text**: a sentence, "What you will do" and "What you need" as short lists, and the whole text
-  behind "Full description". Without key points the whole text shows at once.
+  behind "Full description" where it is still stored; else a line points to the original posting. Without key points
+  the whole text shows at once.
 - **Company initials** stand in for logos. Real ones would come from another host, which the
   Content-Security-Policy refuses and which would learn what people look at.
 - **Signing in**: what the site does on the left, the form on the right.

@@ -125,6 +125,33 @@ async def test_every_fact_is_stored_and_of_the_raw_text_only_its_hash(db: Databa
     assert raw not in row.body
 
 
+async def test_a_text_is_dropped_unless_it_is_still_read(db: Database) -> None:
+    long = "Bake bread every day\n- Clean the oven\n- Pack the orders"
+    lines = {"years": "3 years at an oven", "none": "Good with people"}
+    lines |= {"fresher": "Freshers are welcome", "bare": "Good with people"}
+    await add(db, *lines)
+    async with db.session() as s, s.begin():
+        for name, line in lines.items():
+            body = f"{long}\n- {line} {name}"
+            await s.execute(update(JobText).where(JobText.hash == name).values(body=body))
+
+    def edit(titles: list[str], entries: Entries) -> None:
+        for name in titles:
+            points = [] if name == "bare" else ["Bake bread", "Clean the oven", "Pack the orders"]
+            entries[name].update(s="1-3 duties,4 needs", do=points, need=[], y0=-1)
+        if "years" in entries:
+            entries["years"].update(y0=3)
+
+    assert (await run(db, Model(edit))).done == 4
+    stored = await texts(db)
+    assert {name for name, row in stored.items() if row.body} == {"fresher", "bare"}
+    assert stored["years"].key_duties == ["Bake bread", "Clean the oven", "Pack the orders"]
+    assert stored["years"].experience_min == 3
+    async with db.session() as s, s.begin():  # one without its text is not sent
+        await s.execute(update(JobText).values(state="pending"))
+    assert (await run(db, Model(edit))).done == 2
+
+
 def one_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(formatter, "CALLS_PER_SLOT", 1)
 

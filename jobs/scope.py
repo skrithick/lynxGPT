@@ -158,6 +158,31 @@ def required_years(text: str | None) -> tuple[float, float | None] | None:
     return found[:2] if found else None
 
 
+_LABELLED = re.compile(
+    r"^\W*(?:(?:total|overall|relevant|work|required|minimum) )?experience(?: required| range)?"
+    r"\s*[:–-]\s*(\d{1,2})\s*(?:-|–|to)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?)\b"
+    r"(?=\s*(?:$|[.,;|)•]|(?-i:[A-Z])[\w ]{2,25}:"
+    r"|of (?:(?:total|overall|relevant|professional|work) )*experience\b))",
+    re.I | re.M,
+)
+_ANY_RANGE = re.compile(r"(\d{1,2})\s*\+?\s*(?:-|–|to)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?)\b", re.I)
+_ANY_LEAST = re.compile(
+    r"\b(?:minimum|at least|min\.?)\s*(?:of\s*)?(\d{1,2}(?:\.\d)?)\s*\+?\s*(?:years?|yrs?)\b", re.I
+)
+
+
+def labelled_years(text: str) -> tuple[float, float] | None:
+    """What a line such as "Experience: 4-5 years" says, unless the text also says otherwise."""
+    found = {(float(a), float(b)) for a, b in _LABELLED.findall(text)}
+    if len(found) != 1:
+        return None
+    ((least, most),) = found
+    ranges = {(float(a), float(b)) for a, b in _ANY_RANGE.findall(text)}
+    others = {float(n) for n in _ANY_LEAST.findall(text)}
+    clear = least < most <= 40 and ranges <= found and others <= {least}
+    return (least, most) if clear else None
+
+
 def what_it_asks(text: str | None) -> str | None:
     """The words in a job's text that state the experience it asks for, to check a decision by."""
     found = _requirement(text)

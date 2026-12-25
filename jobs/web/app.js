@@ -357,8 +357,9 @@ function description(job) {
     el("div", { class: "prose" },
       job.summary && el("p", null, job.summary),
       lists.flatMap(([title, points]) => [el("h3", null, title), el("ul", null, points.map((point) => el("li", null, point)))])),
-    el("details", { class: "full-text" },
-      el("summary", null, "Full description"), el("div", { class: "prose" }, text)));
+    job.description ? el("details", { class: "full-text" },
+      el("summary", null, "Full description"), el("div", { class: "prose" }, text))
+      : el("p", { class: "muted" }, "This is a summary. The original posting has the full text."));
 }
 
 function renderFacets() {

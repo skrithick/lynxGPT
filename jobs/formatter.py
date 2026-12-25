@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from jobs.layout import SCHEMA, SYSTEM, Layout, Posting, build_messages, read_reply, split_blocks
+from jobs.scope import is_fresher_role, required_years
 from jobs.settings import JobSettings
 from lynxlib.core.clock import Clock
 from lynxlib.core.errors import (
@@ -37,7 +38,7 @@ CALLS_PER_SLOT = 5  # a call outlasts the gap to the next one of its key and mod
 # Only texts of jobs still listed; newest postings first.
 _WANTED = """
     FROM job_texts t JOIN jobs j ON j.text_hash = t.hash AND j.removed_at IS NULL
-    WHERE t.state = 'pending'
+    WHERE t.state = 'pending' AND t.body <> ''
 """
 _HASHES = text(f"""
     SELECT t.hash {_WANTED} GROUP BY t.hash
@@ -100,6 +101,18 @@ _WRITE = text(f"""
     UPDATE jobs j SET updated_at = CAST(:now AS timestamptz)
     FROM written w WHERE j.text_hash = w.hash AND w.state <> 'pending'
 """)
+
+
+def kept_text(body: str, *, points: bool, years: bool) -> str:
+    """The full text where something still reads it, else "": it is most of what a posting takes.
+
+    The page shows it when there are no key points. The search finds the experience in it (see
+    `index`) when the model gave no years.
+    """
+    needed = not points or (
+        not years and (required_years(body) or is_fresher_role("Manager", body))
+    )
+    return body if needed else ""
 
 
 @dataclass(slots=True)
@@ -291,6 +304,10 @@ class _Run:
 
     def _row(self, item: _Item, state: str, layout: Layout | None = None) -> dict[str, Any]:
         found = asdict(layout) if layout else {}
+        if layout:
+            points = bool(layout.key_duties or layout.key_needs)
+            years = layout.experience_min is not None
+            found["body"] = kept_text(layout.body, points=points, years=years)
         return {**found, "hash": item.hash, "state": state, "attempts": item.attempts}
 
     async def _write(self, rows: list[dict[str, Any]]) -> None:

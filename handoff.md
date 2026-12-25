@@ -184,7 +184,7 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
   time, with "none" as an answer: left optional, plain ones were missed. An industry needs a quote.
 - `gemini-3.1-flash-lite` is a little weaker than `gemini-3.5-flash-lite`: it read two alternative demands ("3 years,
   or a master's and 1 year") as a range. Both are in `LLM_MODELS`, for twice the daily quota.
-- 209 answers are stored (the 200 newest postings, and nine from before); 89,369 texts wait. Checked against the texts, the
+- 209 answers were stored first (the 200 newest postings, and nine from before). Checked against the texts, the
   years were right wherever a posting did not contradict itself. A call held 35 texts and a text cost 1,300
   tokens, so the rest needs about 2,600 calls. Free quotas are said to be 500 calls a day for each model and Google
   project: under a day with keys of four projects, 3 with one.
@@ -207,8 +207,13 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
 - The app's: `jobs`, `job_changes`, `job_texts`, `job_sites`.
 - The library's, for all apps: `sites`, `scraper_versions`, `scrape_runs`, `review_items`, `users`, `sessions`,
   `saved_searches`, `digest_log`.
-- All with row level security. A description is stored once, however many jobs share it, and its raw text is
-  replaced by the formatted one.
+- All with row level security. A description is stored once, however many jobs share it, and its text is
+  dropped once it is formatted: the hash, the key points and the facts stay. `formatter.kept_text` says which few are
+  kept. So a formatted text cannot be formatted again without its raw text; those of 2026-12-25 are in
+  `data/backup/raw-texts-2026-12-25.db` on the machine that ran it, not in the repository.
+- On 2026-12-25 10,339 texts are formatted and 79,239 wait; the database has 449 MB. Postgres keeps long texts apart, and
+  the room they leave cannot hold key points: formatting all the rest would pass the 500 MB of the free plan. About
+  20,000 more fit. Before the others, `job_texts` has to be rebuilt (`VACUUM FULL`), which needs room for a copy of it.
 
 ## How it got here
 

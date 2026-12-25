@@ -4,6 +4,7 @@ import pytest
 
 from jobs.scope import (
     is_fresher_role,
+    labelled_years,
     required_years,
     what_it_asks,
 )
@@ -274,3 +275,21 @@ def test_a_decision_can_be_checked_against_the_words_it_rests_on() -> None:
 def test_a_second_level_title_stays_when_its_text_says_nothing(title: str) -> None:
     assert is_fresher_role(title, description="Join our team.")
     assert not is_fresher_role(title, description="Requires 5+ years of experience.")
+
+
+@pytest.mark.parametrize(
+    ("text", "years"),
+    [
+        ("- Experience: 4-5 Years Location: Mumbai\nTesting (3+ years)", (4, 5)),
+        ("Experience: 5–8 years\n- Minimum 5 years in sales", (5, 8)),
+        ("Total experience required - 0 to 2 yrs.", (0, 2)),
+        ("Experience: 12–16 Years\nMinimum 7.5 year(s) of experience is required", None),
+        ("Experience: 8 - 14 years\n- Relevant 8-12 years of experience in tax", None),
+        ("Experience: 3-5 years in Java", None),  # of a skill, perhaps
+        ("Experience: 5+ years", None),
+    ],
+)
+def test_a_labelled_range_counts_unless_the_text_contradicts_it(
+    text: str, years: tuple[float, float] | None
+) -> None:
+    assert labelled_years(text) == years

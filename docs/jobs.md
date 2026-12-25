@@ -118,7 +118,8 @@ other issues or pull requests.
 
 Sites, script versions, runs, review items, accounts and saved searches are in the library's
 tables. Supabase's free plan ends at 500 MB, so there are no search indexes or embeddings in
-Postgres, the raw text is replaced by the formatted one, and removed jobs go after 30 days.
+Postgres, a text is dropped once it is formatted (its hash stays, to notice changes; about 5% are kept,
+which have no key points or tell the search the experience asked for), and removed jobs go after 30 days.
 
 ### Formatting
 

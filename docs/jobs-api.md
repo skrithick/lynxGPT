@@ -26,7 +26,7 @@ comma-separated), `remote`, `country`, `min_salary`, `posted_after`, `site`, `in
 - An item has `id`, `title`, `company`, `location`, `job_type`, `salary_text`, `salary_min`,
   `salary_max`, `salary_currency`, `salary_period`, `posted_at`, `remote`, `country`, `url`,
   `first_seen_at`, `is_active` and `site`.
-- One job adds `description` (Markdown), `education`, `experience_level` and `changes`
+- One job adds `description` (Markdown; null once the key points replace it), `education`, `experience_level` and `changes`
   (`[{id, kind, reactivated, diff, created_at}]`). `changes` is empty while the database cannot be
   read; the rest comes from the search index.
 - `job_type` is `full_time`, `part_time`, `contract`, `internship` or `temporary`. `min_salary` is in
