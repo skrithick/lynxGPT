@@ -100,7 +100,7 @@ comma-separated. Durations end in `_S` and are in seconds.
 | `FETCH_DELAY_S` | `1.0` | between requests to one host |
 | `FETCH_PER_HOST` | `1` | at once |
 | `FETCH_RETRIES` | `3` |  |
-| `FETCH_TIMEOUT_S` | `30.0` |  |
+| `FETCH_TIMEOUT_S` | `30.0` | one request, those of a crawl too |
 | `FETCH_VERIFY_TLS` | `true` | false only for sites with a broken certificate |
 | `FETCH_USER_AGENT` | Chrome's | a desktop browser's |
 
@@ -130,7 +130,7 @@ comma-separated. Durations end in `_S` and are in seconds.
 | --- | --- | --- |
 | `CHUNK_MAX_TOKENS` | `512` |  |
 | `RAG_TOP_K` | `8` | passages per answer |
-| `RAG_MAX_DISTANCE` | `0.7` | cosine: 0 same, 2 opposite |
+| `RAG_MAX_DISTANCE` | `0.75` | cosine: 0 same, 2 opposite |
 | `RAG_TEMPERATURE` | `0.2` |  |
 | `RAG_MAX_OUTPUT_TOKENS` | `1024` |  |
 | `ANSWER_CACHE_TTL_S` | `86400` | 0 keeps no answers |

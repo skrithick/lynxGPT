@@ -93,6 +93,15 @@ def without_copies(hits: Iterable[Hit]) -> list[Hit]:
     return list(kept.values())
 
 
+# The index filters only after picking its nearest rows; without this setting, rows of another model
+# or corpus could use up every pick and leave few hits or none. As a subquery that names no column
+# it runs once, before the scan starts, and it ends with the statement. So a search is a single
+# round trip, where SET LOCAL needs a transaction around it: four.
+_ITERATIVE_SCAN = text(
+    "(SELECT set_config('hnsw.iterative_scan', 'strict_order', true)) IS NOT NULL"
+)
+
+
 def _contextualize(title: str, headings: str, chunk: TextChunk) -> str:
     """Prefix a chunk with its title and headings, so it still says what it is about once apart
     from the rest of the page. This is what gets embedded, and shown to the model."""
@@ -237,12 +246,8 @@ class Corpus:
         with watch.step("embed"):
             [vector] = await self._vectors([query], "query")
         distance = Chunk.embedding.cosine_distance(vector).label("distance")
-        # A write session, never committed: ending it rolls back, which undoes the setting below.
         with watch.step("search"):
-            async with self._db.session() as s:
-                # The index filters only after picking its nearest rows; without this, rows of
-                # another model or corpus could use up every pick and leave few hits or none.
-                await s.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
+            async with self._db.read() as s:
                 limit = top_k
                 while True:
                     rows = (await s.execute(self._nearest(distance, limit, max_distance))).all()
@@ -279,7 +284,11 @@ class Corpus:
                 Chunk.headings,
                 distance,
             )
-            .where(Chunk.source.in_(self._sources), Chunk.embedded_with == self._llm.embed_id)
+            .where(
+                Chunk.source.in_(self._sources),
+                Chunk.embedded_with == self._llm.embed_id,
+                _ITERATIVE_SCAN,
+            )
             .order_by(distance)
             .limit(limit)
             .subquery()

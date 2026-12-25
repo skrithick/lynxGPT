@@ -297,7 +297,7 @@ async def test_search_applies_top_k_and_max_distance(db: Database, app_tables: N
     await add(db, row(1, "alpha beta"), row(2, "alpha gamma"), row(3, "quite unrelated words"))
     assert [h.item_id for h in await corpus.search("alpha beta", top_k=1)] == [1]
     assert [h.item_id for h in await corpus.search("alpha beta", max_distance=0.1)] == [1]
-    assert [h.item_id for h in await corpus.search("alpha beta")] == [1, 2]  # default 0.7
+    assert [h.item_id for h in await corpus.search("alpha beta")] == [1, 2]  # default 0.75
 
 
 def copies(db: Database) -> Corpus:
@@ -609,7 +609,7 @@ async def test_reindex_leaves_no_setting_behind(pooled: Database) -> None:
 
 def test_retrieval_settings_are_part_of_the_app_settings() -> None:
     s = Settings(_env_file=None)
-    assert (s.chunk_max_tokens, s.rag_top_k, s.rag_max_distance) == (512, 8, 0.7)
+    assert (s.chunk_max_tokens, s.rag_top_k, s.rag_max_distance) == (512, 8, 0.75)
     assert (s.rag_temperature, s.rag_max_output_tokens, s.answer_cache_ttl_s) == (0.2, 1024, 86_400)
 
 

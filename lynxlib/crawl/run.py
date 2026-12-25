@@ -55,6 +55,7 @@ class CrawlOrder(BaseModel):
     max_depth: int
     delay_s: float
     concurrency: int
+    timeout_s: float  # one request; a dead one holds up the end of the crawl
     threshold: Literal["low", "high"]
     user_agent: str
     log_level: str
@@ -81,6 +82,7 @@ async def crawl_site(
         max_depth=settings.crawl_max_depth,
         delay_s=settings.crawl_delay_s,
         concurrency=settings.crawl_concurrency,
+        timeout_s=settings.fetch_timeout_s,
         threshold=settings.crawl_threshold,
         user_agent=settings.fetch_user_agent,
         log_level=settings.log_level,

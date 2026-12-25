@@ -442,3 +442,14 @@ async def test_the_model_is_not_asked_without_need() -> None:
 def test_importing_does_not_load_scrapy(module: str) -> None:
     check = f"import sys, {module}; sys.exit(bool({{'scrapy', 'twisted'}} & set(sys.modules)))"
     assert subprocess.run([sys.executable, "-c", check], check=False).returncode == 0
+
+
+async def test_a_page_that_never_answers_does_not_hold_up_the_crawl(
+    site: Site, tmp_path: Path
+) -> None:
+    site.pages["/"] = page("/hang.html", "/b.html")
+    crawl = crawl_site(
+        site.rules(), settings(fetch_timeout_s=1), tmp_path / "s.json", max_new_pages=2
+    )
+    result = await asyncio.wait_for(crawl, 25)  # Scrapy alone waits three minutes
+    assert site.paths(result) == ["/", "/b.html"]
