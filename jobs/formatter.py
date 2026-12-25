@@ -94,8 +94,6 @@ _COLUMNS = {
     "industry": "text",
     "key_duties": "text[]",
     "key_needs": "text[]",
-    "title": "text",
-    "level": "text",
     "fresher": "boolean",
 }
 _SET = ", ".join(f"{c} = r.{c}" for c in _COLUMNS if c not in ("hash", "body", "skills"))

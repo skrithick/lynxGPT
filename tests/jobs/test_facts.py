@@ -196,6 +196,21 @@ def test_travel_is_said_in_words() -> None:
     assert fact("travel", "none", "Travel needed: 10%") is None
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "5 working days per week and 2 rotational weekly offs",
+        "Take part in rotational weekend and holiday support",
+        "Provide 24x7 incident response",
+        "Participate in 24x7 on-call / shift support, where required",
+        "A rotating on-call schedule",
+    ],
+)
+def test_what_rotates_besides_a_shift_does_not_count(text: str) -> None:
+    assert fact("shift", "rotating", text) is None
+    assert fact("shift", "rotating", f"{text}. Shift: Rotational shift 24*7") == "rotating"
+
+
 def test_on_call_duty_is_no_rotating_shift() -> None:
     assert fact("shift", "rotating", "On-call support on a defined rotation") is None
     assert fact("shift", "rotating", "Shifts are on rotation") == "rotating"

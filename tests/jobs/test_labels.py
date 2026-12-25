@@ -12,6 +12,7 @@ from sqlalchemy import insert, select, update
 
 from jobs.labels import KINDS, label_new, place_text, posted_on, read_reply
 from jobs.models import Job, JobLabel, JobText
+from jobs.titles import level_said
 from lynxlib.core.clock import FixedClock
 from lynxlib.core.errors import LLMCallError, LLMQuotaError
 from lynxlib.db import Database
@@ -74,6 +75,22 @@ def test_a_title_is_only_cut_and_a_company_stays_itself() -> None:
     assert read("title", raw, t="Sales Lead", v="Lead or principal") is None
     assert read("company", "ACME PVT LTD", c="Acme") == {"name": "Acme"}
     assert read("company", "ACME PVT LTD", c="Globex") is None
+
+
+@pytest.mark.parametrize(
+    ("title", "level", "kept"),
+    [
+        ("Sr. Officer - Production", "Senior", True),
+        ("Azure DevOps Engineer", "Senior", False),  # the model took it from the years
+        ("Shift_Lead_3", "Lead or principal", True),
+        ("International Sales", "Internship", False),
+        ("AVP - Audit", "Vice president", True),
+        ("Cook", "boss", False),
+        ("Cook", ["Senior"], False),
+    ],
+)
+def test_a_level_has_its_word_in_the_title(title: str, level: object, kept: bool) -> None:
+    assert level_said(level, title) == (level if kept else None)
 
 
 class Model(FakeLLM):
@@ -143,13 +160,12 @@ async def test_out_of_quota_stops_and_the_next_run_goes_on(db: Database) -> None
     assert (await run(db, Model())).done == {"location": 1}
 
 
-async def test_titles_are_asked_for_where_no_text_was_read_with_them(db: Database) -> None:
+async def test_every_title_of_a_listed_job_is_asked_for_once(db: Database) -> None:
     await add(
         db,
         {"title": "No text"},
         {"title": "Own text", "text_hash": "a"},
-        {"title": "One of two", "text_hash": "b"},
-        {"title": "Two of two", "text_hash": "b"},
+        {"title": "Own text", "text_hash": "b"},
         {"title": "Gone"},
     )
     async with db.session() as s, s.begin():
@@ -158,4 +174,4 @@ async def test_titles_are_asked_for_where_no_text_was_read_with_them(db: Databas
     llm = Model()
     await run(db, llm, "title")
     sent = re.findall(r"\| (.*)", llm.calls[0].messages[1].content)
-    assert sorted(sent) == ["No text", "One of two", "Two of two"]
+    assert sorted(sent) == ["No text", "Own text"]

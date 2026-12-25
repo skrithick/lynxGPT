@@ -158,20 +158,19 @@ async def test_the_full_text_is_kept_only_without_key_points(db: Database) -> No
     assert (await run(db, Model(edit))).done == 1
 
 
-async def test_the_model_sees_what_the_site_says_and_gives_title_and_level(db: Database) -> None:
+async def test_the_model_sees_what_the_site_says_and_whom_a_job_is_for(db: Database) -> None:
     await add(db, "Senior Baker - Pune", job_type="FULL_TIME", experience_level="2-4 years",
               salary_min=300000, salary_max=400000, salary_period="year")  # fmt: skip
 
     def edit(titles: list[str], entries: Entries) -> None:
-        entries[titles[0]].update(h="Senior Baker", v="Senior", f=False, jt="full_time")
+        entries[titles[0]].update(f=True, jt="full_time")
 
     llm = Model(edit)
     assert (await run(db, llm)).done == 1
     header = re.findall(r"^===.*", llm.calls[0].messages[1].content, re.M)[0]
     assert "FULL TIME; 2-4 years; INR 300000-400000 a year" in header
     (row,) = (await texts(db)).values()
-    assert (row.title, row.level, row.fresher) == ("Senior Baker", "Senior", False)
-    assert row.job_type == "full_time"
+    assert (row.job_type, row.fresher) == ("full_time", False)  # it asks for 2 years
 
 
 def one_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:

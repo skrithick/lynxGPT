@@ -21,7 +21,6 @@ from jobs.models import Job
 from jobs.normalize import is_clickbait
 from jobs.query import JOBS, WORDS
 from jobs.settings import JobSettings
-from jobs.titles import cut_from
 from lynxlib.core.clock import Clock
 from lynxlib.db import Database
 from lynxlib.documents import canonical_city, fold
@@ -57,7 +56,7 @@ CREATE TABLE texts (
     salary_period TEXT, quality TEXT, degree TEXT, branches TEXT, benefits TEXT, shift TEXT,
     travel INTEGER, relocation INTEGER, cgpa_min REAL, marks_min REAL, grad_years TEXT,
     walk_in INTEGER, women INTEGER, closes_on TEXT, industry TEXT,
-    key_duties TEXT, key_needs TEXT, title TEXT, level TEXT, fresher INTEGER
+    key_duties TEXT, key_needs TEXT, fresher INTEGER
 );
 CREATE TABLE labels (kind TEXT, raw TEXT, answer TEXT, PRIMARY KEY (kind, raw)) WITHOUT ROWID;
 CREATE TABLE employers (key TEXT PRIMARY KEY, name TEXT, industry TEXT) WITHOUT ROWID;
@@ -76,7 +75,7 @@ _TEXT_COLUMNS = (
     "company, summary, skills, category, education, job_type, work_mode, experience_min,"
     " experience_max, salary_min, salary_max, salary_currency, salary_period, quality, degree,"
     " branches, benefits, shift, travel, relocation, cgpa_min, marks_min, grad_years, walk_in,"
-    " women, closes_on, industry, key_duties, key_needs, title, level, fresher"
+    " women, closes_on, industry, key_duties, key_needs, fresher"
 )
 LISTS = frozenset(
     ["skills", "branches", "benefits", "grad_years", "key_duties", "key_needs"]
@@ -107,7 +106,7 @@ def record_row(r: Any) -> tuple[object, ...]:
 
 
 class JobSource(LocalSource):
-    version = "6"
+    version = "7"
     table = Job.__table__  # type: ignore[assignment]
     columns = _COLUMNS
     schema = _SCHEMA
@@ -191,13 +190,12 @@ class JobSource(LocalSource):
                 store.touch("family = ?", [key])
         moved_to = {
             i: key
-            for i, was, raw, read, label in con.execute(
-                "SELECT j.id, j.title_key, j.title, t.title, l.answer FROM dirty x"
+            for i, was, raw, label in con.execute(
+                "SELECT j.id, j.title_key, j.title, l.answer FROM dirty x"
                 " CROSS JOIN records j ON j.family = x.family AND j.title_key = x.title_key"
-                " LEFT JOIN texts t ON t.hash = j.text_hash"
-                " LEFT JOIN labels l ON l.kind = 'title' AND l.raw = j.title"
+                " JOIN labels l ON l.kind = 'title' AND l.raw = j.title"
             )
-            if (key := JOBS.title_key(_title(raw, read, None, label)[0])) != was
+            if (key := JOBS.title_key(_title(raw, label)[0])) != was
         }
         con.executemany(
             "UPDATE records SET title_key = ? WHERE id = ?", [(k, i) for i, k in moved_to.items()]
@@ -214,8 +212,8 @@ class JobSource(LocalSource):
             " t.salary_min AS said_min, t.salary_max AS said_max,"
             " t.salary_currency AS said_currency, t.salary_period AS said_period, t.quality,"
             " t.degree, t.branches, t.benefits, t.shift, t.travel, t.relocation,"
-            " t.cgpa_min, t.grad_years, t.walk_in, t.women, t.closes_on, t.title AS read_title,"
-            " t.level AS read_level, t.fresher, e.industry, n.answer AS titled, p.answer AS placed,"
+            " t.cgpa_min, t.grad_years, t.walk_in, t.women, t.closes_on,"
+            " t.fresher, e.industry, n.answer AS titled, p.answer AS placed,"
             " d.answer AS dated"
             " FROM dirty x CROSS JOIN records j ON j.family = x.family"
             " AND j.title_key = x.title_key JOIN employers e ON e.key = j.family"
@@ -399,15 +397,10 @@ def _repeats(jobs: list[sqlite3.Row]) -> Iterator[list[sqlite3.Row]]:
     yield from groups.values()
 
 
-def _title(
-    raw: str, read: str | None, level: str | None, label: str | None
-) -> tuple[str, str | None]:
-    """A posting's clean title and its seniority. Many share a text, which was read with the title
-    of one: that is only this one's when it is a part of it and there is no label."""
-    if label:
-        answer = json.loads(label)
-        return answer.get("title", raw), answer.get("level")
-    return (read, level) if read and cut_from(read, raw) else (raw, None)
+def _title(raw: str, label: str | None) -> tuple[str, str | None]:
+    """A posting's clean title and its seniority; the site's own while the model has not read it."""
+    answer = json.loads(label or "{}")
+    return answer.get("title", raw), answer.get("level")
 
 
 def _location(job: sqlite3.Row) -> tuple[str | None, list[str]]:
@@ -491,7 +484,7 @@ def _doc(jobs: list[sqlite3.Row]) -> LocalDoc:
     live = [r for r in jobs if r["active"]]
     everyone, jobs = jobs, live or jobs  # what is gone says nothing about what is left
     j = max(jobs, key=lambda r: (r["quality"] == "good", bool(r["known"]), stamp(r), r["id"]))
-    title, level = _title(j["title"], j["read_title"], j["read_level"], j["titled"])
+    title, level = _title(j["title"], j["titled"])
     company, (location, places) = j["company"], _location(j)
     kind = j["said_type"]
     # Without a text there is only what the site says.

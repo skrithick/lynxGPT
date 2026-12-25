@@ -329,14 +329,6 @@ def test_an_entry_about_another_posting_is_refused() -> None:
     assert replies("Branch Relationship Manager") == {}
 
 
-def test_the_clean_title_is_cut_out_of_the_sites_and_never_reworded() -> None:
-    raw = "Shift Supervisor_Packing_0412"
-    layout = read(title=raw, h="Shift Supervisor", v="Lead or principal", f=False)
-    assert (layout.title, layout.level) == ("Shift Supervisor", "Lead or principal")
-    assert read(title=raw, h="Night Shift Supervisor", v="boss").title == raw
-    assert read(title=raw, v="boss").level is None
-
-
 def test_the_sites_label_backs_the_job_type_and_little_experience_a_fresher() -> None:
     blocks = split_blocks(BODY)
     labelled = Posting("Cook", "Acme", "Pune", blocks, "FULL TIME")
@@ -391,7 +383,7 @@ def test_guessed_facts_are_dropped() -> None:
         jt="full_time",
         p={"quote": "12 LPA", "lo": 1200000, "cur": "INR", "per": "year"},
     )
-    assert layout == Layout(body=read().body, quality="good", title="Shift Supervisor")
+    assert layout == Layout(body=read().body, quality="good")
 
 
 @pytest.mark.parametrize(

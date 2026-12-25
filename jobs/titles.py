@@ -8,25 +8,43 @@ LEVELS = (
     "Internship", "Entry level", "Senior", "Lead or principal", "Manager", "Vice president",
     "Director or above",
 )  # fmt: skip
-TITLE_RULE = """the name of the job, cut out of the title: only words of the title, in its \
-spelling and order; never a word that is not in it, and nothing taken from the text below it. Job \
-sites add things to the name after an underscore, a bar, a dash or in brackets: department, sales \
-channel, business unit, product code, branch, city, hotel or shop, shift, years, date, numbers. \
-Cut all of that. Keep the seniority (Senior, Lead, II, L3) and one field of work that tells the \
-job apart, after a dash if it stood apart. Examples: "Personal Banker-Inbound_Branch \
-Banking-Service_0466" is "Personal Banker"; "Acquisition Manager_Sales_0412_8050" is "Acquisition \
-Manager"; "Relationship Manager_Old Car Finance-Sales_Kanpur" is "Relationship Manager - Old Car \
-Finance"; "Area Sales Manager - Retail MFB - Sales - Salem - JM" is "Area Sales Manager - Retail"; \
-"Java Developer_7-16years_Pan India" is "Java Developer"; "Manager - Cloud Engineering", "Staff \
-Engineer, DevOps", "Data Engineer II (Azure)" and "Quantity Survey" stay as they are."""
-LEVEL_RULE = """how senior the job is, only by the words of its title, the highest that fits: \
-Internship (intern); Entry level (junior, trainee, apprentice, fresher, graduate programme); \
-Senior (senior, sr); Lead or principal (lead, team leader, principal, staff engineer, architect \
-only with one of these); Manager (manager, also assistant, deputy, senior, project or product \
-manager; but a relationship, account, client or acquisition manager serves customers and is none); \
-Vice president (AVP, VP, SVP); Director or above (director, head of, chief officer, president). \
-none for every other title: Associate, Officer, Executive, Consultant, Engineer II and L3 say \
-nothing, nor does "Assistant to the Director"."""
+TITLE_RULE = """the title copied word for word, without these parts and no others: a city, \
+state, country or region ("- India", "(AMER)", "Pan India"); an id or number code ("0412", \
+"-2"); a pay grade ("T8", "(L5)"); years of experience, a shift, a date, "(m/f/d)", \
+"(Contract)", "Urgent"; the branch, shop or company unit it is posted by ("Shared Services"); \
+and, for bank staff only, the sales channel after the name ("Personal Banker-Inbound_Branch \
+Banking-Service_0466" is "Personal Banker"). Everything else stays, whatever it stands behind: \
+what the work is on, its field, department, product, technology, customers and seniority, as it \
+tells one job from another. Most titles have nothing to leave out and are copied whole: \
+"Architect, Data Platform", "Associate - Packing", "Assistant Manager - Payroll", "Business \
+Analyst - Logistics", "Web Developer (PHP + Vue)", "Data Engineer - Pricing Solution", "Network \
+Administrator (L2)", "Buyer, Brakes & Steering". Others lose only the end: "Staff Engineer, \
+DevOps - India" is "Staff Engineer, DevOps", "Relationship Manager_Old Car Finance_Kanpur" is \
+"Relationship Manager - Old Car Finance", "Java Developer_7-16years_Pan India" is "Java \
+Developer", "Executive.Payroll.Shared Services - India" is "Executive - Payroll". Write a space \
+for "_" and " - " for a dot or dash between two parts."""
+LEVEL_RULE = """how senior the job is, read from the words of its title alone, never from \
+what such a job is usually like. Go through this list and take the first that the title has a word \
+for. Internship: intern. Director or above: director, head of, chief ... officer, president. Vice \
+president: AVP, VP, SVP. Manager: manager, whatever stands before it ("Senior Manager", \
+"Assistant Manager", "Senior Program Manager"). But a relationship, account, client, customer \
+success or acquisition manager looks after customers: "Key Account Manager" is none, "Senior \
+Relationship Manager" is Senior. Lead or principal: \
+lead, team leader, principal, staff engineer, architect. Senior: senior, sr (also "Senior \
+Associate", "Sr. Officer", "Senior Executive"). Entry level: junior, trainee, apprentice, \
+fresher, graduate. none when the title has none of these words: Executive, Associate, \
+Representative, Engineer II and L1 say nothing, nor does "Assistant to the Director"."""
+
+# A level must have one of its words in the title: the model tends to take it from the years.
+_WORDS_OF = {
+    "Internship": r"intern(?:s|ship)?\b",
+    "Entry level": r"(?:junior|jr|trainee|apprentice\w*|fresher\w*|graduate|entry)\b",
+    "Senior": r"(?:senior|sr|snr)\b",
+    "Lead or principal": r"(?:lead|leader|principal|staff|architect)\b",
+    "Manager": r"(?:manager|mgr)\b",
+    "Vice president": r"(?:[aes]?vp|vice)\b",
+    "Director or above": r"(?:director|head|chief|president|c[a-z]o)\b",
+}
 
 _WORD = re.compile(r"[^\W_]+(?:\+\+|#)?")
 
@@ -42,3 +60,10 @@ def cut_from(given: str, title: str) -> bool:
     """Whether a clean title has only words of the title it was made from."""
     said, own = ({w.lower() for w in _WORD.findall(t)} for t in (given, title))
     return bool(said) and said <= own
+
+
+def level_said(level: object, title: str) -> str | None:
+    """The level the model gives, if the title has a word for it."""
+    word = _WORDS_OF.get(level) if isinstance(level, str) else None
+    said = word and re.search(rf"\b{word}", title.replace("_", " "), re.I)
+    return str(level) if said else None

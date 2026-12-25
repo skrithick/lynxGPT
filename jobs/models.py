@@ -120,11 +120,9 @@ class JobText(Base):
     women: Mapped[bool | None] = mapped_column(Boolean)  # only for women, or prefers them
     closes_on: Mapped[date | None] = mapped_column(Date)
     industry: Mapped[str | None] = mapped_column(Text)  # the employer's
-    # the short version of the text, which is dropped when it has one: see `formatter.kept_text`
+    # the short version of the text, which is dropped when it has one
     key_duties: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     key_needs: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
-    title: Mapped[str | None] = mapped_column(Text)  # of the job it was read with, made clean
-    level: Mapped[str | None] = mapped_column(Text)  # by that title: one of `titles.LEVELS`
     fresher: Mapped[bool | None] = mapped_column(Boolean)  # open to people without experience
 
 

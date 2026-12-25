@@ -131,7 +131,7 @@ words to read a fact with: change the prompt.**
 | Of a job | Comes from |
 | --- | --- |
 | summary, key points, category, skills, experience, freshers, job type, work mode, salary, degree, branches and the other filters | the model, from the text and the site's own fields (`jobs/layout.py`) |
-| title and level | the model, which only cuts the site's title: from the text's call, or from `job_labels` when there is no text or several titles share one |
+| title and level | the model, from the title alone (`job_labels`): it leaves out places, codes and pay grades and keeps the rest. A level counts only if the title has a word for it |
 | location and cities | the model: "Bengaluru, Karnataka; Delhi", "India" when no place is named (`jobs/labels.py`) |
 | company | the model's spelling of the site's name; when a site only has a code, the name most of its texts give |
 | date of posting | the model, from the site's words, whatever they are: a day, a number of days ago, "30+" as "or more", or none. Only a computer's time stamp is cut to its day before |

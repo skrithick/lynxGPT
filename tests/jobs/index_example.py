@@ -21,7 +21,7 @@ _count = itertools.count()
 FACTS = (
     "degree", "branches", "benefits", "shift", "travel", "relocation", "cgpa_min", "marks_min",
     "grad_years", "walk_in", "women", "closes_on", "industry", "key_duties", "key_needs",
-    "title", "level", "fresher",
+    "fresher",
 )  # fmt: skip
 
 STATES = {
@@ -39,11 +39,12 @@ def job(
     days = over.pop("days", 10)
     at = NOW - timedelta(days=days)
     raw = over.pop("raw", False)
+    level = over.pop("level", None)
     text: dict[str, Any] = {
         "body": f"## About\n\nText {next(_count)}", "employer": None, "summary": "", "skills": [],
         "category": "Software", "education": None, "said_type": None, "work_mode": None,
         "exp": (None, None), "said_pay": (None, None, None, None), "quality": "good",
-        **dict.fromkeys(FACTS), "title": title,
+        **dict.fromkeys(FACTS),
     }  # fmt: skip
     text.update({k: over.pop(k) for k in list(over) if k in text})
     row = {
@@ -65,7 +66,7 @@ def job(
               *text["said_pay"], text["quality"], *(text[name] for name in FACTS))
     )  # fmt: skip
     row["text"] = (row["text_hash"], None if raw else at, body, *read) if body else None
-    return SimpleNamespace(**row)
+    return SimpleNamespace(**row, read_level=level)
 
 
 def place(location: str) -> list[list[str]]:
@@ -83,6 +84,8 @@ def build(path: Path, jobs: list[Any]) -> LocalIndex:
     dates, locations = {j.posted_text for j in jobs}, {j.location for j in jobs if j.location}
     save_labels(store, [("posted", raw, {"date": raw}) for raw in dates])
     save_labels(store, [("location", raw, {"places": place(raw)}) for raw in locations])
+    levels = {j.title: j.read_level for j in jobs}
+    save_labels(store, [("title", raw, {"title": raw, "level": v}) for raw, v in levels.items()])
     store.finish(NOW, changed=True)
     store.close()
     building.rename(building.with_suffix(".sqlite"))

@@ -18,7 +18,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from jobs.titles import LEVEL_RULE, LEVELS, TITLE_RULE, cut_from, same_title
+from jobs.titles import LEVEL_RULE, LEVELS, TITLE_RULE, cut_from, level_said, same_title
 from lynxlib.core.clock import Clock
 from lynxlib.core.errors import (
     LLMAuthError,
@@ -60,7 +60,8 @@ Bengaluru Urban), Gurugram (Gurgaon), Mumbai (Bombay), Navi Mumbai, Chennai, Kol
 Mysuru, Thiruvananthapuram, Kochi (Cochin), Vadodara (Baroda), Prayagraj, Visakhapatnam, Delhi \
 (New Delhi, any part of Delhi).
 - For an area, a tech park, a building or an office, c is the city it is in: Powai is Mumbai, \
-Whitefield Bengaluru, HITEC City Hyderabad. A smaller town is itself: Dholka, Sanand, Hosur.
+Whitefield Bengaluru, HITEC City Hyderabad. A town of its own is itself and never the big city \
+near it: Dholka, Sanand, Hosur, Boisar, Bhiwandi.
 - When only a state is named, c is "" and s that state: "Site Office - Karnataka", "IN - \
 Telangana - Virtual". Do not put its capital there. Codes, countries and the words office, remote \
 or plant are no places.
@@ -130,7 +131,7 @@ def _title(entry: Mapping[str, Any], raw: str, _today: date) -> dict[str, Any] |
     title = _short(entry.get("t"), 200)
     if not title or not cut_from(title, raw):
         return None
-    return {"title": title, "level": entry.get("v") if entry.get("v") in LEVELS else None}
+    return {"title": title, "level": level_said(entry.get("v"), raw)}
 
 
 def _posted(entry: Mapping[str, Any], _raw: str, today: date) -> dict[str, Any] | None:
@@ -175,12 +176,9 @@ KINDS = (
         _places,
     ),
     Kind("company", _of_jobs("company"), _EMPLOYERS, {"c": _TEXT}, _employer),
-    # The title of a text is read with it (see `layout`), but only for the job it is sent with.
+    # Not read with the text: what it says of years and duties misleads about the level.
     Kind(
-        "title",
-        """SELECT DISTINCT title AS raw FROM jobs WHERE is_active AND (text_hash IS NULL
-           OR text_hash IN (SELECT text_hash FROM jobs WHERE is_active AND text_hash IS NOT NULL
-                            GROUP BY text_hash HAVING min(title) <> max(title)))""",
+        "title", _of_jobs("title"),
         _TITLES, {"t": _TEXT, "v": _enum(*LEVELS, "none")}, _title,
     ),
 )  # fmt: skip

@@ -97,8 +97,9 @@ _SHIFT = _words({
     "evening": rf"\bevening|\bafternoon|(?:\bsecond|\b2nd) shift|{_HOURS}",
     "night": rf"\bnight|\bgraveyard|(?:\bthird|\b3rd) shift|{_HOURS}"
     r"|\b(?:us|uk|est|pst|new york)\b.{0,20}\b(?:shift|hours)|\bshift.{0,20}\b(?:us|est|pst)\b",
-    "rotating": r"\brotat(?:ing|ional)|\bshifts?\b.{0,30}\brotat|\brotat.{0,20}\bshift"
-    r"|24\s?(?:[x*/]|hours)\s?7",
+    # the shift has to rotate: days off, on-call duty and a 24x7 service do not say so
+    "rotating": r"(?<!on-call )(?<!on call )\bshifts?\b.{0,30}\brotat|\brotat\w*.{0,20}\bshift"
+    r"|24\s?(?:[x*/]|hours)\s?7 (?:\w+ )?shift|\bshifts?\b.{0,15}24\s?[x*/]\s?7",
 })  # fmt: skip
 
 _TRAVEL = re.compile(r"\btravel", re.I)

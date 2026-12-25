@@ -10,7 +10,8 @@ work is in `docs/`; this file says what changed, why, and what is still open.
    **0005** adds 13 columns to `job_texts` for the filters below. **0006** adds two for the
    key points. **0007** widens the vectors for Voyage AI, and changes nothing the Jobs app uses. **0008** adds
    `job_labels` and three columns, and turns `jobs.posted_at` into `posted_text`: it rewrites that table, so
-   run it on an emptied or small one. All must be applied before this code runs. Take 0009 for the next one.
+   run it on an emptied or small one. All must be applied before this code runs.
+   **0009** drops two columns of `job_texts` that 0008 added and nothing reads any more. Take 0010 for the next one.
 3. **`uv sync` is needed:** one new dependency, `tldextract`. The Jobs app also needs
    `uv run playwright install chromium`.
 4. **Run one worker only, anywhere.** `lynx jobs worker` starts on all 2,031 boards, on all formatting and
@@ -216,6 +217,13 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
   postings, 360 places, 120 titles, 60 employers, 99 dates. In the last round of each, all were answered and every
   posting was usable. The answers were read by hand, not measured against a key.
 - A full load needs some 520 more calls than before, for about 30,000 short texts.
+- Then run for real on 18 boards: 382 jobs, 347 texts, none failed, read next to the raw texts. Three things were
+  wrong and changed. Titles lost useful parts ("Architect, Backend Cloud Platform" became "Architect"), so the
+  model now copies a title and only leaves listed things out. Levels came from the years in the text, so title and level are
+  read from the title alone, never with the text, and a level needs a word of the title (0009). "Rotational weekly offs",
+  on-call duty and 24x7 services counted as rotating shifts, and no longer do.
+- Seen and left: a title may keep a region or a business unit, and a title with two ranks ("Senior Technical Lead") may get
+  either level.
 
 ### Database (migration 0004)
 

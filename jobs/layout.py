@@ -18,7 +18,7 @@ from typing import Any
 
 from jobs.facts import BENEFITS, BRANCHES, DEGREES, INDUSTRIES, SHIFTS, checked
 from jobs.points import Line, key_points, narrows
-from jobs.titles import LEVEL_RULE, LEVELS, TITLE_RULE, cut_from, same_title
+from jobs.titles import same_title
 from lynxlib.documents.parsers import MAX_SALARY, parse_salary
 from lynxlib.documents.text import squash, storable
 from lynxlib.llm import Message
@@ -70,8 +70,7 @@ Return one entry for every posting, in order, as compact JSON without line break
 ALWAYS GIVE
 j: the posting's number. All that follows is about this posting alone: nothing of the one before \
 or after it.
-h: from the title in its === line, {TITLE_RULE}
-v: {LEVEL_RULE}
+h: its title, copied from its === line.
 f: whether someone without work experience can get this job: true when it says so (freshers, \
 fresh graduates, no experience needed, an internship, traineeship or apprenticeship, or years \
 that start at 0); false when it asks for experience, and false when it does not say.
@@ -112,12 +111,13 @@ degree: the lowest degree that is enough: school (10th, 12th), diploma (or ITI),
 asked for. "Bachelor's or Master's" is bachelors, "Diploma/B.E." and "Bachelor's degree or \
 diploma" are diploma, "B.Tech, MBA preferred" is bachelors. A degree that is only preferred does \
 not count, nor does a certificate or licence (CA, PMP).
-shift: the hours of this job: rotating (rotational or 24x7 shifts), night (named so, a US shift, \
-or hours that run past midnight, such as 6 PM to 3 AM), evening (hours that start at noon or \
-later and end by midnight), day (a day or general shift, or hours that start before noon); none \
-when neither a shift nor hours are given for this job, the hours are flexible, two of these are \
-named that do not rotate ("day and night shift"), the person only supervises the shifts or hands \
-over to the next one, or it is on-call duty.
+shift: the hours of this job: rotating (its shifts rotate, or are 24x7), night (named so, a US \
+shift, or hours that run past midnight, such as 6 PM to 3 AM), evening (hours that start at noon \
+or later and end by midnight), day (a day or general shift, or hours that start before noon); \
+none when neither a shift nor hours are given for this job, the hours are flexible, two of these \
+are named that do not rotate ("day and night shift"), the person only supervises the shifts or \
+hands over to the next one, or it is on-call duty, a service that runs 24x7, or days off that \
+rotate ("2 rotational weekly offs").
 
 GIVE ONLY WHAT IS STATED
 People filter jobs by the fields below, so a wrong one is worse than a missing one. For every \
@@ -201,7 +201,7 @@ EXAMPLE
 9 - May have to travel
 10 We offer mediclaim and PF. Women are encouraged to apply.
 11 Last date: 05/02/2027
-{{"jobs":[{{"j":1,"h":"Branch Officer","v":"none","f":false,\
+{{"jobs":[{{"j":1,"h":"Branch Officer","f":false,\
 "s":"1-2 company,3-4 role,5-7 needs,8-9 terms,10 offer,11 apply",\
 "m":"Open accounts and help branch customers with loans.",\
 "do":["Open customer accounts","Help walk-in customers with loans"],\
@@ -236,10 +236,9 @@ SCHEMA = _object(
     jobs={
         "type": "array",
         "items": _object(
-            "j h v f s m do need t k q degree shift y0 y1 jt w travel branches benefits industry",
+            "j h f s m do need t k q degree shift y0 y1 jt w travel branches benefits industry",
             j={"type": "integer"},
             h=_TEXT,
-            v=_enum([*LEVELS, "none"]),
             f=_YES_OR_NO,
             s=_TEXT,
             m=_TEXT,
@@ -645,8 +644,6 @@ class Layout:
     industry: str | None = None
     key_duties: tuple[str, ...] | None = None
     key_needs: tuple[str, ...] | None = None
-    title: str | None = None
-    level: str | None = None
     fresher: bool = False
 
 
@@ -897,8 +894,6 @@ def _check(entry: dict[str, Any], posting: Posting) -> Layout | None:
         summary=summary,
         key_duties=duties or None,
         key_needs=needs or None,
-        title=title if title and cut_from(title, posting.title) else posting.title,
-        level=_choice(entry.get("v"), LEVELS),
         fresher=entry.get("f") is True and (low or 0) <= 1,
         skills=tuple(skills.values())[:MAX_SKILLS],
         education=education

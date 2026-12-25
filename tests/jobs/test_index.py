@@ -89,8 +89,7 @@ async def test_what_the_model_read_decides_and_the_sites_pay_fills_a_gap(
 ) -> None:
     read: dict[str, Any] = {
         "job_type": "contract", "work_mode": "hybrid", "experience_min": Decimal("1.5"),
-        "category": "Software", "skills": ["Java"], "fresher": True, "title": "Java Developer",
-        "level": "Senior",
+        "category": "Software", "skills": ["Java"], "fresher": True,
     }  # fmt: skip
     pay = {"salary_max": Decimal(500000), "salary_currency": "INR", "salary_period": "year"}
     site = {"job_type": "Full time", "experience_level": "3-5 years",
@@ -103,13 +102,14 @@ async def test_what_the_model_read_decides_and_the_sites_pay_fills_a_gap(
         job_row("a", "Java Developer - Pune", text="t1", **site),
         job_row("b", "Java Developer_0412", text="t2", **site),
         job_row("c", "Python Developer", text="t1"),
+        label("title", "Java Developer - Pune", title="Java Developer", level="Senior"),
+        label("title", "Java Developer_0412", title="Java Developer", level="Senior"),
     )
     a, b, c = (i for _, i in sorted((i["id"], i) for i in await items(pg, settings, reader)))
     assert (a["title"], a["job_type"], a["experience_min"]) == ("Java Developer", "contract", 1.5)
     assert (a["work_mode"], a["salary_text"], a["fresher"]) == ("hybrid", "up to ₹5 LPA", True)
     assert b["salary_text"] == "₹6–9 LPA"
-    # The text was read with the title of another job, which is not this one's.
-    assert c["title"] == "Python Developer"
+    assert c["title"] == "Python Developer"  # not read yet: as the site has it
     assert {i["id"] for i in find(reader, level="Senior").items} == {"a", "b"}
 
 
@@ -149,7 +149,7 @@ async def test_only_the_same_job_in_the_same_place_is_merged(
 ) -> None:
     await run(
         pg,
-        text_row("t1", "One text.", title="Java Developer"),
+        text_row("t1", "One text."),
         text_row("t2", "Another text."),
         *(label("location", raw, places=[["Pune", "Maharashtra"]]) for raw in ("Pune", "PUNE 2")),
         label("title", "JAVA DEVELOPER (Pune)", title="JAVA DEVELOPER"),
