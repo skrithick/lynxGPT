@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal, Self
 from zoneinfo import ZoneInfo
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from lynxlib.core.config import BaseConfig, CsvList
 from lynxlib.llm.types import Purpose
@@ -49,6 +49,22 @@ class LLMSettings(BaseConfig):
     llm_key_rpm: int = Field(0, ge=0)  # requests a minute of one key and model; 0: no pacing
     llm_key_tpm: int = Field(0, ge=0)  # input tokens a minute, likewise
     llm_quota_reset_tz: str = "America/Los_Angeles"  # a daily quota starts again at its midnight
+
+    # A second provider, whose slots join the ones above for all but CHAT calls. Off without keys.
+    llm_alt_api_keys: CsvList = Field(default_factory=list, repr=False)
+    llm_alt_base_url: str = ""
+    llm_alt_models: CsvList = Field(default_factory=list)
+    llm_alt_key_rpm: int = Field(0, ge=0)
+    llm_alt_key_tpm: int = Field(0, ge=0)
+    llm_alt_extra_body: dict[str, Any] = Field(
+        default_factory=dict
+    )  # sent with each call, in place of reasoning_effort
+
+    @model_validator(mode="after")
+    def _alt_is_whole(self) -> Self:
+        if self.llm_alt_api_keys and not (self.llm_alt_base_url and self.llm_alt_models):
+            raise ValueError("LLM_ALT_API_KEYS needs LLM_ALT_BASE_URL and LLM_ALT_MODELS")
+        return self
 
     @field_validator("llm_temperature", mode="before")
     @classmethod

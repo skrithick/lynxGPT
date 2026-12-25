@@ -31,6 +31,9 @@ class Slot:
     number: int  # what logs call it, in place of the key
     key: str = field(repr=False)
     model: str
+    url: str = ""  # the provider's
+    rpm: int = 0  # calls a minute; 0: no pacing
+    tpm: int = 0  # tokens a minute, likewise
     next_at: float = 0.0  # when its pacing lets the next call start
     rests_until: float = 0.0
     struck_at: float = 0.0
@@ -59,14 +62,21 @@ class KeySlots:
         reset_tz: str,
         clock: Clock,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        url: str = "",
     ) -> None:
-        pairs = [(key, model) for model in models for key in dict.fromkeys(keys)]
-        self.slots = [Slot(n, key, model) for n, (key, model) in enumerate(pairs, 1)]
-        self._rpm = rpm
-        self._tpm = tpm
+        self.slots: list[Slot] = []
+        self.add(keys, models, url=url, rpm=rpm, tpm=tpm)
         self._reset_tz = reset_tz
         self._clock = clock
         self._sleep = sleep
+
+    def add(
+        self, keys: Sequence[str], models: Sequence[str], *, url: str, rpm: int, tpm: int
+    ) -> None:
+        """Slots for each key with each model of one provider."""
+        for model in models:
+            for key in dict.fromkeys(keys):
+                self.slots.append(Slot(len(self.slots) + 1, key, model, url, rpm, tpm))
 
     def now(self) -> float:
         return self._clock.now().timestamp()
@@ -111,12 +121,12 @@ class KeySlots:
 
         With `max_wait_s`, a longer wait raises instead: the last error, if there was one.
         """
-        gap = max(
-            60.0 / self._rpm if self._rpm else 0.0,
-            tokens * 60.0 / self._tpm if self._tpm else 0.0,
-        )
         while True:
             slot = self._pick(last_error, models, paced)
+            gap = max(
+                60.0 / slot.rpm if slot.rpm else 0.0,
+                tokens * 60.0 / slot.tpm if slot.tpm else 0.0,
+            )
             now = self.now()
             start = max(now, self._free_at(slot, paced))
             if max_wait_s is not None and start - now > max_wait_s:

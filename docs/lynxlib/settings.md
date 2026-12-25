@@ -75,6 +75,12 @@ comma-separated. Durations end in `_S` and are in seconds.
 | `LLM_MODELS` | empty | comma-separated, spread over every key; empty: `LLM_MODEL`. Not for `CHAT` calls |
 | `LLM_KEY_RPM` | `0` | requests a minute of one key and model; 0: no pacing. `CHAT` calls never wait for it |
 | `LLM_KEY_TPM` | `0` | input tokens a minute of one key and model; 0: no pacing |
+| `LLM_ALT_API_KEYS` | empty | a second provider's keys, comma-separated; empty: there is none. Secret |
+| `LLM_ALT_BASE_URL` | empty | its OpenAI-compatible endpoint; needed with the keys |
+| `LLM_ALT_MODELS` | empty | its models, comma-separated; needed with the keys. Not for `CHAT` calls |
+| `LLM_ALT_KEY_RPM` | `0` | requests a minute of one of its keys and models; 0: no pacing |
+| `LLM_ALT_KEY_TPM` | `0` | input tokens a minute, likewise |
+| `LLM_ALT_EXTRA_BODY` | `{}` | JSON sent with each of its calls |
 | `LLM_QUOTA_RESET_TZ` | `America/Los_Angeles` | a daily quota starts again at its midnight |
 
 ## Web

@@ -312,3 +312,72 @@ async def test_switched_off_or_without_keys_nothing_is_called() -> None:
             await ask(world.client(**over))
     assert world.calls == []
     await world.client().aclose()
+
+
+ALT: dict[str, Any] = {
+    "llm_alt_api_keys": ["other"],
+    "llm_alt_base_url": "http://other.test/",
+    "llm_alt_models": ["big"],
+    "llm_alt_key_rpm": 30,
+}
+
+
+async def test_a_second_provider_joins_in_at_its_own_pace() -> None:
+    world = World()
+    await many(world.client(llm_api_keys=["only"], **ALT), 6)
+    assert [(at, model) for key, model, at in world.calls if key == "other"] == [
+        (0, "big"), (2, "big"), (4, "big"), (6, "big"),
+    ]  # fmt: skip
+    assert [at for key, _, at in world.calls if key == "only"] == [0, 6]
+
+
+async def test_each_provider_gets_its_own_keys_and_extras() -> None:
+    seen: list[tuple[str, str, Any, Any]] = []
+    world = World()
+
+    def sdk(key: str, url: str) -> Any:
+        client = world.sdk(key, url)
+        create = client.chat.completions.create
+
+        async def watched(**request: Any) -> Any:
+            seen.append((key, url, request.get("reasoning_effort"), request.get("extra_body")))
+            return await create(**request)
+
+        client.chat.completions.create = watched
+        return client
+
+    client = world.client(
+        llm_api_keys=["only"], llm_base_url="http://main.test/", llm_alt_extra_body={"a": 1}, **ALT
+    )
+    client._client_factory = sdk
+    await many(client, 2)
+    assert sorted(seen, key=lambda x: x[0]) == [
+        ("only", "http://main.test/", "low", None),
+        ("other", "http://other.test/", None, {"a": 1}),
+    ]
+
+
+async def test_chat_never_goes_to_the_second_provider() -> None:
+    world = World()
+    client = world.client(llm_api_keys=["only"], **ALT)
+    for _ in range(3):
+        await ask(client, Purpose.CHAT)
+    assert world.keys() == ["only"] * 3
+
+
+async def test_either_provider_can_be_taken_away() -> None:
+    world = World()
+    alone = world.client(llm_api_keys=[], **ALT)
+    await ask(alone)
+    assert world.keys() == ["other"]
+    with pytest.raises(LLMDisabledError):
+        await ask(alone, Purpose.CHAT)
+    with pytest.raises(ValueError, match="LLM_ALT_BASE_URL"):
+        LLMSettings(_env_file=None, llm_alt_api_keys="other")
+
+
+async def test_when_one_provider_is_out_of_quota_the_other_goes_on() -> None:
+    gone = refusal(429, "Quota exceeded for quota metric 'requests per day'")
+    world = World(lambda key, _model: gone if key == "only" else None)
+    await many(world.client(llm_api_keys=["only"], **ALT), 4)
+    assert world.keys().count("other") == 4

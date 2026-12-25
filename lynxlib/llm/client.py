@@ -148,7 +148,7 @@ class OpenAIClient(GatedLLM):
         self._clients: dict[tuple[str, str], Any] = {}  # (key, base URL) -> SDK client
         self._sleep = sleep
         self._slots: KeySlots | None = None
-        if s.llm_models or s.llm_key_rpm or s.llm_key_tpm:
+        if s.llm_models or s.llm_key_rpm or s.llm_key_tpm or s.llm_alt_api_keys:
             self._slots = KeySlots(
                 s.llm_api_keys,
                 # LLM_MODEL last, for CHAT calls, where LLM_MODELS leaves it out
@@ -158,6 +158,14 @@ class OpenAIClient(GatedLLM):
                 reset_tz=s.llm_quota_reset_tz,
                 clock=self.clock,
                 sleep=sleep,
+                url=s.llm_base_url,
+            )
+            self._slots.add(
+                s.llm_alt_api_keys,
+                s.llm_alt_models,
+                url=s.llm_alt_base_url,
+                rpm=s.llm_alt_key_rpm,
+                tpm=s.llm_alt_key_tpm,
             )
 
     def ensure_ready(self) -> None:
@@ -172,7 +180,8 @@ class OpenAIClient(GatedLLM):
                 "LLM_MODEL / LLM_EMBED_MODEL is not set", code="llm_unconfigured"
             )
         embed_only = purpose is Purpose.EMBEDDING and s.llm_embed_api_keys
-        if not (s.llm_api_keys or embed_only):
+        alt = s.llm_alt_api_keys and purpose not in (Purpose.CHAT, Purpose.EMBEDDING)
+        if not (s.llm_api_keys or embed_only or alt):
             raise LLMDisabledError("LLM_API_KEYS is not set", code="llm_unconfigured")
 
     def prepare(self) -> None:
@@ -182,6 +191,8 @@ class OpenAIClient(GatedLLM):
             return
         for key in s.llm_api_keys:
             self._client_for(key, s.llm_base_url)
+        for key in s.llm_alt_api_keys:
+            self._client_for(key, s.llm_alt_base_url)
         for key in s.llm_embed_api_keys or s.llm_api_keys:
             self._client_for(key, self._embed_url)
 
@@ -221,7 +232,8 @@ class OpenAIClient(GatedLLM):
         text = str(exc)
         chain = "".join(traceback.format_exception(exc))
         cause: Exception | None = exc
-        for key in sorted({*s.llm_api_keys, *s.llm_embed_api_keys}, key=len, reverse=True):
+        keys = {*s.llm_api_keys, *s.llm_embed_api_keys, *s.llm_alt_api_keys}
+        for key in sorted(keys, key=len, reverse=True):
             text = text.replace(key, "***")
             if key in chain:  # a provider echoed a key: its error must not travel with ours
                 cause = None
@@ -333,7 +345,9 @@ class OpenAIClient(GatedLLM):
         what = purpose.value
         interactive = purpose is Purpose.CHAT
         max_wait = s.llm_interactive_timeout_s if interactive else None
-        models = [s.llm_model] if interactive else s.llm_models or [s.llm_model]
+        models = [s.llm_model]
+        if not interactive:
+            models = [*(s.llm_models or models), *s.llm_alt_models]
         error: LLMCallError | None = None
         failures = passing = 0  # rate limits and passing errors; the passing ones alone
         while True:
@@ -343,8 +357,12 @@ class OpenAIClient(GatedLLM):
             )
             started = slots.now()
             try:
-                client = self._client_for(slot.key, s.llm_base_url)
-                reply = await client.chat.completions.create(**{**request, "model": slot.model})
+                client = self._client_for(slot.key, slot.url)
+                call = {**request, "model": slot.model}
+                if slot.url != s.llm_base_url:
+                    call.pop("reasoning_effort", None)
+                    call["extra_body"] = s.llm_alt_extra_body
+                reply = await client.chat.completions.create(**call)
             except json.JSONDecodeError:  # labelled as JSON, but is not
                 self._fail_not_an_api(what)
             except Exception as exc:

@@ -71,6 +71,12 @@ model) is a slot, and a `generate` or `stream` call goes to the slot free soones
   it. They retry a rate limit, server error or timeout once, and raise rather than wait longer
   than `LLM_INTERACTIVE_TIMEOUT_S` for a slot.
 
+**A second provider.** The `LLM_ALT_*` settings add slots at another OpenAI-compatible endpoint, with keys,
+models and pace of its own, for every purpose but `CHAT` and embeddings. A key only ever goes to its
+own provider. `LLM_ALT_EXTRA_BODY` is JSON sent with each of its calls, for options that only it knows;
+it does not get `LLM_REASONING_EFFORT`. Remove the lines and it is gone; without `LLM_API_KEYS` it
+works alone, but chat and embeddings then have no provider.
+
 Run as many calls at once as you like; they queue for slots. Embeddings do not use slots. Limits:
 keys of one account or project often share one quota; the state is in memory and per process, so
 after a restart a spent slot costs one refused call to learn again; requests per day are not counted.

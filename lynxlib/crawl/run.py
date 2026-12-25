@@ -149,7 +149,7 @@ def _forward(lines: Iterator[str], tail: deque[str]) -> None:
 
 def _redacted(message: str, settings: Settings) -> str:
     """The child's error, without any key or password of ours, cut to size."""
-    secrets = [*settings.llm_api_keys, *settings.llm_embed_api_keys]
+    secrets = [*settings.llm_api_keys, *settings.llm_embed_api_keys, *settings.llm_alt_api_keys]
     secrets += [v.get_secret_value() for _, v in settings if isinstance(v, SecretStr)]
     for secret in secrets:
         if len(secret) >= 4:
