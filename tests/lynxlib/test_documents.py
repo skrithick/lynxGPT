@@ -7,8 +7,8 @@ from datetime import datetime
 from io import BytesIO
 
 import pytest
-from pypdf import PdfWriter
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
 
 from lynxlib.documents import (
     DocumentError,
@@ -93,6 +93,61 @@ def test_the_scan_threshold_is_per_page() -> None:
     data = make_pdf("x" * 150, "")
     assert read_pdf(data, URL).convert == "ocr"
     assert read_pdf(data, URL, min_chars_per_page=50).convert is None
+
+
+def mixed_pdf(*pages: str) -> bytes:
+    """A page each: "text", "blank", "shapes" (letters drawn as lines), "picture", "logo", or a
+    "form" that draws the shapes."""
+    source = PdfReader(BytesIO(make_pdf(*("x" * 900 if p == "text" else "" for p in pages))))
+    writer = PdfWriter()
+    shapes = b"10 10 m 20 20 l S\n" * 2000
+    for kind, page in zip(pages, source.pages, strict=True):
+        sheet = writer.add_page(page)
+        if kind == "shapes":
+            content = DecodedStreamObject()
+            content.set_data(shapes)
+            sheet.replace_contents(content)
+        if kind in ("picture", "logo", "form"):
+            drawn = DecodedStreamObject()
+            drawn.set_data(shapes if kind == "form" else b"")
+            drawn[NameObject("/Subtype")] = NameObject("/Form" if kind == "form" else "/Image")
+            size = NumberObject(1000 if kind == "picture" else 50)
+            drawn[NameObject("/Width")] = drawn[NameObject("/Height")] = size
+            sheet[NameObject("/Resources")] = DictionaryObject(
+                {NameObject("/XObject"): DictionaryObject({NameObject("/X"): drawn})}
+            )
+    out = BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
+def test_pages_that_show_something_but_hold_no_text_are_found() -> None:
+    data = mixed_pdf("text", "blank", "shapes", "text", "picture", "logo", "form", "text")
+    doc = read_pdf(data, URL, find_unread=True)
+    assert (doc.convert, doc.unread) == ("ocr_pages", (2, 4, 6))
+    assert len(PdfReader(BytesIO(doc.excerpt)).pages) == 3
+    assert [bool(text) for text in doc.page_texts] == [True, *[False] * 2, True, *[False] * 3, True]
+    changed = mixed_pdf("text", "blank", "shapes", "text", "picture", "logo", "shapes", "text")
+    assert read_pdf(changed, URL, find_unread=True).fingerprint != doc.fingerprint
+
+
+def test_unread_pages_are_only_looked_for_when_asked() -> None:
+    data = mixed_pdf("text", "shapes")
+    assert read_pdf(data, URL).convert is None
+
+
+def test_blank_pages_and_whole_scans_are_read_as_before() -> None:
+    for data in (mixed_pdf("text", "blank"), mixed_pdf("shapes", "picture"), make_pdf("x" * 150)):
+        assert read_pdf(data, URL, find_unread=True) == read_pdf(data, URL)
+
+
+def test_an_excerpt_that_cannot_be_made_leaves_the_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_: object) -> bytes:
+        raise ValueError("odd file")
+
+    monkeypatch.setattr("lynxlib.documents.pdf._only", fail)
+    data = mixed_pdf("text", "shapes")
+    assert read_pdf(data, URL, find_unread=True) == read_pdf(data, URL)
 
 
 def test_corrupt_and_locked_pdfs_raise_one_error() -> None:

@@ -130,7 +130,8 @@ def _download(nitt: Nitt, fetcher: Fetcher, url: str, *, attachments: bool) -> _
     settings = nitt.deps.settings
     response = _get(fetcher, url)
     if response.content.startswith(b"%PDF") or response.content_type == "application/pdf":
-        doc = read_pdf(response.content, url, min_chars_per_page=settings.pdf_min_chars_per_page)
+        min_chars = settings.pdf_min_chars_per_page
+        doc = read_pdf(response.content, url, min_chars_per_page=min_chars, find_unread=True)
         return _Download((doc,), response.content, "pdf")
     kind = response.content_type
     if kind not in _HTML_TYPES and (kind or not _looks_like_html(response.content)):
@@ -152,7 +153,7 @@ def _attachments(nitt: Nitt, fetcher: Fetcher, html: str) -> list[Document]:
         try:
             content = _get(fetcher, url).content
             min_chars = nitt.deps.settings.pdf_min_chars_per_page
-            read[url] = read_pdf(content, url, min_chars_per_page=min_chars)
+            read[url] = read_pdf(content, url, min_chars_per_page=min_chars, find_unread=True)
         except (DisallowedError, DocumentError, HttpError) as exc:
             if isinstance(exc, HttpError) and exc.status not in (404, 410):
                 raise
@@ -169,12 +170,14 @@ def _converted_key(doc: Document, max_pages: int = 0) -> str:
     # A scan goes by its file, and by the page cap it was read under, so that lifting the cap reads
     # it whole. A page to render goes by its address too: pages built by JavaScript can have the
     # same local text.
-    if doc.convert != "ocr":
+    if doc.convert == "render":
         parts: tuple[str, ...] = (doc.url, "\n", doc.fingerprint)
-    elif max_pages:
-        parts = (doc.fingerprint, f"\nfirst {max_pages} pages")
     else:
         parts = (doc.fingerprint,)
+        if doc.convert == "ocr_pages":
+            parts += ("\nunread pages",)
+        if max_pages:
+            parts += (f"\nfirst {max_pages} pages",)
     return f"converted/{content_hash(*parts)}.md"
 
 
@@ -254,7 +257,7 @@ class _Run:
         """The hash to store and the text, or None if the row is to stay as it is. With
         `redo_scans`, a document that holds a scan is read again, changed or not."""
         hash_ = download.hash
-        scanned = any(doc.convert == "ocr" for doc in download.docs)
+        scanned = any(doc.convert in ("ocr", "ocr_pages") for doc in download.docs)
         if stored == hash_ and not (self.redo_scans and scanned):
             return None
         readings: dict[Document, Reading] = {}

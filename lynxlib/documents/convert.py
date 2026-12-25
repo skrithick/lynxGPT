@@ -5,6 +5,7 @@ Each request costs credits, so a caller converts only new or changed documents."
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ from lynxlib.documents.text import storable
 log = get_logger("documents")
 
 FIRECRAWL_URL = "https://api.firecrawl.dev/v2/scrape"
+FIRECRAWL_UPLOAD_URL = "https://api.firecrawl.dev/v2/parse"
 RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 MAX_ATTEMPTS = 3
 CONCURRENCY = 2  # what Firecrawl's free plan allows
@@ -58,6 +60,23 @@ def _report_missing_pages(url: str, metadata: object) -> None:
             pages_read=read,
             pages_total=total,
         )
+
+
+def _with_pages(doc: Document, data: dict[str, Any], markdown: str) -> str:
+    """The document's text with the pages that were read in their places. Should the answer not
+    say which text is of which page, all of it goes at the end."""
+    texts = list(doc.page_texts)
+    pages = data.get("pages")
+    placed = False
+    for page in pages if isinstance(pages, list) else ():
+        number, text = (page.get("pageNumber"), page.get("markdown")) if page else (None, None)
+        if isinstance(number, int) and 1 <= number <= len(doc.unread) and isinstance(text, str):
+            placed = True
+            if text := storable(text).strip():
+                texts[doc.unread[number - 1]] = text
+    if not placed and markdown:
+        texts.append(markdown)
+    return "\n".join(texts)
 
 
 class Converter:
@@ -130,8 +149,10 @@ class Converter:
             "maxAge": 0,  # only changed documents are sent, so a cached copy would be stale
             "timeout": 120_000,
         }
-        if doc.convert == "ocr":
+        if doc.convert in ("ocr", "ocr_pages"):
             parser: dict[str, Any] = {"type": "pdf", "mode": "ocr"}
+            if doc.convert == "ocr_pages":
+                parser["pages"] = True  # the text of each page apart
             if self._max_pages:
                 parser["maxPages"] = self._max_pages
             body["parsers"] = [parser]
@@ -140,14 +161,28 @@ class Converter:
             body["includeTags"] = [doc.selector]
         return body
 
+    def _request(self, doc: Document) -> dict[str, Any]:
+        """Where to send a document and what: its address, or a file of the pages to read."""
+        body = self._body(doc)
+        if doc.convert != "ocr_pages":
+            return {"url": FIRECRAWL_URL, "json": body}
+        options = {k: v for k, v in body.items() if k not in ("url", "maxAge")}
+        return {
+            "url": FIRECRAWL_UPLOAD_URL,
+            "files": {
+                "file": ("pages.pdf", doc.excerpt, "application/pdf"),
+                "options": (None, json.dumps(options), "application/json"),
+            },
+        }
+
     async def _scrape(self, doc: Document) -> tuple[str | None, bool]:
         """The main content as Markdown, perhaps empty, or None if Firecrawl did not give it, and
         then whether it could not read this document."""
-        body = self._body(doc)
+        request = self._request(doc)
         key = self._key.get_secret_value()
         headers = {"Authorization": f"Bearer {key}"}
         timeout = httpx.Timeout(
-            OCR_TIMEOUT_S if doc.convert == "ocr" else TIMEOUT_S, connect=CONNECT_TIMEOUT_S
+            TIMEOUT_S if doc.convert == "render" else OCR_TIMEOUT_S, connect=CONNECT_TIMEOUT_S
         )
         status: int | str
         for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -157,9 +192,7 @@ class Converter:
                 if self._out_of_credits:  # found out while this one waited
                     return None, False
                 try:
-                    response = await self._client.post(
-                        FIRECRAWL_URL, json=body, headers=headers, timeout=timeout
-                    )
+                    response = await self._client.post(**request, headers=headers, timeout=timeout)
                 except httpx.HTTPError as exc:
                     status, wait = type(exc).__name__, 2.0**attempt
                 else:
@@ -169,6 +202,8 @@ class Converter:
                         markdown = storable(data.get("markdown") or "").strip()
                         log.info("convert.done", "Converted", url=doc.url, chars=len(markdown))
                         _report_missing_pages(doc.url, data.get("metadata"))
+                        if doc.convert == "ocr_pages":
+                            markdown = _with_pages(doc, data, markdown)
                         return markdown, False
                     if status == 402:
                         if not self._out_of_credits:
@@ -197,7 +232,7 @@ class Converter:
                         else 2.0**attempt * 5
                     )
             # A scan that outlasted the longest wait would again, and may be charged each time.
-            if doc.convert == "ocr" and status in (408, "ReadTimeout"):
+            if doc.convert != "render" and status in (408, "ReadTimeout"):
                 log.warning(
                     "convert.failed",
                     "Conversion failed",

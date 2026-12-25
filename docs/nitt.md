@@ -127,7 +127,8 @@ uses the database. One that stops partway leaves whole items only, and the next 
 2. An unchanged document is neither converted nor embedded.
 3. A scan or a page built by JavaScript is converted by Firecrawl. A complete conversion is stored
    under `converted/` before anything is embedded, and looked up there first, so it is paid for
-   once. A scan is read whole unless `FIRECRAWL_MAX_PAGES` says otherwise. One read under a cap
+   once. Of a PDF with text in which some pages have none but show something, only those pages are
+   sent. A scan is read whole unless `FIRECRAWL_MAX_PAGES` says otherwise. One read under a cap
    counts as complete, and its conversion is kept apart: after lifting the cap, `--redo-scans` reads
    it whole, for credits.
 4. Then the raw file is uploaded (under `notices/` or `pages/`), unchanged chunks keep their

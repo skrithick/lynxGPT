@@ -126,6 +126,58 @@ async def test_a_page_cap_set_on_purpose_is_sent() -> None:
     assert json.loads(sent[0].content)["parsers"] == [{"type": "pdf", "mode": "ocr", "maxPages": 7}]
 
 
+MIXED = Document(
+    "https://example.org/mixed.pdf", "mixed", "one\n\n\nfour", "digest", convert="ocr_pages",
+    page_texts=("one", "", "", "four"), unread=(1, 2), excerpt=b"%PDF-excerpt",
+)  # fmt: skip
+
+
+def pages_read(text: str, *pages: object) -> httpx.Response:
+    return httpx.Response(200, json={"data": {"markdown": text, "pages": list(pages)}})
+
+
+async def test_only_the_unread_pages_are_sent_and_put_in_their_places() -> None:
+    two = {"pageNumber": 1, "markdown": "two"}
+    sent, reply = replies(pages_read("two three", {"pageNumber": 2, "markdown": "three"}, two))
+    async with converter(reply, firecrawl_max_pages=7) as c:
+        assert await c.read(MIXED) == Reading("one\ntwo\nthree\nfour", True)
+    (request,) = sent
+    assert str(request.url) == "https://api.firecrawl.dev/v2/parse"
+    assert request.headers["Authorization"] == "Bearer fc-test"
+    assert request.headers["Content-Type"].startswith("multipart/form-data")
+    assert b"%PDF-excerpt" in request.content
+    assert MIXED.url.encode() not in request.content
+    options = json.loads(request.content.split(b"application/json\r\n\r\n")[1].split(b"\r\n")[0])
+    assert options == {
+        "formats": ["markdown"],
+        "onlyMainContent": True,
+        "timeout": 300_000,
+        "parsers": [{"type": "pdf", "mode": "ocr", "pages": True, "maxPages": 7}],
+    }
+    assert request.extensions["timeout"]["read"] == 330
+
+
+@pytest.mark.parametrize(
+    ("answer", "text"),
+    [
+        (markdown("two three"), "one\n\n\nfour\ntwo three"),  # which page is which is not said
+        (pages_read("x", None, {"pageNumber": 9, "markdown": "x"}), "one\n\n\nfour\nx"),
+        (pages_read("", {"pageNumber": 1, "markdown": " "}), "one\n\n\nfour"),
+        (markdown(""), "one\n\n\nfour"),
+    ],
+)
+async def test_an_odd_answer_loses_no_text(answer: httpx.Response, text: str) -> None:
+    _, reply = replies(answer)
+    async with converter(reply) as c:
+        assert await c.read(MIXED) == Reading(text, True)
+
+
+async def test_unread_pages_that_fail_leave_the_text_there_is() -> None:
+    _, reply = replies(httpx.Response(402))
+    async with converter(reply) as c:
+        assert await c.read(MIXED) == Reading(MIXED.text, False)
+
+
 @pytest.mark.parametrize("pages", [-1, 10_001])
 def test_a_page_cap_firecrawl_cannot_take_is_refused(pages: int) -> None:
     with pytest.raises(ValidationError):

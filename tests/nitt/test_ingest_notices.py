@@ -21,6 +21,7 @@ from ingest_fakes import (
     geese_html,
     geese_pdf,
     make_pdf,
+    mixed_pdf,
     page,
     paragraph,
     scan_pdf,
@@ -762,6 +763,37 @@ async def test_a_dead_list_gives_no_notices(world: World) -> None:
     world.site.put(NOTICES_URL, page("<p>No page found</p>"))
 
     assert await run(world) == summary()
+
+
+# --- a file with some unread pages --------------------------------------------------------
+
+
+async def test_the_unread_pages_of_a_file_are_read_once_and_stored_with_the_rest(
+    world: World,
+) -> None:
+    world.site.notices(world.site.put("/n/loan.pdf", mixed_pdf("loans")))
+
+    assert await run(world) == summary(new=1)
+    [version] = await world.rows(NoticeVersion)
+    assert version.text.index("This is about loans.") < version.text.index("Text of the unread")
+    assert (len(world.uploads), world.ocr) == (1, [])
+
+    assert await run(world) == summary(unchanged=1)
+    assert await run(world, redo_scans=True) == summary(unchanged=1)
+    assert len(world.uploads) == 1
+
+
+async def test_a_file_with_unread_pages_is_finished_once_there_is_a_key(world: World) -> None:
+    world.site.notices(world.site.put("/n/loan.pdf", mixed_pdf("loans")))
+    world.key = ""
+    assert await run(world) == summary(new=1)
+    [notice] = await world.rows(Notice)
+    assert notice.current_hash.startswith("incomplete:")
+
+    world.key = "fc-key"
+    assert await run(world) == summary(changed=1)
+    [version] = await world.rows(NoticeVersion)
+    assert "Text of the unread page" in version.text
 
 
 # --- the previous list --------------------------------------------------------------------

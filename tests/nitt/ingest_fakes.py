@@ -84,6 +84,17 @@ def text_pdf(topic: str) -> bytes:
     return make_pdf(f"This PDF has a text layer about {topic}. " * 4)
 
 
+def mixed_pdf(topic: str) -> bytes:
+    """A page of text, then one whose words are drawn as lines."""
+    writer = PdfWriter(clone_from=io.BytesIO(make_pdf(f"This is about {topic}. " * 20, "")))
+    drawing = DecodedStreamObject()
+    drawing.set_data(b"10 10 m 20 20 l S\n" * 2000)
+    writer.pages[1].replace_contents(drawing)
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
+
+
 def scan_pdf(name: str) -> bytes:
     """Too little text for its page, as a scan has; the name makes the file's bytes differ."""
     return make_pdf(name)
@@ -213,6 +224,7 @@ class World:
         self.clock = FixedClock(NOW)
         self.key = "fc-key"
         self.ocr: list[dict[str, Any]] = []  # what Firecrawl was asked
+        self.uploads: list[bytes] = []  # the files it was sent
         self.ocr_status: dict[str, int] = {}  # URLs that Firecrawl answers with an error
         self.max_pages = 0  # FIRECRAWL_MAX_PAGES
         self.sitemap = tmp_path / "sitemap.json"
@@ -224,6 +236,10 @@ class World:
         return [body["url"] for body in self.ocr]
 
     def _firecrawl(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v2/parse":  # single pages of a file, uploaded
+            self.uploads.append(request.content)
+            pages = [{"pageNumber": 1, "markdown": "Text of the unread page"}]
+            return httpx.Response(200, json={"data": {"markdown": "x", "pages": pages}})
         body = json.loads(request.content)
         self.ocr.append(body)
         if body["url"] in self.ocr_status:

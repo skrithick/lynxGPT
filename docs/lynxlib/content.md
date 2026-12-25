@@ -124,6 +124,11 @@ async def crawl(settings: Settings) -> CrawlResult:
 (Markdown for HTML), `fingerprint` and `convert`, which is "ocr" for a scan, "render" for a page built
 by JavaScript, else None. `Converter` sends just those two kinds to Firecrawl, which costs credits.
 
+A PDF counts as a scan by its average, so a few pages without text in a long file go unnoticed. With
+`read_pdf(..., find_unread=True)` they are found: `convert` is then "ocr_pages", and `Converter`
+uploads only those pages (a credit each) and puts their text in its place among the others. Blank
+pages are told apart by what they draw and are not sent; covers and photographs are.
+
 ```python
 from lynxlib.documents import Converter, Document, DocumentSettings, read_pdf
 

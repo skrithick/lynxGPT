@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from lynxlib.core.errors import LynxError
@@ -21,5 +21,11 @@ class Document:
     title: str
     text: str  # extracted locally
     fingerprint: str  # what change detection hashes
-    convert: Literal["ocr", "render"] | None = None  # set when the local text is not enough
+    # Set when the local text is not enough: "ocr" for all of a PDF, "ocr_pages" for some pages.
+    convert: Literal["ocr", "ocr_pages", "render"] | None = None
     selector: str | None = None  # the main content's element, for rendering only that
+    # For "ocr_pages" only: every page's own text, which pages (from 0) need OCR, and a PDF of
+    # just those.
+    page_texts: tuple[str, ...] = field(default=(), repr=False)
+    unread: tuple[int, ...] = ()
+    excerpt: bytes = field(default=b"", repr=False)
