@@ -213,7 +213,7 @@ async def test_repeated_query_is_embedded_once() -> None:
 
 async def test_query_vector_is_cached_normalized_under_model_and_size() -> None:
     cache = Cache(prefix="app")
-    settings = _settings(llm_embed_model="m1", llm_embed_dim=8)
+    settings = _settings(llm_embed_model="m1", llm_embed_query_model="m1", llm_embed_dim=8)
     (vec,) = await FakeLLM(settings=settings, cache=cache).embed(["Fees due"], task="query")
     digest = hashlib.sha256(b"fees due").hexdigest()
     assert await cache.get_json(f"app:emb:m1:8:{digest}") == vec
@@ -222,7 +222,10 @@ async def test_query_vector_is_cached_normalized_under_model_and_size() -> None:
     same = FakeLLM(settings=settings, cache=cache)
     assert await same.embed(["fees due"], task="query") == [vec]
     assert same.calls == []
-    for other in ({"llm_embed_model": "m2", "llm_embed_dim": 8}, {"llm_embed_model": "m1"}):
+    for other in (
+        {"llm_embed_model": "m2", "llm_embed_query_model": "m2", "llm_embed_dim": 8},
+        {"llm_embed_model": "m1", "llm_embed_query_model": "m1"},
+    ):
         llm = FakeLLM(settings=_settings(**other), cache=cache)
         await llm.embed(["fees due"], task="query")
         assert len(llm.calls) == 1
@@ -266,7 +269,7 @@ async def test_a_batch_may_fill_the_budget_exactly_but_not_pass_the_count() -> N
     sent = [[m.content for m in c.messages] for c in llm.calls]
     assert sent == [texts[:2], texts[2:4], texts[4:]]
     assert [r.estimated_input_tokens for r in sink.records] == [100, 2, 100]
-    assert vectors == [l2_normalize(hashed_embedding(t, 768)) for t in texts]
+    assert vectors == [l2_normalize(hashed_embedding(t, 1024)) for t in texts]
 
 
 def test_an_embed_batch_below_one_is_refused() -> None:
@@ -275,8 +278,8 @@ def test_an_embed_batch_below_one_is_refused() -> None:
 
 
 def test_embed_id_names_model_and_dimension() -> None:
-    assert FakeLLM().embed_id == "gemini-embedding-001/768"
-    other = _settings(llm_embed_model="gemini/m2", llm_embed_dim=8)
+    assert FakeLLM().embed_id == "voyage-4-large/1024"
+    other = _settings(llm_embed_model="m2", llm_embed_query_model="m2", llm_embed_dim=8)
     assert FakeLLM(settings=other).embed_id == "m2/8"
 
 

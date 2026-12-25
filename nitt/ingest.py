@@ -50,6 +50,7 @@ from lynxlib.fetch import (
     Response,
     prefetch,
 )
+from lynxlib.llm import Purpose
 from lynxlib.retrieval import EmbeddedChunk
 from lynxlib.storage import ObjectTooLargeError, StorageError
 from nitt.app import Nitt
@@ -384,7 +385,7 @@ async def _running(
 ) -> AsyncIterator[_Run]:
     """A run's fetcher and converter. The unchanged rows' `stamp` column is written in one batch
     at the end, also of a run that is stopped."""
-    nitt.deps.llm.ensure_ready()  # a missing setting costs nothing
+    nitt.deps.llm.ensure_ready(Purpose.EMBEDDING)  # a missing setting costs nothing
     await nitt.store.ensure_bucket()
     with nitt.fetcher() as fetcher:
         async with nitt.converter() as converter:

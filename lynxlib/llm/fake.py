@@ -95,7 +95,7 @@ class FakeLLM(GatedLLM):
     def push(self, *items: Scripted) -> None:
         self.queue.extend(items)
 
-    def ensure_ready(self) -> None:
+    def ensure_ready(self, purpose: Purpose = Purpose.CHAT) -> None:
         if not self.enabled:
             raise LLMDisabledError("LLM calls are disabled (set LLM_ENABLED=true)")
 

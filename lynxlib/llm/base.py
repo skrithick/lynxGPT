@@ -60,15 +60,13 @@ class GatedLLM:
 
     @property
     def embed_id(self) -> str:
-        """Names the vector space: only vectors with the same id may be compared."""
+        """Names the vector space: only vectors with the same id may be compared. Searches may use
+        another model of the same space, so it is the documents' model that names it."""
         return f"{self.settings.llm_embed_model}/{self.settings.llm_embed_dim}"
 
-    def ensure_ready(self) -> None:
-        """Raise `LLMDisabledError` if calls are off or keys/model are missing."""
-
-    def _ensure_ready_for(self, purpose: Purpose) -> None:
-        """`ensure_ready` for one purpose, where a client needs different setup for some."""
-        self.ensure_ready()
+    def ensure_ready(self, purpose: Purpose = Purpose.CHAT) -> None:
+        """Raise `LLMDisabledError` if calls are off or keys/model are missing. Embeddings have
+        their own: ask for `Purpose.EMBEDDING` before work that embeds."""
 
     def prepare(self) -> None:
         """Do any slow setup now, so the first real call doesn't pay for it."""
@@ -77,7 +75,7 @@ class GatedLLM:
         """Release what the client holds open; safe to call when it holds nothing."""
 
     def _gate(self, purpose: Purpose, estimate: int, budget: int) -> None:
-        self._ensure_ready_for(purpose)
+        self.ensure_ready(purpose)
         if estimate > budget:
             log.warning(
                 "llm.budget_rejected",
@@ -188,10 +186,10 @@ class GatedLLM:
 
     async def _query_vector(self, text: str) -> list[float]:
         """A repeated search skips the provider: it's faster, and saves quota."""
-        self._ensure_ready_for(Purpose.EMBEDDING)
+        self.ensure_ready(Purpose.EMBEDDING)
         s = self.settings
         digest = hashlib.sha256(" ".join(text.lower().split()).encode()).hexdigest()
-        key = self.cache.key("emb", s.llm_embed_model, s.llm_embed_dim, digest)
+        key = self.cache.key("emb", s.llm_embed_query_model, s.llm_embed_dim, digest)
         cached: list[float] | None = await self.cache.get_json(key)
         if cached is not None:
             return cached

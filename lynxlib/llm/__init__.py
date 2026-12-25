@@ -1,4 +1,4 @@
-"""LLM layer: one gated client interface, an OpenAI-compatible client and its parts."""
+"""LLM layer: one gated client interface, the client behind it and its parts."""
 
 from lynxlib.cache import Cache
 from lynxlib.core.clock import Clock

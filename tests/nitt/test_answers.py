@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import json
+import struct
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -358,7 +361,6 @@ class Provider:
         self.reply = reply
         self.requests: list[dict[str, Any]] = []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._chat))
-        self.embeddings = SimpleNamespace(create=self._embed)
 
     async def _chat(self, **request: Any) -> Any:
         self.requests.append(request)
@@ -368,20 +370,31 @@ class Provider:
         choice = SimpleNamespace(message=message, finish_reason="stop")
         return SimpleNamespace(choices=[choice], usage=None, model="m")
 
-    async def _embed(self, **request: Any) -> Any:
-        data = [
-            SimpleNamespace(index=i, embedding=hashed_embedding(text, request["dimensions"]))
-            for i, text in enumerate(request["input"])
-        ]
-        return SimpleNamespace(data=data, usage=None)
-
     async def close(self) -> None:
         pass
 
 
+def embedded(request: httpx.Request) -> httpx.Response:
+    """In place of the embedding provider."""
+    asked = json.loads(request.content)
+    vectors = [hashed_embedding(text, asked["output_dimension"]) for text in asked["input"]]
+    data = [
+        {"index": i, "embedding": base64.b64encode(struct.pack(f"<{len(v)}f", *v)).decode()}
+        for i, v in enumerate(vectors)
+    ]
+    return httpx.Response(200, json={"data": data})
+
+
 def real_client(provider: Provider) -> OpenAIClient:
-    settings = settings_of(llm_enabled=True, llm_api_keys="test-key")
-    return OpenAIClient(settings, cache=Cache.disabled(), client_factory=lambda *_: provider)
+    settings = settings_of(
+        llm_enabled=True, llm_api_keys="test-key", llm_embed_api_keys="embed-key"
+    )
+    return OpenAIClient(
+        settings,
+        cache=Cache.disabled(),
+        client_factory=lambda *_: provider,
+        embed_transport=httpx.MockTransport(embedded),
+    )
 
 
 async def test_answers_have_an_output_limit_and_no_thinking(db: Database) -> None:

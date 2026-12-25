@@ -8,7 +8,8 @@ work is in `docs/`; this file says what changed, why, and what is still open.
 1. **Merged into `main`, and nothing runs on a server yet.** Everything works on a developer's machine only.
 2. **Migration 0004 is new** (12 tables). `uv run lynx db upgrade` applies it. It touches no NITT table.
    **0005** adds 13 columns to `job_texts` for the filters below. **0006** adds two for the
-   key points. Both must be applied before this code runs. Take 0007 for the next one.
+   key points. **0007** widens the vectors for Voyage AI, and changes nothing the Jobs app uses. All
+   must be applied before this code runs. Take 0008 for the next one.
 3. **`uv sync` is needed:** one new dependency, `tldextract`. The Jobs app also needs
    `uv run playwright install chromium`.
 4. **Run one worker only, anywhere.** `lynx jobs worker` starts on all 2,031 boards, on all formatting and

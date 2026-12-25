@@ -615,7 +615,7 @@ async def test_embed_records_stores_vector_hash_and_model(
     out = await embed_records(db, llm, LISTINGS, ids)
     assert (out.embedded, out.skipped) == (3, None)
     for row in await listings(db):
-        assert row.embedding is not None and len(row.embedding) == 768
+        assert row.embedding is not None and len(row.embedding) == 1024
         stored = {c.name: getattr(row, c.name) for c in Listing.__table__.columns}
         assert row.embed_hash == embed_hash_of(embed_text(stored))
         assert row.embedded_with == llm.embed_id
@@ -738,7 +738,10 @@ async def test_backfill_only_what_is_stale(
 
 async def test_a_new_embedding_model_makes_rows_stale(db: Database, clock: FixedClock) -> None:
     await seed(db, clock)
-    old, new = llm_with(llm_embed_model="old"), llm_with(llm_embed_model="new")
+    old, new = (
+        llm_with(llm_embed_model="old", llm_embed_query_model="old"),
+        llm_with(llm_embed_model="new", llm_embed_query_model="new"),
+    )
     assert (await backfill_embeddings(db, old, LISTINGS)).embedded == 3
     assert (await backfill_embeddings(db, old, LISTINGS)).embedded == 0
     assert (await backfill_embeddings(db, new, LISTINGS)).embedded == 3

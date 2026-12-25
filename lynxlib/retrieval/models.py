@@ -9,7 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from lynxlib.db import Base
 
 # The width of the stored vectors. Changing it takes a migration.
-EMBED_DIM = 768
+EMBED_DIM = 1024
 
 
 class Chunk(Base):

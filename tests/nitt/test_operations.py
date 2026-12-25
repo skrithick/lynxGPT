@@ -534,7 +534,7 @@ async def test_reembed_that_is_stopped_keeps_what_was_done(world: World) -> None
                 chunk_index=0,
                 content=f"text number-{i:02}",
                 headings="",
-                embedding=[1.0] * 768,
+                embedding=[1.0] * 1024,
                 embedded_with="an older model",
             )
             for i in range(60)
@@ -578,7 +578,7 @@ async def stale_rows(world: World, count: int) -> None:
                 chunk_index=0,
                 content=f"text number-{i:02}",
                 headings="",
-                embedding=[1.0] * 768,
+                embedding=[1.0] * 1024,
                 embedded_with="an older model",
             )
             for i in range(count)

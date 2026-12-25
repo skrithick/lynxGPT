@@ -1,4 +1,4 @@
-"""The production client, for any OpenAI-compatible endpoint.
+"""The production client: chat on any OpenAI-compatible endpoint, embeddings on Voyage AI.
 
 This is the only module that talks to a model provider. API keys are secrets: nothing here logs
 them or puts them in an error.
@@ -6,9 +6,12 @@ them or puts them in an error.
 
 from __future__ import annotations
 
+import array
 import asyncio
+import base64
 import json
 import re
+import sys
 import traceback
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from typing import Any, NoReturn, TypeVar
@@ -19,7 +22,6 @@ import openai
 from lynxlib.cache import Cache
 from lynxlib.core.clock import Clock
 from lynxlib.core.errors import (
-    ConfigError,
     LLMAuthError,
     LLMCallError,
     LLMDisabledError,
@@ -65,7 +67,13 @@ _ERRORS: dict[str, type[LLMCallError]] = {
 }
 
 
+# A new connection costs a query some three round trips, so an idle one is kept for a while.
+_KEEP_IDLE_S = 300.0
+
+
 def _status(exc: BaseException) -> int | None:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code
     if isinstance(exc, openai.APIStatusError):
         return exc.status_code
     if isinstance(exc, openai.APIError):  # an error sent inside a stream has only a body
@@ -115,7 +123,7 @@ def retry_hint_s(exc: BaseException) -> float | None:
     m = _RETRY_HINT.search(str(exc))
     if m:
         return float(m.group(1) or m.group(2))
-    if isinstance(exc, openai.APIStatusError):
+    if isinstance(exc, (openai.APIStatusError, httpx.HTTPStatusError)):
         header = exc.response.headers.get("retry-after", "")
         if header.isdecimal():
             return float(header)
@@ -132,18 +140,16 @@ class OpenAIClient(GatedLLM):
         cache: Cache | None = None,
         client_factory: Callable[[str, str], Any] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        embed_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         super().__init__(settings, sink, pacer, clock, cache)
         s = settings
         self.model_name = s.llm_model
         self._chat_keys = KeyRing(s.llm_api_keys, s.llm_key_cooldown_s)
-        self._embed_keys = KeyRing(s.llm_embed_api_keys or s.llm_api_keys, s.llm_key_cooldown_s)
-        self._embed_url = s.llm_embed_base_url or s.llm_base_url
-        if self._embed_url != s.llm_base_url and not s.llm_embed_api_keys:
-            raise ConfigError(
-                "LLM_EMBED_BASE_URL is not LLM_BASE_URL, so LLM_EMBED_API_KEYS must be set: "
-                "the chat keys are not sent to another provider"
-            )
+        self._embed_keys = KeyRing(s.llm_embed_api_keys, s.llm_key_cooldown_s)
+        self._embed_url = s.llm_embed_base_url.rstrip("/") + "/embeddings"
+        self._embed_http: httpx.AsyncClient | None = None
+        self._embed_transport = embed_transport
         self._client_factory = client_factory or self._new_client
         self._clients: dict[tuple[str, str], Any] = {}  # (key, base URL) -> SDK client
         self._sleep = sleep
@@ -168,24 +174,25 @@ class OpenAIClient(GatedLLM):
                 tpm=s.llm_alt_key_tpm,
             )
 
-    def ensure_ready(self) -> None:
-        self._ensure_ready_for(Purpose.CHAT)
-
-    def _ensure_ready_for(self, purpose: Purpose) -> None:
+    def ensure_ready(self, purpose: Purpose = Purpose.CHAT) -> None:
         s = self.settings
         if not s.llm_enabled:
             raise LLMDisabledError("LLM calls are disabled (set LLM_ENABLED=true)")
-        if not s.llm_model or not s.llm_embed_model:
-            raise LLMDisabledError(
-                "LLM_MODEL / LLM_EMBED_MODEL is not set", code="llm_unconfigured"
-            )
-        embed_only = purpose is Purpose.EMBEDDING and s.llm_embed_api_keys
-        alt = s.llm_alt_api_keys and purpose not in (Purpose.CHAT, Purpose.EMBEDDING)
-        if not (s.llm_api_keys or embed_only or alt):
-            raise LLMDisabledError("LLM_API_KEYS is not set", code="llm_unconfigured")
+        if purpose is Purpose.EMBEDDING:
+            needed = {
+                "LLM_EMBED_MODEL": s.llm_embed_model,
+                "LLM_EMBED_QUERY_MODEL": s.llm_embed_query_model,
+                "LLM_EMBED_API_KEYS": s.llm_embed_api_keys,
+            }
+        else:
+            alt = s.llm_alt_api_keys if purpose is not Purpose.CHAT else []
+            needed = {"LLM_MODEL": s.llm_model, "LLM_API_KEYS": s.llm_api_keys or alt}
+        for name, value in needed.items():
+            if not value:
+                raise LLMDisabledError(f"{name} is not set", code="llm_unconfigured")
 
     def prepare(self) -> None:
-        """Build the SDK clients now; each loads the TLS certificates."""
+        """Build the HTTP clients now; each loads the TLS certificates."""
         s = self.settings
         if not s.llm_enabled:
             return
@@ -193,11 +200,14 @@ class OpenAIClient(GatedLLM):
             self._client_for(key, s.llm_base_url)
         for key in s.llm_alt_api_keys:
             self._client_for(key, s.llm_alt_base_url)
-        for key in s.llm_embed_api_keys or s.llm_api_keys:
-            self._client_for(key, self._embed_url)
+        if s.llm_embed_api_keys:
+            self._embedder()
 
     async def aclose(self) -> None:
-        """Close the connections of every SDK client built so far."""
+        """Close the connections of every client built so far."""
+        embed_http, self._embed_http = self._embed_http, None
+        if embed_http is not None:
+            await embed_http.aclose()
         clients, self._clients = list(self._clients.values()), {}
         for client in clients:
             await client.close()
@@ -215,6 +225,16 @@ class OpenAIClient(GatedLLM):
         if client is None:
             client = self._clients[key, base_url] = self._client_factory(key, base_url)
         return client
+
+    def _embedder(self) -> httpx.AsyncClient:
+        """One for all keys: the key is a header, so they share the open connections."""
+        if self._embed_http is None:
+            self._embed_http = httpx.AsyncClient(
+                timeout=self.settings.llm_timeout_s,
+                limits=httpx.Limits(keepalive_expiry=_KEEP_IDLE_S),
+                transport=self._embed_transport,
+            )
+        return self._embed_http
 
     def _fail_not_an_api(self, what: str) -> NoReturn:
         """A successful reply with no model output in it. Not quoted: it is someone's web page."""
@@ -244,12 +264,12 @@ class OpenAIClient(GatedLLM):
         self,
         what: str,
         keys: KeyRing,
-        base_url: str,
-        fn: Callable[[Any], Awaitable[T]],
+        fn: Callable[[str], Awaitable[T]],
         *,
         interactive: bool,
+        pacer: RateLimiter | None = None,
     ) -> T:
-        """Retry transient errors with backoff, on whichever key is rested.
+        """Call `fn` with a key; retry transient errors with backoff, on whichever key is rested.
 
         A key that is out of daily quota or rejected is not tried again in this call; once every
         key is, the call fails. When someone is waiting (`interactive`), retry once without
@@ -259,11 +279,12 @@ class OpenAIClient(GatedLLM):
         excluded: set[str] = set()
         attempt = 0
         while True:
-            await self.pacer.acquire()
+            if pacer is not None:
+                await pacer.acquire()
             key = keys.pick(excluded)
             assert key is not None  # `ensure_ready` saw a key, and we stop before excluding all
             try:
-                reply = await fn(self._client_for(key, base_url))
+                reply = await fn(key)
             except json.JSONDecodeError:  # labelled as JSON, but is not
                 self._fail_not_an_api(what)
             except Exception as exc:
@@ -405,9 +426,11 @@ class OpenAIClient(GatedLLM):
         return await self._with_retries(
             purpose.value,
             self._chat_keys,
-            self.settings.llm_base_url,
-            lambda client: client.chat.completions.create(**request),
+            lambda key: self._client_for(key, self.settings.llm_base_url).chat.completions.create(
+                **request
+            ),
             interactive=purpose is Purpose.CHAT,
+            pacer=self.pacer,
         )
 
     async def _generate(
@@ -502,33 +525,51 @@ class OpenAIClient(GatedLLM):
     ) -> tuple[list[list[float]], Usage]:
         s = self.settings
         query = task == "query"
-        # No task type: the endpoint refuses fields it does not know.
-        request: dict[str, Any] = {
-            "model": s.llm_embed_model,
+        request = {
+            "model": s.llm_embed_query_model if query else s.llm_embed_model,
             "input": texts,
-            "dimensions": s.llm_embed_dim,
-            "encoding_format": "float",  # the SDK would otherwise ask for base64
+            "input_type": task,
+            "output_dimension": s.llm_embed_dim,
+            "encoding_format": "base64",  # a quarter of the size of numbers written out
         }
-        if query:
-            request["timeout"] = s.llm_query_embed_timeout_s
-        resp = await self._with_retries(
-            "embedding",
-            self._embed_keys,
-            self._embed_url,
-            lambda client: client.embeddings.create(**request),
-            interactive=query,
-        )
-        data = resp.data or []
-        if len(data) != len(texts):
-            message = f"embedding returned {len(data)} vectors for {len(texts)} texts"
+        timeout = s.llm_query_embed_timeout_s if query else s.llm_timeout_s
+
+        async def post(key: str) -> Any:
+            reply = await self._embedder().post(
+                self._embed_url,
+                json=request,
+                headers={"Authorization": f"Bearer {key}"},
+                timeout=timeout,
+            )
+            if not reply.is_success:
+                message = f"Error code: {reply.status_code} - {reply.text[:2000]}"
+                raise httpx.HTTPStatusError(message, request=reply.request, response=reply)
+            return reply.json()
+
+        # LLM_RPM paces the chat provider, not this one.
+        body = await self._with_retries("embedding", self._embed_keys, post, interactive=query)
+        try:
+            data = sorted(body["data"], key=lambda item: item["index"])
+            vectors = [_floats(item["embedding"]) for item in data]
+            used = (body.get("usage") or {}).get("total_tokens")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            self._fail_not_an_api("embedding")
+        if len(vectors) != len(texts):
+            message = f"embedding returned {len(vectors)} vectors for {len(texts)} texts"
             log.error(
                 "llm.failed", "LLM call failed", call="embedding", kind="other", error=message
             )
             raise LLMCallError(message)
-        # An index of 0 may be left out, as protobuf-backed endpoints do with default values.
-        ordered = sorted(data, key=lambda d: d.index or 0)
         estimate = sum(estimate_text(t, s.llm_chars_per_token) for t in texts)
-        return [list(d.embedding) for d in ordered], _usage(resp.usage, estimate)
+        return vectors, Usage(used or estimate, 0)
+
+
+def _floats(encoded: str) -> list[float]:
+    """The numbers of a vector sent as base64: 32-bit floats, little-endian."""
+    numbers = array.array("f", base64.b64decode(encoded))
+    if sys.byteorder == "big":
+        numbers.byteswap()
+    return numbers.tolist()
 
 
 def _usage(reported: Any, estimate: int) -> Usage:

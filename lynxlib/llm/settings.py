@@ -15,13 +15,15 @@ class LLMSettings(BaseConfig):
     llm_api_keys: CsvList = Field(default_factory=list, repr=False)
     # Any OpenAI-compatible endpoint.
     llm_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
-    llm_embed_api_keys: CsvList = Field(default_factory=list, repr=False)  # empty: the chat keys
-    llm_embed_base_url: str = ""  # empty: llm_base_url
+    # Embeddings are Voyage AI's, over its own API. The chat keys are never sent there.
+    llm_embed_api_keys: CsvList = Field(default_factory=list, repr=False)
+    llm_embed_base_url: str = "https://api.voyageai.com/v1/"
     llm_enabled: bool = True
     llm_model: str = "gemini-3.5-flash-lite"
-    llm_embed_model: str = "gemini-embedding-001"
-    llm_embed_dim: int = 768
-    llm_embed_batch: int = Field(50, ge=1)
+    llm_embed_model: str = "voyage-4-large"  # stored text: embedded once, searched often
+    llm_embed_query_model: str = "voyage-4-lite"  # searches; must share the space of the other
+    llm_embed_dim: int = 1024
+    llm_embed_batch: int = Field(128, ge=1, le=1000)
     llm_embed_concurrency: int = 4
     llm_embed_docs_per_minute: int = 0
     llm_rpm: int = 0
@@ -71,7 +73,17 @@ class LLMSettings(BaseConfig):
     def _blank_is_unset(cls, v: object) -> object:
         return None if isinstance(v, str) and not v.strip() else v
 
-    @field_validator("llm_model", "llm_embed_model")
+    @model_validator(mode="after")
+    def _one_vector_space(self) -> Self:
+        """Vectors of unlike models can be compared without an error, and find nonsense."""
+        document, query = self.llm_embed_model, self.llm_embed_query_model
+        if document != query and not all(m.startswith("voyage-4") for m in (document, query)):
+            raise ValueError(
+                "LLM_EMBED_QUERY_MODEL must be LLM_EMBED_MODEL, unless both are voyage-4 models"
+            )
+        return self
+
+    @field_validator("llm_model")
     @classmethod
     def _bare_model_name(cls, v: str) -> str:
         """Accept the `gemini/<model>` spelling; the endpoint wants the bare name."""

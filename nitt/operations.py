@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from lynxlib.core.errors import ConfigError, LynxError, UsageError
 from lynxlib.core.log import get_logger
 from lynxlib.crawl import crawl_site, write_sitemap
+from lynxlib.llm import Purpose
 from lynxlib.retrieval.models import Chunk
 from lynxlib.storage import StorageError
 from nitt.app import Nitt
@@ -165,7 +166,7 @@ async def reembed(nitt: Nitt) -> int:
     """Embed again what another model embedded; return how many chunks. A run that stops keeps
     what it did, and the next one goes on from there."""
     async with nitt.deps.db.exclusive(LOCK):
-        nitt.deps.llm.ensure_ready()
+        nitt.deps.llm.ensure_ready(Purpose.EMBEDDING)
         before = await nitt.corpus.version()  # raised with every batch that is stored
         try:
             changed = await nitt.corpus.reembed()

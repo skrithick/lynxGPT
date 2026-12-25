@@ -492,7 +492,7 @@ async def test_another_prompt_or_model_misses_a_shared_cache(
 ) -> None:
     cache = Cache()
     other_prompt = AnswerPrompt("Be brief.", PROMPT.rewrite, PROMPT.no_answer)
-    other_embed = vectors.make_llm(llm_embed_model="other")
+    other_embed = vectors.make_llm(llm_embed_model="other", llm_embed_query_model="other")
     other_chat = vectors.make_llm()
     other_chat.model_name = "another"
     benches = [

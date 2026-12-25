@@ -47,8 +47,8 @@ certificate, `FETCH_VERIFY_TLS=false` turns the check off.
 uv run lynx db upgrade
 ```
 
-This writes to `DATABASE_URL`. If that database was used by the earlier backend (geese), read
-[switching](docs/nitt.md#switching-from-the-earlier-backend-geese) before this step.
+This writes to `DATABASE_URL`. Use a new, empty database: nothing is carried over
+from the earlier backend (geese).
 
 ## Run the server
 
@@ -107,7 +107,7 @@ Chromium (`uv run playwright install chromium`). See [testing](docs/lynxlib/test
 
 ## Docs
 
-- [The NITT app](docs/nitt.md): routes, errors, commands, limits, switching from geese
+- [The NITT app](docs/nitt.md): routes, errors, commands, limits
 - [Architecture](docs/architecture.md): how the apps and the server fit together
 - [Guidelines](docs/guidelines.md): binding rules for writing code here
 - [The Jobs app](docs/jobs.md): commands, how it works, running it on a server; its

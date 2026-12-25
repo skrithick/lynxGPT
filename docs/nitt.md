@@ -3,8 +3,8 @@
 Answers questions from the notices and site pages of nitt.edu, and lists them. It is built on
 `lynxlib`, in `nitt/`, and served by `server.py` under `/api/nitt`. Its page, `nitt/web/` at `/nitt/`,
 has a question box and the list of notices, and needs no sign-in. Setup, settings and how to
-start the server are in the [README](../README.md). Coming from the earlier backend (geese)? Read
-[switching](#switching-from-the-earlier-backend-geese) first.
+start the server are in the [README](../README.md). It
+starts from an empty database: nothing is carried over from the earlier backend (geese).
 
 Nothing has run against the real services yet (model, OCR, bucket, nitt.edu itself): tests use
 fakes. Start with `crawl --max-pages 20` and `ingest-site --max-pages 20`, and check one scan of
@@ -119,8 +119,7 @@ uses the database. One that stops partway leaves whole items only, and the next 
 
 1. It checks the model's settings and the bucket before the first item, so that a wrong setting
    costs nothing. The bucket is created if missing.
-2. An unchanged document is neither converted nor embedded. Rows of the earlier backend count as
-   unchanged.
+2. An unchanged document is neither converted nor embedded.
 3. A scan or a page built by JavaScript is converted by Firecrawl. A complete conversion is stored
    under `converted/` before anything is embedded, and looked up there first, so it is paid for
    once. A scan is read whole unless `FIRECRAWL_MAX_PAGES` says otherwise. One read under a cap
@@ -231,7 +230,6 @@ Each question logs a `retrieval.timing` line with its steps in milliseconds; see
 | `noticeversion` | `id`, `notice_id`, `version_no` (unique per notice), `content_hash`, `raw_snapshot_key`, `text`, `created_at` |
 | `sitepage` | `id`, `url` (unique), `title`, `content_type`, `snapshot_key`, `content_hash`, `last_scraped_at` |
 
-- Names, columns and hashes are those of the earlier backend, so its rows stay valid.
 - Chunks and vectors are the library's `chunk` table: corpus `nitt`, sources `notices` and
   `site_pages`.
 - Stored times are naive UTC. "Today" is that of `Asia/Kolkata`.
@@ -270,93 +268,3 @@ Each question logs a `retrieval.timing` line with its steps in milliseconds; see
 - A database that accepts reads but refuses writes does not stop a run: items are converted and
   embedded, then fail to be stored.
 - Notices and pages that leave the site are never removed. Only `flush` deletes.
-
-## Switching from the earlier backend (geese)
-
-These steps **write to the real database and cost credits**. A person starts them, not a tool on
-its own.
-
-### Before
-
-1. Stop the old backend. It does not take the lock that keeps updates apart.
-2. Back up the database and the bucket, and keep the old `data/sitemap.json`. Copy it to the same
-   place here to keep the list of pages.
-3. Rename the settings (below). **A name that is not known is ignored without a message.**
-4. **Unset `FIRECRAWL_MAX_PAGES`, or set it to 0.** The old setup used 10, so long scans were cut
-   off. A scan read under a cap counts as complete, and stays cut until `--redo-scans`.
-5. Compare the live tables `notice`, `noticeversion`, `sitepage` and `chunk` with migrations 0002
-   and 0003. A table that exists is left as it is, whatever its columns. pgvector 0.8 or newer is
-   needed.
-6. `DATABASE_URL` starts with `postgresql://` (or `postgres://`), without a driver such as
-   `+psycopg2`. On Supabase use the session pooler, port 5432.
-
-### Settings
-
-| Old | New |
-| --- | --- |
-| `GEMINI_API_KEYS` | `LLM_API_KEYS` |
-| `GEMINI_CHAT_MODEL` | `LLM_MODEL` |
-| `GEMINI_EMBED_MODEL` | `LLM_EMBED_MODEL` |
-| `GEMINI_EMBED_DIM` | `LLM_EMBED_DIM` (must be 768) |
-| `LLM_NUM_RETRIES` | `LLM_MAX_RETRIES` |
-| `LLM_COOLDOWN_SECONDS` | `LLM_KEY_COOLDOWN_S` |
-| `LLM_ROUTING_STRATEGY`, `LLM_ALLOWED_FAILS` | gone |
-| `EMBED_SECONDS_PER_CHUNK` | `LLM_EMBED_DOCS_PER_MINUTE` = 60 / the old value, rounded down, at least 1 (1.5 → 40). 0 stays 0: no pacing |
-| `SCRAPY_MAX_PAGES` | `CRAWL_MAX_PAGES` |
-| `SCRAPY_MAX_DEPTH` | `CRAWL_MAX_DEPTH` |
-| `SCRAPY_RELEVANCE_THRESHOLD` | `CRAWL_THRESHOLD` |
-| `SCRAPY_MAX_NEW_PAGES` | gone: `--max-pages` |
-| `SCRAPY_URL_PREFILTER_ENABLED` | gone: the URL rules always apply |
-| `SITEMAP_PATH` | `NITT_SITEMAP_PATH` |
-| `DEBUG_DASHBOARD` | gone, with the dashboard |
-
-`DATABASE_URL`, `STORAGE_*`, `CORS_ORIGINS`, `CHUNK_MAX_TOKENS`, `RAG_TOP_K`, `RAG_MAX_DISTANCE`,
-`RAG_TEMPERATURE`, `FIRECRAWL_API_KEY`, `FIRECRAWL_REQUESTS_PER_MINUTE` and
-`PDF_MIN_CHARS_PER_PAGE` keep their names. New: `ADMIN_TOKEN` for the guarded routes.
-
-The old backend did not check nitt.edu's TLS certificate; this one does. If fetches fail on the
-certificate, set `FETCH_VERIFY_TLS=false`.
-
-If two deployments share one Redis, give each database its own `REDIS_PREFIX`.
-
-### Order
-
-```sh
-uv run lynx db upgrade
-uv run lynx nitt refresh        # or ingest-site and ingest-notices
-uv run lynx nitt reembed
-```
-
-- The old vectors are not searched: they do not say which model made them. After the upgrade, search
-  finds only what the ingest stored or changed. Questions about the latest notices still get the
-  openings of the 8 newest. The rest is found again once `reembed` has finished.
-- `reembed` can be interrupted and run again.
-- Old documents count as unchanged, with two exceptions. A PDF with a text layer may get one extra
-  version, because a newer PDF reader can extract its text a little differently. A notice with an
-  attached PDF outside nitt.edu gets a new version without that text.
-- Scans that the old backend cut at 10 pages, or stored without OCR, stay so. `--redo-scans` reads
-  them again; on old data that costs credits for every scan. A notice that the old backend stored
-  without any text is not among the latest notices until then, or until it changes.
-- Pages built by JavaScript that it stored without conversion stay so too. `--redo-scans` does not
-  reach them: it reads only scans again.
-
-### What costs credits
-
-- Model: `reembed` embeds every old chunk; an ingest embeds new and changed text; every question not
-  in the cache; `CRAWL_THRESHOLD=high` asks about undecided pages.
-- Firecrawl: new and changed scans (by page) and pages built by JavaScript; `--redo-scans`.
-
-### What clients must change
-
-| Old | Now |
-| --- | --- |
-| `/query`, `/api/query` | `/api/nitt/query` |
-| `/notices`, `/pages`, `/crawl`, `/ingest`, `/ingest/site`, `/flush` | the same, under `/api/nitt` |
-| `/docs` | `/api/docs`; `/api/health` is new |
-| anyone may crawl, ingest and flush | they need `X-Admin-Token` |
-| `{"detail": ...}` | `{"error": {"code", "message"}}`, with the statuses above |
-| any question | 1 to 1,000 characters |
-| lists in no set order | newest first |
-| `/ingest` answers `{new, changed, unchanged}` | and `failed` |
-| `flush` deletes every file in the bucket | only `notices/` and `pages/` |
-| `storage_error` quotes the provider | it does not; `objects_removed` can be null |

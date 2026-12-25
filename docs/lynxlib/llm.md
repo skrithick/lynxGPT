@@ -1,7 +1,7 @@
 # Models: `lynxlib.llm`
 
-One client for any OpenAI-compatible endpoint, built on the `openai` SDK. The default endpoint is
-Gemini's. `build_deps` makes one instance (`deps.llm`), so pacing and key rotation hold for the whole
+One client for chat on any OpenAI-compatible endpoint (Gemini's by default), built on the `openai`
+SDK, and for embeddings on Voyage AI. `build_deps` makes one instance (`deps.llm`), so pacing and key rotation hold for the whole
 process: do not build a second. Take an `LLMClient` as argument, not the concrete class.
 
 ```python
@@ -48,11 +48,17 @@ a rate limit, so a long run should also stop after several failed calls in a row
   you stop early (`contextlib.aclosing`).
 - `embed(texts, task="document" | "query")` returns normalized vectors, in batches. The task matters:
   stored text is a document, a search is a query. One query's vector is cached for a day.
-- `embed_id` names the vector space (model and size). **Vectors with different ids must never be
+  Embeddings come from Voyage AI over its own API, with their own keys (`LLM_EMBED_API_KEYS`): the
+  chat keys are never sent there, and chat works without them. Before work that embeds, call
+  `ensure_ready(Purpose.EMBEDDING)`; plain `ensure_ready()` asks about chat only.
+- Documents are embedded with `LLM_EMBED_MODEL` and searches with the smaller, cheaper
+  `LLM_EMBED_QUERY_MODEL`. That works because all `voyage-4` models share one vector space; other
+  mixtures are refused at the start.
+- `embed_id` names the vector space (the documents' model and the size). **Vectors with different ids must never be
   compared.** Every table that stores vectors has an `embedded_with` column for it, and queries
   filter on it. After changing `LLM_EMBED_MODEL`, nothing is found until the rows are embedded again
   (`Corpus.reembed`, `backfill_embeddings`).
-- Vectors have 768 numbers (`lynxlib.retrieval.models.EMBED_DIM`). `LLM_EMBED_DIM` must say the same;
+- Vectors have 1024 numbers (`lynxlib.retrieval.models.EMBED_DIM`). `LLM_EMBED_DIM` must say the same;
   changing it takes a migration.
 
 ## Slots: several keys and models at their own pace

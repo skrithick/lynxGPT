@@ -11,8 +11,11 @@ from datetime import date
 from typing import Any
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from pydantic import ValidationError
 from sqlalchemy import delete, func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -55,7 +58,7 @@ class Page(AppBase):
 
 ARTICLES = Source(Article.id, Article.title, Article.url)
 PAGES = Source(Page.id, Page.title, Page.url)
-OTHER_MODEL = "other/768"
+OTHER_MODEL = "other/1024"
 
 
 @pytest.fixture
@@ -93,7 +96,7 @@ def row(
     *,
     source: str = "articles",
     index: int = 0,
-    model: str | None = "gemini-embedding-001/768",
+    model: str | None = "voyage-4-large/1024",
     vector: list[float] | None = None,
 ) -> Chunk:
     return Chunk(
@@ -170,7 +173,7 @@ async def test_stored_text_carries_title_and_headings(db: Database) -> None:
         saved = (await s.execute(select(Chunk))).scalar_one()
     assert saved.content == "Exam notice\nExams > Dates\nLast date is 5 Nov"
     assert saved.headings == "Exams > Dates"
-    assert saved.embedded_with == "gemini-embedding-001/768"
+    assert saved.embedded_with == "voyage-4-large/1024"
     assert saved.tokens == 4
 
 
@@ -468,7 +471,7 @@ async def test_reembed_resumes_after_a_failure(db: Database) -> None:
     await add(db, row(9, "elsewhere", source="other", model=None))
     with pytest.raises(LLMQuotaError):
         await make(db, Flaky(fail_on=2)).reembed(batch=2)
-    current = "gemini-embedding-001/768"
+    current = "voyage-4-large/1024"
     assert await _models(db) == [current, current, OTHER_MODEL, None, OTHER_MODEL, None]
     llm = make_llm()
     assert await make(db, llm).reembed(batch=2) == 3
@@ -485,7 +488,7 @@ async def test_reembed_passes_over_text_too_large_to_embed(
     llm = make_llm(llm_budget_embedding=50)
     corpus = make(db, llm)
     assert await corpus.reembed() == 2
-    current = "gemini-embedding-001/768"
+    current = "voyage-4-large/1024"
     assert await _models(db) == [current, None, current]
     assert any("too large" in r.getMessage() for r in caplog.records)
     version = await corpus.version()
@@ -503,7 +506,7 @@ async def test_reembed_does_not_give_changed_text_a_stale_vector(db: Database) -
             return await super()._embed_batch(texts, task)
 
     assert await make(db, Meanwhile()).reembed() == 1
-    assert await _models(db) == [None, "gemini-embedding-001/768"]
+    assert await _models(db) == [None, "voyage-4-large/1024"]
 
 
 @pytest.fixture
@@ -627,31 +630,26 @@ def test_unusable_retrieval_settings_are_refused(name: str, value: float) -> Non
         RetrievalSettings(_env_file=None, **{name: value})
 
 
-GEESE_CHUNK = (
-    "CREATE TABLE chunk (id SERIAL NOT NULL, source VARCHAR NOT NULL, item_id INTEGER NOT NULL,"
-    " chunk_index INTEGER NOT NULL, content VARCHAR NOT NULL, headings VARCHAR NOT NULL,"
-    " tokens INTEGER, embedding vector(768) NOT NULL, PRIMARY KEY (id),"
-    " CONSTRAINT uq_chunk UNIQUE (source, item_id, chunk_index))",
-    "CREATE INDEX chunk_embedding_idx ON chunk USING hnsw (embedding vector_cosine_ops)",
-    "INSERT INTO chunk (source, item_id, chunk_index, content, headings, embedding)"
-    " VALUES ('pages', 1, 0, 'old', '', array_fill(1, ARRAY[768])::vector)",
-)
-
-
 async def _index(conn: AsyncConnection) -> str:
     query = "SELECT indexdef FROM pg_indexes WHERE indexname = 'chunk_embedding_idx'"
     return str(await conn.scalar(text(query)))
 
 
-async def test_migration_keeps_an_existing_chunk_table(
-    fresh_url: str, fresh: AsyncConnection
-) -> None:
-    for statement in GEESE_CHUNK:
-        await fresh.execute(text(statement))
+async def test_wider_vectors_do_not_drop_rows(fresh_url: str, fresh: AsyncConnection) -> None:
+    config = Config(migrate.ALEMBIC_INI)
+    config.attributes["url"] = fresh_url
+    await asyncio.to_thread(command.upgrade, config, "0006")
+    await fresh.execute(
+        text(
+            "INSERT INTO chunk (source, item_id, chunk_index, content, headings, embedding)"
+            " VALUES ('pages', 1, 0, 'old', '', array_fill(1, ARRAY[768])::vector)"
+        )
+    )
+    with pytest.raises(DBAPIError, match="dimensions"):
+        await asyncio.to_thread(migrate.upgrade, fresh_url)
+    assert await fresh.scalar(text("SELECT content FROM chunk")) == "old"
+    await fresh.execute(text("DELETE FROM chunk"))
     await asyncio.to_thread(migrate.upgrade, fresh_url)
-    saved = (await fresh.execute(text("SELECT content, embedded_with FROM chunk"))).all()
-    assert [tuple(r) for r in saved] == [("old", None)]
-    assert await has_row_level_security(fresh, "chunk")
     assert await has_row_level_security(fresh, "corpus_version")
     assert await fresh.run_sync(schema_differences) == []
 
@@ -664,7 +662,7 @@ async def test_migration_builds_the_vector_index(fresh_url: str, fresh: AsyncCon
     inserted = await fresh.scalar(
         text(
             "INSERT INTO chunk (source, item_id, chunk_index, content, headings, embedding)"
-            " VALUES ('pages', 1, 0, 'new', '', array_fill(1, ARRAY[768])::vector) RETURNING id"
+            " VALUES ('pages', 1, 0, 'new', '', array_fill(1, ARRAY[1024])::vector) RETURNING id"
         )
     )
     assert inserted == 1

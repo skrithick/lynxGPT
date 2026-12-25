@@ -44,16 +44,17 @@ comma-separated. Durations end in `_S` and are in seconds.
 | --- | --- | --- |
 | `LLM_API_KEYS` | empty | comma-separated; several are rotated. Secret |
 | `LLM_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` | any OpenAI-compatible endpoint |
-| `LLM_EMBED_API_KEYS` | empty | empty: the keys above. Secret |
-| `LLM_EMBED_BASE_URL` | empty | empty: the URL above |
+| `LLM_EMBED_API_KEYS` | empty | Voyage AI keys, comma-separated; needed for anything that embeds. Secret |
+| `LLM_EMBED_BASE_URL` | `https://api.voyageai.com/v1/` | Voyage's API, or a stand-in that speaks it |
 | `LLM_ENABLED` | `true` | false stops every model call |
 | `LLM_MODEL` | `gemini-3.5-flash-lite` |  |
-| `LLM_EMBED_MODEL` | `gemini-embedding-001` | changing it means embedding everything again |
-| `LLM_EMBED_DIM` | `768` | must be 768, as the tables are |
-| `LLM_EMBED_BATCH` | `50` | texts per request |
+| `LLM_EMBED_MODEL` | `voyage-4-large` | for stored text; changing it means embedding everything again |
+| `LLM_EMBED_QUERY_MODEL` | `voyage-4-lite` | for searches; both `voyage-4` models, or the same one |
+| `LLM_EMBED_DIM` | `1024` | must be 1024, as the tables are |
+| `LLM_EMBED_BATCH` | `128` | texts per request, at most 1000 |
 | `LLM_EMBED_CONCURRENCY` | `4` |  |
 | `LLM_EMBED_DOCS_PER_MINUTE` | `0` | 0: no pacing |
-| `LLM_RPM` | `0` | requests a minute; 0: no pacing |
+| `LLM_RPM` | `0` | requests a minute, embeddings not counted; 0: no pacing |
 | `LLM_MAX_RETRIES` | `3` | for background calls |
 | `LLM_BACKOFF_BASE_S` | `2.0` |  |
 | `LLM_BACKOFF_MAX_S` | `60.0` |  |

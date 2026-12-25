@@ -7,6 +7,7 @@ import math
 from datetime import UTC, datetime
 
 import pytest
+from pydantic import ValidationError
 
 from lynxlib.core.pacing import RateLimiter
 from lynxlib.llm import (
@@ -53,8 +54,15 @@ def test_embed_keys_are_cleaned_and_hidden(monkeypatch: pytest.MonkeyPatch) -> N
 def test_litellm_style_model_names_are_accepted() -> None:
     s = LLMSettings(_env_file=None, llm_model="gemini/gemini-3.5-flash-lite")
     assert s.llm_model == "gemini-3.5-flash-lite"
-    s = LLMSettings(_env_file=None, llm_embed_model="gemini/gemini-embedding-001")
-    assert s.llm_embed_model == "gemini-embedding-001"
+    s = LLMSettings(_env_file=None, llm_model="gemini/gemini-3.5-flash-lite")
+    assert s.llm_model == "gemini-3.5-flash-lite"
+
+
+def test_searches_and_documents_share_a_vector_space() -> None:
+    LLMSettings(_env_file=None, llm_embed_model="voyage-4", llm_embed_query_model="voyage-4-lite")
+    LLMSettings(_env_file=None, llm_embed_model="other", llm_embed_query_model="other")
+    with pytest.raises(ValidationError, match="LLM_EMBED_QUERY_MODEL"):
+        LLMSettings(_env_file=None, llm_embed_model="voyage-3.5")
     assert LLMSettings(_env_file=None, llm_model="org/model").llm_model == "org/model"
 
 

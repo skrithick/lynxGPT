@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import json
 import logging
 import socket
 import subprocess
@@ -28,7 +30,6 @@ from fake_openai import (
 )
 
 from lynxlib.core.errors import (
-    ConfigError,
     LLMAuthError,
     LLMCallError,
     LLMDisabledError,
@@ -75,6 +76,8 @@ class Harness:
             "llm_api_keys": KEYS,
             "llm_base_url": self.server.base_url,
             "llm_backoff_base_s": 1.0,
+            "llm_embed_api_keys": KEYS,
+            "llm_embed_base_url": self.server.base_url,
             "llm_embed_batch": 2,
             "llm_embed_dim": 4,
         }
@@ -124,15 +127,26 @@ async def test_missing_keys_is_disabled(harness: Harness) -> None:
     with pytest.raises(LLMDisabledError, match="LLM_API_KEYS") as caught:
         await client.generate(MSG, purpose=Purpose.CHAT)
     assert caught.value.code == "llm_unconfigured"
-    with pytest.raises(LLMDisabledError):
-        await client.embed(["x"], task="query")
+    assert harness.server.requests == []
+
+
+async def test_chat_keys_are_never_used_for_embeddings(harness: Harness) -> None:
+    client = harness.client(llm_embed_api_keys=[])
+    client.ensure_ready()
+    with pytest.raises(LLMDisabledError, match="LLM_EMBED_API_KEYS") as caught:
+        client.ensure_ready(Purpose.EMBEDDING)
+    assert caught.value.code == "llm_unconfigured"
+    for task in ("query", "document"):
+        with pytest.raises(LLMDisabledError, match="LLM_EMBED_API_KEYS"):
+            await client.embed(["x"], task=task)  # type: ignore[arg-type]
     assert harness.server.requests == []
 
 
 async def test_embeddings_need_only_their_own_keys(harness: Harness) -> None:
     client = harness.client(llm_api_keys=[], llm_embed_api_keys=["embed-only"])
     client.prepare()
-    assert [key for key, _ in client._clients] == ["embed-only"]
+    assert client._clients == {}
+    client.ensure_ready(Purpose.EMBEDDING)
     harness.server.push(embeddings(VEC), embeddings(VEC))
     assert len(await client.embed(["a"], task="document")) == 1
     assert len(await client.embed(["b"], task="query")) == 1
@@ -144,16 +158,20 @@ async def test_embeddings_need_only_their_own_keys(harness: Harness) -> None:
     assert len(harness.server.requests) == 2
 
 
-def test_chat_keys_do_not_go_to_another_embedding_provider(harness: Harness) -> None:
-    with pytest.raises(ConfigError, match=r"LLM_EMBED_BASE_URL.*LLM_EMBED_API_KEYS"):
-        harness.client(llm_embed_base_url="http://127.0.0.1:1/v1/")
-    harness.client(llm_embed_base_url=harness.server.base_url)  # the same provider
-
-
-@pytest.mark.parametrize("unset", ["llm_model", "llm_embed_model"])
-def test_a_missing_model_name_is_unconfigured(harness: Harness, unset: str) -> None:
+@pytest.mark.parametrize(
+    ("unset", "purpose"),
+    [
+        (["llm_model"], Purpose.CHAT),
+        (["llm_embed_model", "llm_embed_query_model"], Purpose.EMBEDDING),
+    ],
+)
+def test_a_missing_model_name_is_unconfigured(
+    harness: Harness, unset: list[str], purpose: Purpose
+) -> None:
+    client = harness.client(**dict.fromkeys(unset, ""))
+    client.ensure_ready(Purpose.CHAT if purpose is Purpose.EMBEDDING else Purpose.EMBEDDING)
     with pytest.raises(LLMDisabledError) as caught:
-        harness.client(**{unset: ""}).ensure_ready()
+        client.ensure_ready(purpose)
     assert caught.value.code == "llm_unconfigured"
 
 
@@ -550,7 +568,6 @@ async def test_query_embeddings_fail_fast_and_repeats_skip_the_provider(
     with pytest.raises(LLMCallError):
         await client.embed(["python"], task="query")
     assert (harness.slept, len(harness.server.requests)) == ([], 2)
-    assert harness.server.requests[0].headers["x-stainless-read-timeout"] == "5.0"
 
     harness.server.push(embeddings(VEC))
     first = await client.embed(["Python  Pages"], task="query")
@@ -651,36 +668,84 @@ async def test_no_key_reaches_a_log_or_an_error(
 # --- embeddings -----------------------------------------------------------------------------
 
 
-async def test_embed_batches_normalizes_and_sends_dimensions(harness: Harness) -> None:
+async def test_embed_batches_normalizes_and_asks_voyage_in_its_own_terms(harness: Harness) -> None:
     client = harness.client(llm_embed_concurrency=1)
-    harness.server.push(embeddings(VEC, VEC), embeddings(VEC))
+    harness.server.push(embeddings(VEC, VEC, tokens=9), embeddings(VEC, tokens=4))
     vecs = await client.embed(["a", "b", "c"], task="document")
     assert len(vecs) == 3
-    assert vecs[0][:2] == pytest.approx([0.6, 0.8])
+    assert vecs[0] == pytest.approx([0.6, 0.8, 0.0, 0.0])
     assert harness.server.requests[0].path == "/v1/embeddings"
     assert harness.server.bodies() == [
         {
-            "model": "gemini-embedding-001",
+            "model": "voyage-4-large",
             "input": batch,
-            "dimensions": 4,
-            "encoding_format": "float",
+            "input_type": "document",
+            "output_dimension": 4,
+            "encoding_format": "base64",
         }
         for batch in (["a", "b"], ["c"])
     ]
-    # No usage comes back, so the estimate is what gets recorded.
-    assert [r.input_tokens for r in _records(client)] == [2, 1]
+    assert [r.input_tokens for r in _records(client)] == [9, 4]
 
 
-@pytest.mark.parametrize("indexes", [(1, 0), (1, None)])
-async def test_vectors_are_ordered_by_index(
-    harness: Harness, indexes: tuple[int, int | None]
+async def test_a_search_uses_the_query_model(harness: Harness) -> None:
+    client = harness.client()
+    harness.server.push(embeddings(VEC))
+    await client.embed(["a"], task="query")
+    [body] = harness.server.bodies()
+    assert (body["model"], body["input_type"]) == ("voyage-4-lite", "query")
+    assert client.embed_id == "voyage-4-large/4"  # what the documents it is compared with have
+
+
+async def test_embeddings_share_one_connection_and_do_not_wait_for_the_chat_pace(
+    harness: Harness,
 ) -> None:
+    opened = 0
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal opened
+        opened += 1
+        body = json.dumps(embeddings(VEC).payload).encode()
+        with contextlib.suppress(asyncio.IncompleteReadError, ConnectionError):
+            while True:
+                head = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
+                await reader.readexactly(int(head.split("content-length: ")[1].split("\r\n")[0]))
+                writer.write(b"HTTP/1.1 200 OK\r\ncontent-length: %d\r\n\r\n" % len(body) + body)
+                await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    client = harness.client(llm_rpm=1, llm_embed_base_url=f"http://127.0.0.1:{port}/v1")
+    async with asyncio.timeout(5):
+        for i in range(8):  # more than one key, and more than the pacer lets through
+            await client.embed([f"question {i}"], task="query")
+    await client.aclose()
+    server.close()
+    assert opened == 1
+
+
+async def test_an_embedding_key_that_is_refused_is_left_for_the_next(harness: Harness) -> None:
+    client = harness.client()
+    harness.server.push(error(401, f"bad key {KEYS[0]}"), embeddings(VEC))
+    await client.embed(["a"], task="document")
+    assert sorted(harness.server.keys_used()) == KEYS  # which is first is chance
+
+
+async def test_an_embedding_error_is_classified_and_holds_no_key(harness: Harness) -> None:
+    client = harness.client(llm_embed_api_keys=[KEYS[0]], llm_max_retries=1)
+    harness.server.push(*[error(429, f"slow down {KEYS[0]}", {"retry-after": "3"})] * 2)
+    with pytest.raises(LLMRateLimitError) as caught:
+        await client.embed(["a"], task="document")
+    assert harness.slept == [3.0]
+    assert KEYS[0] not in "".join(traceback.format_exception(caught.value))
+
+
+async def test_vectors_are_ordered_by_index(harness: Harness) -> None:
     client = harness.client()
     reply = embeddings([0.0, 1.0], [1.0, 0.0])
-    for item, index in zip(reply.payload["data"], indexes, strict=True):
+    for item, index in zip(reply.payload["data"], (1, 0), strict=True):
         item["index"] = index
-        if index is None:  # an index of zero may be left out
-            del item["index"]
     harness.server.push(reply)
     assert await client.embed(["a", "b"], task="document") == [[1.0, 0.0], [0.0, 1.0]]
 
@@ -692,29 +757,18 @@ async def test_a_short_embedding_reply_is_an_error(harness: Harness) -> None:
         await client.embed(["a", "b"], task="document")
 
 
-@pytest.mark.parametrize(
-    ("over", "chat_key", "embed_key", "same_server"),
-    [
-        ({"llm_embed_api_keys": ["embed-key"], "other": True}, KEYS[0], "embed-key", False),
-        ({"llm_embed_api_keys": ["embed-key"]}, KEYS[0], "embed-key", True),
-        ({}, KEYS[0], KEYS[0], True),
-    ],
-)
-async def test_embeddings_can_use_another_provider(
-    harness: Harness, over: dict[str, Any], chat_key: str, embed_key: str, same_server: bool
-) -> None:
+async def test_embeddings_go_to_their_own_provider_with_their_own_key(harness: Harness) -> None:
     with FakeOpenAI() as second:
-        if over.pop("other", False):
-            over["llm_embed_base_url"] = second.base_url
-        client = harness.client(llm_api_keys=[KEYS[0]], **over)
-        target = harness.server if same_server else second
+        client = harness.client(
+            llm_api_keys=[KEYS[0]],
+            llm_embed_api_keys=["embed-key"],
+            llm_embed_base_url=second.base_url,
+        )
         harness.server.push(completion())
-        target.push(embeddings(VEC))
+        second.push(embeddings(VEC))
         await client.generate(MSG, purpose=Purpose.CHAT)
         await client.embed(["a"], task="document")
-        chat, embed = [*harness.server.requests, *second.requests]
-        assert (chat.api_key, embed.api_key) == (chat_key, embed_key)
-        assert (len(second.requests) == 0) is same_server
+        assert (harness.server.keys_used(), second.keys_used()) == ([KEYS[0]], ["embed-key"])
 
 
 # --- classification -------------------------------------------------------------------------

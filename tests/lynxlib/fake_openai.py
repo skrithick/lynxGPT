@@ -6,7 +6,9 @@ sent back (400 otherwise), returns no usage for embeddings and puts error bodies
 
 from __future__ import annotations
 
+import base64
 import json
+import struct
 import sys
 import threading
 from collections import deque
@@ -100,9 +102,18 @@ def stream(*chunks: Any) -> Reply:
     return Reply(200, list(chunks), {})
 
 
-def embeddings(*vectors: list[float]) -> Reply:
-    data = [{"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(vectors)]
-    return Reply(200, {"object": "list", "model": "fake-embed", "data": data}, {})
+def embeddings(*vectors: list[float], tokens: int = 7) -> Reply:
+    """Voyage's reply to a request for base64."""
+    data = [
+        {
+            "object": "embedding",
+            "index": i,
+            "embedding": base64.b64encode(struct.pack(f"<{len(v)}f", *v)).decode(),
+        }
+        for i, v in enumerate(vectors)
+    ]
+    body = {"object": "list", "model": "m", "data": data, "usage": {"total_tokens": tokens}}
+    return Reply(200, body, {})
 
 
 def _unsigned_call(body: dict[str, Any]) -> bool:
