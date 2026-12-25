@@ -79,7 +79,7 @@ Each is `uv run lynx nitt <command>`, run from the repository.
 | --- | --- | --- |
 | `crawl` | adds the site's new pages to the sitemap | `--max-pages N` |
 | `ingest-site` | fetches the sitemap's pages and stores them | `--max-pages N`, `--redo-scans` |
-| `ingest-notices` | fetches the notice list and every notice on it | `--redo-scans` |
+| `ingest-notices` | fetches every current notice, and previous ones from 2025 on | `--redo-scans` |
 | `refresh` | `crawl`, then `ingest-site`, then `ingest-notices` | `--max-pages N`, `--redo-scans` |
 | `flush` | deletes the stored notices, pages and files | `--yes` |
 | `reembed` | embeds again what another model embedded | |
@@ -175,8 +175,9 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
 - An error page served as 200 is never stored. A file that is neither HTML nor PDF fails.
 - Notice pages are left to the notice ingest: the site ingest skips the notice lists and what was
   found through them.
-- The notice ingest reads only the current list. What is found only through `previous_notices/` is
-  read by neither ingest, as in the earlier backend.
+- The notice ingest reads every notice of the current list, then those of `previous_notices/` from
+  2025 on (`is_recent_notice` in `rules.py`, by file name), each until it is stored whole. Older
+  ones are read by neither ingest. If the previous list cannot be read, that is only logged.
 
 ### Flush and reembed
 

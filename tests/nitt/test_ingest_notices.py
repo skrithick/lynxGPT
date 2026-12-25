@@ -43,7 +43,7 @@ from lynxlib.storage import StorageError
 from nitt.answers import NEWEST_NOTICES
 from nitt.ingest import IngestSummary, ingest_notices, ingest_site
 from nitt.models import Notice, NoticeVersion, SitePage
-from nitt.rules import NOTICES_URL
+from nitt.rules import NOTICES_URL, PREVIOUS_NOTICES_URL
 
 LONG_AGO = datetime(2026, 1, 1)
 
@@ -760,6 +760,43 @@ async def test_links_that_leave_the_institute_are_left_out(world: World) -> None
 
 async def test_a_dead_list_gives_no_notices(world: World) -> None:
     world.site.put(NOTICES_URL, page("<p>No page found</p>"))
+
+    assert await run(world) == summary()
+
+
+# --- the previous list --------------------------------------------------------------------
+
+
+def previous(world: World, *names: str) -> list[str]:
+    urls = [world.site.put(f"/p/{n}", page(paragraph(n), "Old")) for n in names]
+    items = "".join(f"<li><a href='{url}'>A notice</a></li>" for url in urls)
+    world.site.put(PREVIOUS_NOTICES_URL, page(f"<h2>Before</h2><ul>{items}</ul>"))
+    return urls
+
+
+async def test_recent_previous_notices_are_read_once_after_the_current_ones(world: World) -> None:
+    current = one_notice(world, "fees")
+    recent, old, undated = previous(world, "Fees_Jan2025.pdf", "Exam-2019.pdf", "seating.pdf")
+
+    assert await run(world) == summary(new=2)
+    assert not {old, undated} & set(world.site.asked)
+
+    world.site.asked.clear()
+    assert await run(world) == summary(unchanged=1)
+    assert current in world.site.asked
+    assert recent not in world.site.asked
+
+
+async def test_an_unreadable_previous_list_does_not_stop_the_current_notices(world: World) -> None:
+    one_notice(world, "fees")
+    world.site.put(PREVIOUS_NOTICES_URL, "down", status=503)
+
+    assert await run(world) == summary(new=1)
+
+
+async def test_previous_notices_do_not_hide_an_empty_current_list(world: World) -> None:
+    world.site.notices()
+    previous(world, "Fees_Jan2025.pdf")
 
     assert await run(world) == summary()
 

@@ -56,7 +56,7 @@ from lynxlib.storage import ObjectTooLargeError, StorageError
 from nitt.app import Nitt
 from nitt.models import Notice, NoticeVersion, SitePage
 from nitt.parse import attachment_links, notice_heading, notice_links
-from nitt.rules import CONTENT, NOTICES_URL, PREVIOUS_NOTICES_URL, is_dead_page
+from nitt.rules import CONTENT, NOTICES_URL, PREVIOUS_NOTICES_URL, is_dead_page, is_recent_notice
 
 log = get_logger("nitt.ingest")
 
@@ -75,6 +75,16 @@ _STOPS = (LLMDisabledError, LLMAuthError, LLMQuotaError, ConfigError, StorageErr
 
 # The last step of an item, in the database: it says what became of the item.
 type Store = Callable[[], Awaitable[str]]
+
+
+def _previous_notices(fetcher: Fetcher) -> list[str]:
+    """The recent notices of the previous list. The current ones do not depend on it."""
+    try:
+        listing = _get(fetcher, PREVIOUS_NOTICES_URL).text
+    except FetchError as e:
+        log.warning("ingest.no_previous_notices", "Previous notices not read", error=str(e))
+        return []
+    return [url for url in notice_links(listing) if is_recent_notice(url)]
 
 
 class IngestSummary(BaseModel):
@@ -413,7 +423,8 @@ async def _running(
 
 
 async def ingest_notices(nitt: Nitt, *, redo_scans: bool = False) -> IngestSummary:
-    """Fetch the notice list and every notice on it. `redo_scans` also reads unchanged notices
+    """Fetch the notice list and every notice on it, then the recent ones of the previous list
+    that are not stored whole yet. `redo_scans` also reads unchanged notices
     with a scan again (for credits, unless a conversion is stored) and tries given-up ones."""
     async with _running(nitt, Notice, "last_checked_at", redo_scans=redo_scans) as run:
         listing = (await asyncio.to_thread(_get, run.fetcher, NOTICES_URL)).text
@@ -425,6 +436,15 @@ async def ingest_notices(nitt: Nitt, *, redo_scans: bool = False) -> IngestSumma
             known = {
                 url: (id_, hash_, n) for url, id_, hash_, n in await s.execute(select(*columns))
             }
+
+        if links:
+            # A notice that left the current list is final: once it is stored, it is left alone.
+            links += [
+                url
+                for url in await asyncio.to_thread(_previous_notices, run.fetcher)
+                if url not in links
+                and (redo_scans or url not in known or known[url][1].startswith(INCOMPLETE))
+            ]
 
         async def says_the_same(notice_id: int, number: int, text: str) -> bool:
             query = select(NoticeVersion.text).where(

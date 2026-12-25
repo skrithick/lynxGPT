@@ -3,6 +3,9 @@ tell an error page."""
 
 from __future__ import annotations
 
+import re
+from urllib.parse import unquote, urlsplit
+
 from lynxlib.crawl import CrawlRules, classify
 from nitt.superseded import SUPERSEDED
 
@@ -11,6 +14,17 @@ SITE_URL = "https://www.nitt.edu"
 SITE_DOMAINS = ("nitt.edu",)
 NOTICES_URL = f"{SITE_URL}/home/academics/notices/"
 PREVIOUS_NOTICES_URL = f"{NOTICES_URL}previous_notices/"
+PREVIOUS_NOTICES_SINCE = 2025  # older ones are mostly exam schedules and deadlines long past
+# Previous notices without a year in their name that are recent, by their files' dates.
+_RECENT_WITHOUT_YEAR = frozenset(
+    {
+        "UG_Name Correction for First Year Students.pdf",
+        "ABC ID creation for first year students_Revised.pdf",
+        "Circular_Thesis Submission Portal (PG).pdf",
+        "PG Summer Internship_Industrial Training_Academic Attachment .pdf",
+        "Circular_PC and TC_NoDues_PG.pdf",
+    }
+)
 CONTENT = "div.inner-content"  # the main content of a page, without menus and footers
 
 _CLASSIFY_PROMPT = """\
@@ -226,3 +240,10 @@ def is_dead_page(html: str) -> bool:
         _ERROR_PAGES_ONLY, url=SITE_URL, status=200, content_type="text/html", body_text=html
     )
     return label == "skip"
+
+
+def is_recent_notice(url: str) -> bool:
+    """Whether a notice of the previous list is still worth reading, by its file name."""
+    name = unquote(urlsplit(url).path).rsplit("/", 1)[-1]
+    years = [int(year) for year in re.findall(r"(?<!\d)20[0-3]\d(?!\d)", name)]
+    return max(years, default=0) >= PREVIOUS_NOTICES_SINCE or name in _RECENT_WITHOUT_YEAR
