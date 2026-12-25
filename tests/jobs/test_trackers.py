@@ -49,7 +49,7 @@ async def test_new_jobs_are_mailed_once_their_text_was_read(
     at = NOW - timedelta(hours=3)
     done = {"state": "done", "formatted_at": NOW - timedelta(hours=2), "category": "Software"}
     row = {"site_id": 1, "company": "Acme", "content_hash": "x", "location": "Pune",
-           "first_seen_at": at, "last_seen_at": at, "updated_at": at, "posted_at": at}  # fmt: skip
+           "first_seen_at": at, "last_seen_at": at, "updated_at": at}  # fmt: skip
     jobs = [
         ("a", "Java Developer", "read"),
         ("b", "Java Architect", "unread"),

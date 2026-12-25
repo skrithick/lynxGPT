@@ -13,8 +13,8 @@ import pytest
 from index_example import find
 from sqlalchemy import delete, insert, update
 
-from jobs.index import company_key, job_type, salary_text, sync_index, yearly
-from jobs.models import Job, JobText
+from jobs.index import company_key, salary_text, sync_index, yearly
+from jobs.models import Job, JobLabel, JobText
 from jobs.query import JOBS, get_job
 from jobs.settings import JobSettings
 from lynxlib.core.clock import SystemClock
@@ -60,6 +60,10 @@ def text_row(hash: str, body: str = "## Role\nWork.", **over: Any) -> Any:
     )
 
 
+def label(kind: str, raw: str, **answer: Any) -> Any:
+    return insert(JobLabel).values(kind=kind, raw=raw, answer=answer, created_at=NOW)
+
+
 def raw_row(hash: str, body: str) -> Any:
     return insert(JobText).values(hash=hash, body=body)
 
@@ -69,7 +73,7 @@ def job_row(id: str, title: str = "Java Developer", text: str | None = None, **o
     values = {
         "id": id, "site_id": 1, "title": title, "company": "Acme", "text_hash": text,
         "url": f"https://jobs.example.com/{id}", "location": "Pune", "content_hash": "x",
-        "first_seen_at": at, "last_seen_at": at, "updated_at": at, "posted_at": at,
+        "first_seen_at": at, "last_seen_at": at, "updated_at": at,
     }  # fmt: skip
     return insert(Job).values(**{**values, **over})
 
@@ -80,80 +84,92 @@ async def items(db: Database, settings: JobSettings, reader: LocalIndex, **param
     return find(reader, limit=100, **params).items
 
 
-async def test_board_facts_win_over_what_the_model_read(
+async def test_what_the_model_read_decides_and_the_sites_pay_fills_a_gap(
     pg: Database, settings: JobSettings, reader: LocalIndex
 ) -> None:
     read: dict[str, Any] = {
         "job_type": "contract", "work_mode": "hybrid", "experience_min": Decimal("1.5"),
-        "category": "Software", "skills": ["Java"], "summary": "Builds.",
-        "salary_max": Decimal(500000), "salary_currency": "INR", "salary_period": "year",
+        "category": "Software", "skills": ["Java"], "fresher": True, "title": "Java Developer",
+        "level": "Senior",
     }  # fmt: skip
+    pay = {"salary_max": Decimal(500000), "salary_currency": "INR", "salary_period": "year"}
+    site = {"job_type": "Full time", "experience_level": "3-5 years",
+            "salary_min": Decimal(600000), "salary_max": Decimal(900000),
+            "salary_currency": "INR", "salary_period": "year"}  # fmt: skip
     await run(
         pg,
-        text_row("t1", **read),
-        job_row("a", text="t1", job_type="Full time", experience_level="3-5 years",
-                salary_min=Decimal(600000), salary_max=Decimal(900000), salary_currency="INR",
-                salary_period="year"),
-        job_row("b", "Python Developer", text="t1"),
+        text_row("t1", **read, **pay),
+        text_row("t2", **read),
+        job_row("a", "Java Developer - Pune", text="t1", **site),
+        job_row("b", "Java Developer_0412", text="t2", **site),
+        job_row("c", "Python Developer", text="t1"),
+    )
+    a, b, c = (i for _, i in sorted((i["id"], i) for i in await items(pg, settings, reader)))
+    assert (a["title"], a["job_type"], a["experience_min"]) == ("Java Developer", "contract", 1.5)
+    assert (a["work_mode"], a["salary_text"], a["fresher"]) == ("hybrid", "up to ₹5 LPA", True)
+    assert b["salary_text"] == "₹6–9 LPA"
+    # The text was read with the title of another job, which is not this one's.
+    assert c["title"] == "Python Developer"
+    assert {i["id"] for i in find(reader, level="Senior").items} == {"a", "b"}
+
+
+async def test_labels_give_the_place_day_employer_and_title(
+    pg: Database, settings: JobSettings, reader: LocalIndex
+) -> None:
+    await run(
+        pg,
+        job_row("a", "Baker_0412", location="BLR - Tower B; Remote", company="ACME LTD",
+                posted_text="30+ days ago"),
+        job_row("b", "Cook", location="India", posted_text="Urgent"),
+        label("posted", "Urgent"),
     )  # fmt: skip
+    before = {i["id"]: i for i in await items(pg, settings, reader)}
+    assert (before["a"]["title"], before["a"]["posted_at"]) == ("Baker_0412", None)
+    # The answers come later: the job is made again.
+    await run(
+        pg,
+        label("location", "BLR - Tower B; Remote", places=[["Bangalore", "Karnataka"]]),
+        label("location", "India", places=[]),
+        label("posted", "30+ days ago", days=30, more=True),
+        label("company", "ACME LTD", name="Acme"),
+        label("title", "Baker_0412", title="Baker", level=None),
+    )
     found = {i["id"]: i for i in await items(pg, settings, reader)}
     a, b = found["a"], found["b"]
-    assert (a["job_type"], a["salary_min"], a["experience_min"]) == ("full_time", 600000, 3)
-    assert (a["salary_text"], a["work_mode"], a["site"]) == ("₹6–9 LPA", "hybrid", "acme")
-    assert (b["job_type"], b["salary_text"], b["experience_min"]) == (
-        "contract",
-        "up to ₹5 LPA",
-        1.5,
-    )
-    assert not a["fresher"]
+    assert (a["title"], a["company"], a["cities"]) == ("Baker", "Acme", ["Bengaluru"])
+    assert a["location"] == "Bangalore, Karnataka"
+    day = (NOW - timedelta(hours=3)).date() - timedelta(days=30)
+    assert (a["posted_at"][:10], a["posted_or_older"]) == (day.isoformat(), True)
+    assert (b["location"], b["cities"], b["posted_at"]) == ("India", [], None)
+    assert [i["id"] for i in find(reader, location="karnataka").items] == ["a"]
 
 
-async def test_only_a_year_or_less_is_for_freshers(
+async def test_only_the_same_job_in_the_same_place_is_merged(
     pg: Database, settings: JobSettings, reader: LocalIndex
 ) -> None:
-    """Regression: "Software Engineer, 2+ years" was marked as a job for freshers."""
     await run(
         pg,
-        text_row("two", experience_min=2),
-        text_row("one", experience_min=1),
-        text_row("none"),
-        raw_row("raw", "You need 2+ years of experience in Go."),
-        *(job_row(t, f"Software Engineer {t}", text=t) for t in ("two", "one", "none", "raw")),
-    )
-    found = {i["id"]: i["fresher"] for i in await items(pg, settings, reader)}
-    assert found == {"two": False, "one": True, "none": True, "raw": False}
-
-
-async def test_repeats_become_one_job(
-    pg: Database, settings: JobSettings, reader: LocalIndex
-) -> None:
-    later = NOW - timedelta(hours=1)
-    await run(
-        pg,
-        text_row("t1", "One text."),
+        text_row("t1", "One text.", title="Java Developer"),
         text_row("t2", "Another text."),
+        *(label("location", raw, places=[["Pune", "Maharashtra"]]) for raw in ("Pune", "PUNE 2")),
+        label("title", "JAVA DEVELOPER (Pune)", title="JAVA DEVELOPER"),
         job_row("a", text="t1", location="Pune"),
-        job_row("b", text="t1", location="Bangalore", posted_at=later),
-        job_row("c", "JAVA DEVELOPER (Pune)", text="t1", location="Pune", site_id=2,
+        job_row("b", "JAVA DEVELOPER (Pune)", text="t1", location="PUNE 2", site_id=2,
                 company="ACME Pvt. Ltd."),
-        job_row("another-job", text="t2", location="Pune"),
-        job_row("other-text", text="t2", location="Chennai", company="Zeta"),
+        job_row("elsewhere", text="t1", location="Bangalore"),
+        job_row("another-text", text="t2", location="Pune"),
+        job_row("other-company", text="t1", location="Pune", company="Zeta"),
         job_row("other-title", "Java Architect", text="t1"),
     )  # fmt: skip
-    found = {i["id"]: i for i in await items(pg, settings, reader)}
-    assert set(found) == {"b", "another-job", "other-text", "other-title"}
-    assert found["b"]["openings"] == 3
-    assert found["b"]["cities"] == ["Pune", "Bengaluru"]
-    assert datetime.fromisoformat(found["b"]["posted_at"]) == later.replace(microsecond=0)
+    found = {i["id"] for i in await items(pg, settings, reader)}
+    assert found == {"b", "elsewhere", "another-text", "other-company", "other-title"}
     # A link to any of the postings leads to the job, and either board finds it.
-    assert get_job(reader, "c")["id"] == "b"
+    assert get_job(reader, "a")["id"] == "b"
     assert [i["id"] for i in find(reader, site="hcbt").items] == ["b"]
-    # One of them goes: the others stay.
+    # One of them goes: the other stays.
     gone = {"is_active": False, "removed_at": NOW, "updated_at": NOW}
     await run(pg, update(Job).where(Job.id == "b").values(**gone))
-    (left,) = [i for i in await items(pg, settings, reader) if i["title"] != "Java Architect"][:1]
-    assert left["openings"] in (1, 2)
-    assert {i["id"] for i in await items(pg, settings, reader)} >= {"other-text", "other-title"}
+    assert {i["id"] for i in await items(pg, settings, reader)} == found - {"b"} | {"a"}
 
 
 async def test_a_tenant_code_gives_way_to_the_name_in_the_texts(
@@ -176,12 +192,11 @@ async def test_a_tenant_code_gives_way_to_the_name_in_the_texts(
     assert len(find(reader, q="hcbt", limit=50).items) == 5  # still found by it
 
 
-async def test_a_text_formatted_later_updates_its_jobs(
+async def test_a_job_shows_once_its_text_is_read(
     pg: Database, settings: JobSettings, reader: LocalIndex
 ) -> None:
-    await run(pg, raw_row("t1", "## Role\nYou need 4+ years of Java."), job_row("a", text="t1"))
-    (before,) = await items(pg, settings, reader)
-    assert (before["category"], before["experience_min"], before["skills"]) == (None, 4, ["Java"])
+    await run(pg, raw_row("t1", "You need 4+ years of Java."), job_row("a", text="t1"))
+    assert await items(pg, settings, reader) == []
     done = {"state": "done", "body": "## New\n\nText", "formatted_at": NOW, "category": "Software",
             "quality": "good", "experience_min": 5}  # fmt: skip
     await run(pg, update(JobText).where(JobText.hash == "t1").values(**done))
@@ -301,25 +316,6 @@ async def test_a_failed_rebuild_leaves_the_index_alone(
     assert not list(settings.jobs_index_path.parent.glob("*.building*"))
     # What the stopped sync had already copied is still made into a result.
     assert len(await items(pg, settings, reader)) == 2
-
-
-@pytest.mark.parametrize(
-    ("label", "said", "title", "kind"),
-    [
-        ("Full time", None, "Engineer", "full_time"),
-        ("FULL_TIME", "contract", "Engineer", "full_time"),
-        ("Regular", None, "Engineer", "full_time"),
-        ("Part-time", None, "Engineer", "part_time"),
-        ("Fixed Term (Full time)", None, "Engineer", "contract"),
-        ("Full time", None, "Software Engineering Intern", "internship"),
-        ("Full time", None, "Internship Program Manager", "full_time"),
-        ("Internal", None, "International Sales", "internship"),
-        ("Employee", "part_time", "Engineer", "part_time"),
-        (None, None, "Engineer", None),
-    ],
-)
-def test_job_type(label: str | None, said: str | None, title: str, kind: str | None) -> None:
-    assert job_type(label, said, title) == kind
 
 
 @pytest.mark.parametrize(

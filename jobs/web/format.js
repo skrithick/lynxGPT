@@ -63,12 +63,15 @@ export function experience(job) {
 /** "2027-01-20" as "20 Jan 2027". It is a day, not a moment, so no time zone may move it. */
 export const day = (iso) => new Date(iso).toLocaleDateString("en-IN", { dateStyle: "medium", timeZone: "UTC" });
 
-export const posted = (job) =>
-  job.posted_at ? `Posted ${ago(job.posted_at)}` : job.first_seen_at ? `Found ${ago(job.first_seen_at)}` : "";
+/** The site names a day, not an hour, and sometimes only "30+ days ago". */
+export function posted(job) {
+  if (!job.posted_at) return job.first_seen_at ? `Found ${ago(job.first_seen_at)}` : "";
+  const days = Math.floor((Date.now() - Date.parse(job.posted_at)) / 864e5);
+  if (days < 1) return "Posted today";
+  return job.posted_or_older ? `Posted ${days}+ days ago` : `Posted ${ago(job.posted_at)}`;
+}
 
 export function places(job) {
-  const cities = Array.isArray(job.cities) ? job.cities.filter(Boolean) : [];
-  if (!cities.length) return job.location || "";
-  const more = cities.length - 3;
-  return cities.slice(0, 3).join(", ") + (more > 0 ? ` +${more} more` : "");
+  const all = (job.location || "").split("; ");
+  return all.slice(0, 3).join("; ") + (all.length > 3 ? ` +${all.length - 3} more` : "");
 }

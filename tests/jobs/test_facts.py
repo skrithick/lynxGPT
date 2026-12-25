@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from jobs.facts import checked, level_of
+from jobs.facts import checked
 
 
 def fact(key: str, value: object, text: str) -> Any:
@@ -175,40 +175,14 @@ def test_an_industry_needs_a_known_name_and_words_of_the_posting() -> None:
     assert fact("industry", {**said, "quote": "hospitals"}, text) is None  # too little
     assert fact("industry", {**said, "quote": None}, text) is None
     assert fact("industry", "Healthcare", text) is None
-    trade = {"quote": "compliance for a bank client", "name": "Banking & Financial Services"}
-    assert fact("industry", trade, "Trade compliance for a bank client") is None
     named = {"industry": {"quote": "City Hospitals Ltd", "name": "Healthcare"}}
     assert checked(named, ["Join City Hospitals Ltd"], "City Hospitals")["industry"] is None
 
 
-@pytest.mark.parametrize(
-    ("title", "level"),
-    [
-        ("Senior Software Engineer", "Senior"),
-        ("Senior Product Manager", "Senior"),
-        ("Product Manager", None),  # of a thing, not of people
-        ("Assistant Manager - Maintenance", "Manager"),
-        ("Principal Engineer", "Lead or principal"),
-        ("Lead Generation Executive", None),
-        ("Staff Nurse", None),
-        ("Assistant Vice President, Audit", "Vice president"),
-        ("Head of Sales", "Director or above"),
-        ("Head Chef", None),
-        ("CFO", "Director or above"),
-        ("S&C - GN - CFO EV - Treasury - Senior Manager", "Manager"),
-        ("Executive Assistant to the Director", None),
-        ("Graduate Engineer Trainee", "Entry level"),
-        ("Trainee Manager", None),
-        ("Senior Living Advisor", None),
-        ("Software Engineer", None),
-    ],
-)
-def test_level(title: str, level: str | None) -> None:
-    assert level_of(title, intern=False) == level
-
-
-def test_an_intern_is_one_whatever_else_the_title_says() -> None:
-    assert level_of("CFO Intern", intern=True) == "Internship"
+def test_a_name_near_enough_to_a_known_one_is_taken_for_it() -> None:
+    text = "B.E. in Electronics or Electrical Engineering"
+    assert fact("branches", ["Electronics"], text) == ("Electronics & Communication",)
+    assert fact("branches", ["Astrology"], text) is None
 
 
 def test_a_legal_notice_offers_no_leave() -> None:

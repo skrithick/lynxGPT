@@ -329,6 +329,24 @@ def test_an_entry_about_another_posting_is_refused() -> None:
     assert replies("Branch Relationship Manager") == {}
 
 
+def test_the_clean_title_is_cut_out_of_the_sites_and_never_reworded() -> None:
+    raw = "Shift Supervisor_Packing_0412"
+    layout = read(title=raw, h="Shift Supervisor", v="Lead or principal", f=False)
+    assert (layout.title, layout.level) == ("Shift Supervisor", "Lead or principal")
+    assert read(title=raw, h="Night Shift Supervisor", v="boss").title == raw
+    assert read(title=raw, v="boss").level is None
+
+
+def test_the_sites_label_backs_the_job_type_and_little_experience_a_fresher() -> None:
+    blocks = split_blocks(BODY)
+    labelled = Posting("Cook", "Acme", "Pune", blocks, "FULL TIME")
+    reply = json.dumps({"jobs": [entry(jt="full_time", f=True, y0=3, y1=5)]})
+    layout = read_reply(reply, [labelled])[0]
+    assert (layout.job_type, layout.fresher) == ("full_time", False)  # it asks for 3 years
+    assert read(jt="full_time").job_type is None  # nothing says so
+    assert read("Freshers may apply\n- Cook", s="1-2 needs", q="thin", f=True).fresher
+
+
 def test_a_range_may_stand_on_lines_of_its_own() -> None:
     body = "Age\nMinimum: 24\nMaximum: 30\nExperience\nMinimum: 2\nMaximum: 6"
     layout = read(body, s="1-6 needs", q="thin", y0=2, y1=6)
@@ -373,7 +391,7 @@ def test_guessed_facts_are_dropped() -> None:
         jt="full_time",
         p={"quote": "12 LPA", "lo": 1200000, "cur": "INR", "per": "year"},
     )
-    assert layout == Layout(body=read().body, quality="good")
+    assert layout == Layout(body=read().body, quality="good", title="Shift Supervisor")
 
 
 @pytest.mark.parametrize(

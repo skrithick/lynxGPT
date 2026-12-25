@@ -123,6 +123,21 @@ class JobText(Base):
     # the short version of the text, which is dropped when it has one: see `formatter.kept_text`
     key_duties: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     key_needs: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    title: Mapped[str | None] = mapped_column(Text)  # of the job it was read with, made clean
+    level: Mapped[str | None] = mapped_column(Text)  # by that title: one of `titles.LEVELS`
+    fresher: Mapped[bool | None] = mapped_column(Boolean)  # open to people without experience
+
+
+class JobLabel(Base):
+    """What the model made of a short text of jobs: see `labels`. "{}": nothing."""
+
+    __tablename__ = "job_labels"
+    __table_args__ = (Index("ix_job_labels_created", "created_at"),)
+
+    kind: Mapped[str] = mapped_column(Text, primary_key=True)
+    raw: Mapped[str] = mapped_column(Text, primary_key=True)
+    answer: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(TS)
 
 
 class Job(RecordMixin, Base):
@@ -153,7 +168,8 @@ class Job(RecordMixin, Base):
     salary_max: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     salary_currency: Mapped[str | None] = mapped_column(Text)
     salary_period: Mapped[str | None] = mapped_column(Text)
-    posted_at: Mapped[datetime | None] = mapped_column(TS)
+    # when it was posted, in the site's own words of the day it was first seen: see `labels`
+    posted_text: Mapped[str | None] = mapped_column(Text)
     miss_count: Mapped[int] = mapped_column(SmallInteger, server_default="0")
 
 
@@ -180,7 +196,7 @@ JOBS = RecordType(
         "ats_id", "title", "company", "url", "location", "remote", "job_type", "experience_level",
         "salary_min", "salary_max", "salary_currency", "salary_period", "text_hash",
     ),
-    fill_once=("posted_at",),
+    fill_once=("posted_text",),
     normalize=_normalize,
     embed_text=lambda job: str(job["title"]),  # jobs are not embedded
     keep_known=("text_hash", "no_text"),

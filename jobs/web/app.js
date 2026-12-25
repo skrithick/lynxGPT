@@ -21,7 +21,7 @@ const FLAGS = [
 const LINK_KEYS = ["location", "remote", "experience_level", "country", "posted_after", "site"];
 const VALUE_KEYS = ["fresher", ...SELECTS, ...FLAGS.map(([key]) => key), ...LINK_KEYS];
 const FACETS = [
-  ["city", "City"], ["work_mode", "Work mode"], ["job_type", "Job type"],
+  ["city", "Location"], ["work_mode", "Work mode"], ["job_type", "Job type"],
   ["level", "Level"], ["category", "Category"], ["industry", "Industry"], ["company", "Company"],
   ["degree", "Degree asked for"], ["branch", "Branch"], ["grad_year", "Passing-out year"],
   ["shift", "Shift"], ["benefits", "Benefits"],
@@ -397,7 +397,7 @@ function renderFacets() {
   if (focused) [...box.querySelectorAll("input")].find((i) => i.dataset.facet === focused)?.focus();
   const chosen = p.getAll("city");
   $("#add-city").replaceChildren(
-    el("option", { value: "" }, chosen.length ? "Another city" : "City"),
+    el("option", { value: "" }, chosen.length ? "Another location" : "Location"),
     ...(facets.city ?? []).filter(([city]) => !chosen.includes(city))
       .map(([city, n]) => el("option", { value: city }, `${city} (${count(n)})`)));
   $("#add-city").classList.toggle("selected", chosen.length > 0);
@@ -659,12 +659,10 @@ async function showJob(id) {
 }
 
 function renderJob(job) {
-  const cities = (job.cities ?? []).join(", ");
   const facts = [
     ["Salary", salary(job)],
-    ["Experience", experience(job) || job.experience_level || (job.fresher && "Freshers welcome")],
-    ["Where", cities || job.location],
-    ["Office", cities && job.location && !job.cities.includes(job.location) ? job.location : ""],
+    ["Experience", experience(job) || (job.fresher && "Freshers welcome")],
+    ["Location", job.location],
     ["Work mode", job.work_mode ? label(job.work_mode) : job.remote ? "Remote" : ""],
     ["Job type", job.job_type && label(job.job_type)],
     ["Shift", job.shift && label(job.shift)],
@@ -680,7 +678,6 @@ function renderJob(job) {
     ["Interview", job.walk_in && "Walk-in"],
     ["Open to", job.women && "Women only or preferred"],
     ["Apply by", job.closes_on && day(job.closes_on)],
-    ["Openings", job.openings > 1 ? count(job.openings) : ""],
   ].filter(([, value]) => value);
 
   const skills = (job.skills ?? []).map((skill) => {

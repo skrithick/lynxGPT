@@ -35,7 +35,8 @@ class Job(BaseModel):
     salary_max: int | float | None
     salary_currency: str | None
     salary_period: str | None
-    posted_at: str | None
+    posted_at: str | None  # midnight of the day
+    posted_or_older: bool  # the site only says "30+ days ago"
     remote: bool
     country: str
     url: str
@@ -50,7 +51,6 @@ class Job(BaseModel):
     skills: list[str]
     summary: str | None
     fresher: bool
-    openings: int
     closes_on: str | None  # the last day to apply
     industry: str | None
 

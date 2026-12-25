@@ -6,7 +6,8 @@ from __future__ import annotations
 import asyncio
 
 from jobs.claude_queue import ask_and_collect
-from jobs.formatter import format_pending
+from jobs.formatter import format_pending, slots
+from jobs.labels import label_new
 from jobs.pipeline import scrape
 from jobs.settings import JobSettings
 from jobs.store import prune
@@ -35,6 +36,9 @@ async def work(deps: Deps, settings: JobSettings) -> None:
         return False
 
     async def format_new() -> bool:
+        parallel = slots(settings, deps.settings)
+        if (await label_new(deps.db, deps.llm, deps.clock, parallel=parallel)).stopped_by:
+            return True
         done = await format_pending(
             deps.db, deps.llm, settings, deps.clock, llm_settings=deps.settings
         )

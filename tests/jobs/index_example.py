@@ -8,11 +8,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from jobs.index import JobSource, record_row, save_texts
+from jobs.index import JobSource, record_row, save_labels, save_texts
 from jobs.query import FILTERS
 from jobs.query import JOBS as LOCAL
 from lynxlib.core.clock import SystemClock
-from lynxlib.documents import digest
+from lynxlib.documents import canonical_city, digest
 from lynxlib.search.local import LocalIndex, LocalPage, search
 from lynxlib.search.local_sync import LocalStore, micros
 
@@ -21,7 +21,15 @@ _count = itertools.count()
 FACTS = (
     "degree", "branches", "benefits", "shift", "travel", "relocation", "cgpa_min", "marks_min",
     "grad_years", "walk_in", "women", "closes_on", "industry", "key_duties", "key_needs",
+    "title", "level", "fresher",
 )  # fmt: skip
+
+STATES = {
+    "Bengaluru": "Karnataka", "Chennai": "Tamil Nadu", "Coimbatore": "Tamil Nadu",
+    "Delhi": "Delhi", "Gurugram": "Haryana", "Hyderabad": "Telangana", "Jaipur": "Rajasthan",
+    "Kochi": "Kerala", "Kolkata": "West Bengal", "Mumbai": "Maharashtra", "Noida": "Uttar Pradesh",
+    "Pune": "Maharashtra", "Surat": "Gujarat", "Vadodara": "Gujarat",
+}  # fmt: skip
 
 
 def job(
@@ -35,7 +43,7 @@ def job(
         "body": f"## About\n\nText {next(_count)}", "employer": None, "summary": "", "skills": [],
         "category": "Software", "education": None, "said_type": None, "work_mode": None,
         "exp": (None, None), "said_pay": (None, None, None, None), "quality": "good",
-        **dict.fromkeys(FACTS),
+        **dict.fromkeys(FACTS), "title": title,
     }  # fmt: skip
     text.update({k: over.pop(k) for k in list(over) if k in text})
     row = {
@@ -43,8 +51,8 @@ def job(
         "company": company,
         "title": title, "url": f"https://jobs.example.com/{id}", "location": location,
         "remote": False, "job_type": None, "experience_level": None, "salary_min": None,
-        "salary_max": None, "salary_currency": None, "salary_period": None, "posted_at": at,
-        "first_seen_at": at, "active": True,
+        "salary_max": None, "salary_currency": None, "salary_period": None,
+        "posted_text": at.date().isoformat(), "first_seen_at": at, "active": True,
     }  # fmt: skip
     assert not set(over) - set(row), over
     row.update(over)
@@ -60,12 +68,21 @@ def job(
     return SimpleNamespace(**row)
 
 
+def place(location: str) -> list[list[str]]:
+    """The places the model would read in a location of these tests."""
+    city = canonical_city(location.partition(",")[0])
+    return [[city, STATES[city]]] if city else []
+
+
 def build(path: Path, jobs: list[Any]) -> LocalIndex:
     building = path.with_name(f"{path.stem}-1.building")
     store = LocalStore(building, LOCAL, JobSource(), building=True)
     store.save([record_row(j) for j in jobs])
     texts = {j.text[0]: j.text for j in jobs if j.text}
     save_texts(store, [(t[0], micros(t[1]), *t[2:]) for t in texts.values()])
+    dates, locations = {j.posted_text for j in jobs}, {j.location for j in jobs if j.location}
+    save_labels(store, [("posted", raw, {"date": raw}) for raw in dates])
+    save_labels(store, [("location", raw, {"places": place(raw)}) for raw in locations])
     store.finish(NOW, changed=True)
     store.close()
     building.rename(building.with_suffix(".sqlite"))

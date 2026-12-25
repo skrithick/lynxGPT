@@ -10,10 +10,11 @@ from typing import Any
 
 import pytest
 from sqlalchemy import insert, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from jobs import formatter
 from jobs.formatter import format_pending
-from jobs.models import Job, JobText
+from jobs.models import Job, JobLabel, JobText
 from jobs.settings import JobSettings
 from lynxlib.core.clock import FixedClock
 from lynxlib.core.errors import LLMCallError, LLMQuotaError
@@ -62,10 +63,15 @@ def answer(entries: Entries, finish: str = "stop") -> LLMResponse:
 
 async def add(db: Database, *names: str, **job: Any) -> None:
     """One text and one job for each name; the first is the newest."""
+    days = [
+        {"kind": "posted", "raw": f"{n} days ago", "answer": {"days": n}, "created_at": BEFORE}
+        for n in range(len(names))
+    ]
     async with db.session() as s, s.begin():
         site = await s.scalar(
             insert(Site).values(slug=names[0], name="Acme", url="https://a.in").returning(Site.id)
         )
+        await s.execute(pg_insert(JobLabel).values(days).on_conflict_do_nothing())
         for n, name in enumerate(names):
             body = f"Bake bread {name}\n- 2 years at an oven\n- Rs. 20,000 per month"
             await s.execute(insert(JobText).values(hash=name, body=body))
@@ -73,7 +79,7 @@ async def add(db: Database, *names: str, **job: Any) -> None:
                 "id": name, "site_id": site, "text_hash": name, "title": name, "company": "Acme",
                 "url": f"https://a.in/{name}", "content_hash": "x", "first_seen_at": BEFORE,
                 "last_seen_at": BEFORE, "updated_at": BEFORE,
-                "posted_at": BEFORE - timedelta(hours=n), **job,
+                "posted_text": f"{n} days ago", **job,
             }  # fmt: skip
             await s.execute(insert(Job).values(**row))
 
@@ -125,10 +131,10 @@ async def test_every_fact_is_stored_and_of_the_raw_text_only_its_hash(db: Databa
     assert raw not in row.body
 
 
-async def test_a_text_is_dropped_unless_it_is_still_read(db: Database) -> None:
+async def test_the_full_text_is_kept_only_without_key_points(db: Database) -> None:
     long = "Bake bread every day\n- Clean the oven\n- Pack the orders"
     lines = {"years": "3 years at an oven", "none": "Good with people"}
-    lines |= {"fresher": "Freshers are welcome", "bare": "Good with people"}
+    lines |= {"bare": "Good with people"}
     await add(db, *lines)
     async with db.session() as s, s.begin():
         for name, line in lines.items():
@@ -142,14 +148,30 @@ async def test_a_text_is_dropped_unless_it_is_still_read(db: Database) -> None:
         if "years" in entries:
             entries["years"].update(y0=3)
 
-    assert (await run(db, Model(edit))).done == 4
+    assert (await run(db, Model(edit))).done == 3
     stored = await texts(db)
-    assert {name for name, row in stored.items() if row.body} == {"fresher", "bare"}
+    assert {name for name, row in stored.items() if row.body} == {"bare"}
     assert stored["years"].key_duties == ["Bake bread", "Clean the oven", "Pack the orders"]
     assert stored["years"].experience_min == 3
     async with db.session() as s, s.begin():  # one without its text is not sent
         await s.execute(update(JobText).values(state="pending"))
-    assert (await run(db, Model(edit))).done == 2
+    assert (await run(db, Model(edit))).done == 1
+
+
+async def test_the_model_sees_what_the_site_says_and_gives_title_and_level(db: Database) -> None:
+    await add(db, "Senior Baker - Pune", job_type="FULL_TIME", experience_level="2-4 years",
+              salary_min=300000, salary_max=400000, salary_period="year")  # fmt: skip
+
+    def edit(titles: list[str], entries: Entries) -> None:
+        entries[titles[0]].update(h="Senior Baker", v="Senior", f=False, jt="full_time")
+
+    llm = Model(edit)
+    assert (await run(db, llm)).done == 1
+    header = re.findall(r"^===.*", llm.calls[0].messages[1].content, re.M)[0]
+    assert "FULL TIME; 2-4 years; INR 300000-400000 a year" in header
+    (row,) = (await texts(db)).values()
+    assert (row.title, row.level, row.fresher) == ("Senior Baker", "Senior", False)
+    assert row.job_type == "full_time"
 
 
 def one_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:

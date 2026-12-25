@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from jobs.normalize import CleanJob, body_of, clean_record, is_clickbait
+from jobs.normalize import CleanJob, body_of, clean_record, is_clickbait, posted_words
 from lynxlib.records.record import InvalidRecord
 
 NOW = datetime(2026, 12, 23, tzinfo=UTC)
@@ -67,6 +67,23 @@ def test_identity_survives_a_new_url_and_hashes_see_real_changes_only() -> None:
     assert moved.content_hash != old.content_hash
     later = clean(posted_date=str((NOW - timedelta(days=1)).date()))
     assert later.content_hash == old.content_hash
+
+
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        ("Posted  30+ Days Ago", "Posted 30+ Days Ago"),
+        ("2026-12-01T10:15:30.123Z", "2026-12-01"),
+        ("2026-12-01 10:15", "2026-12-01"),
+        (1796083200000, "2026-12-01"),
+        ("1796083200", "2026-12-01"),
+        ("07/12/2026", "07/12/2026"),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_a_posting_date_stays_in_the_sites_words(given: object, kept: str | None) -> None:
+    assert posted_words(given) == kept
 
 
 def test_what_postgres_cannot_store_is_removed() -> None:

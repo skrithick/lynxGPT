@@ -65,7 +65,7 @@ Space Grotesk for titles, Inter for reading and labels, no monospace anywhere.
 - **Band**: each page has one dark block, for what matters most there: the promise when signing in, the open job's
   title and pay, "Ask about NIT Trichy", the counts on the admin page. Never two on one screen.
 - **Search and filters**: the search field with its button, and below it a row of pills that wraps when it must:
-  Freshers, City, Experience, Minimum pay, Any date, CGPA, Closing, More filters. More filters has a group for each
+  Freshers, Location, Experience, Minimum pay, Any date, CGPA, Closing, More filters. More filters has a group for each
   list (level, industry, degree and so on), and "Also" for the yes-or-no ones; a group without jobs is left out. A set one is filled. Chosen cities, companies and the like are chips below.
 - **Jobs**: the list on the left, the open job on the right; each scrolls on its own. The first job is
   open until one is chosen. Under 1001 px there is only the list, and a job opens as a side sheet.

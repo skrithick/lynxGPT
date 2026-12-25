@@ -27,7 +27,7 @@ Each is `uv run lynx jobs <command>`.
 | --- | --- |
 | `worker` | everything, for ever: scrapes boards as they come due, formats new texts, asks Claude about the sites an admin sent, mails digests |
 | `scrape [--board SLUG]... [--limit N]` | one pass over the due (or named) boards |
-| `format [--limit N]` | formats new texts; stops when the day's model quota is used up |
+| `format [--limit N]` | has the model read new places, employers, titles and dates (all of them, whatever the limit), then new texts; stops when the day's model quota is used up |
 | `claude-list`, `claude-send`, `claude-run` | see and allow the sites that need a scraper, as on the admin page; ask Claude and take in its answers now |
 | `index [--rebuild]` | updates the search index now; the server does so every minute |
 | `status` | counts, the last day's runs, model calls and tokens, the database's size |
@@ -41,7 +41,7 @@ setting or board name; 3 model calls are off or have no key.
 ## How it works
 
 ```text
-boards.csv → sites → tiers → clean → Postgres (jobs, job_texts) → local SQLite index → search
+boards.csv → sites → tiers → clean → Postgres → model (job_labels, job_texts) → local SQLite index → search
 ```
 
 ### Scraping
@@ -114,25 +114,49 @@ other issues or pull requests.
 | --- | --- |
 | `jobs`, `job_changes` | posting as its board lists it; what changed in it |
 | `job_texts` | distinct description, with what the model read in it |
+| `job_labels` | distinct wording of a place, an employer, a title or a posting date, with what the model made of it |
 | `job_sites` | what the app keeps about a site: platform, last method, its state with Claude |
 
 Sites, script versions, runs, review items, accounts and saved searches are in the library's
 tables. Supabase's free plan ends at 500 MB, so there are no search indexes or embeddings in
-Postgres, a text is dropped once it is formatted (its hash stays, to notice changes; about 5% are kept,
-which have no key points or tell the search the experience asked for), and removed jobs go after 30 days.
+Postgres, a text is dropped once it is formatted (its hash stays, to notice changes; those without key
+points are kept, as the page shows them), and removed jobs go after 30 days.
+
+### What the model decides
+
+Whatever takes judgement is left to the model, not to rules: sites have too many ways to say a thing. The
+code only copies, counts, and drops an answer that the posting does not bear out. **Do not add a list of
+words to read a fact with: change the prompt.**
+
+| Of a job | Comes from |
+| --- | --- |
+| summary, key points, category, skills, experience, freshers, job type, work mode, salary, degree, branches and the other filters | the model, from the text and the site's own fields (`jobs/layout.py`) |
+| title and level | the model, which only cuts the site's title: from the text's call, or from `job_labels` when there is no text or several titles share one |
+| location and cities | the model: "Bengaluru, Karnataka; Delhi", "India" when no place is named (`jobs/labels.py`) |
+| company | the model's spelling of the site's name; when a site only has a code, the name most of its texts give |
+| date of posting | the model, from the site's words, whatever they are: a day, a number of days ago, "30+" as "or more", or none. Only a computer's time stamp is cut to its day before |
+| link, when first seen, whether still listed, similar jobs | code |
+
+Each wording is asked for once, up to 60 in a call, and kept in `job_labels`. One without a usable answer
+is asked for again in a smaller call, then kept as "not read", and the site's own wording is shown.
+A salary the model did not give falls back to the site's own field. One rule about dates is left in the
+code: a posting whose date is plainly over a year old is not stored (`JOBS_MAX_AGE_DAYS`), as the model
+is not asked while scraping.
+
+Postings are one job when the employer, clean title, text and place are all the same.
 
 ### Formatting
 
 Up to 40 texts go in a call, each once: free quotas count calls, not texts. A slower model needs smaller
 batches (`JOBS_LLM_BATCH_JOBS`). The model says which numbered block belongs under which
 heading and names the facts; the code builds the text from the original words, and drops a salary
-or experience whose numbers are not in it. Jobs not yet formatted can be searched meanwhile.
+or experience whose numbers are not in it. **A job is not shown before its text was read**, so after a
+scrape from nothing the pages fill up as the formatting goes. Jobs without any text are shown at once.
 
 The facts behind most filters (degree, branch, shift, benefits, closing date and so on) come from this step
 too, and stay empty until then. The prompt in `jobs/layout.py` says when each may be given; `jobs/facts.py`
 then drops every one that the posting has no words for; an industry has to come with a quote. Empty means "it does not say". An employer's
-industry is the one that two thirds of its texts agree on. Only `level` (from the title) and
-`salary_shown` need no model.
+industry is the one that two thirds of its texts agree on.
 
 The model also writes up to 6 key points on the work and 7 on what is asked for (`key_duties`,
 `key_needs`), which a job's page shows before the full text. `jobs/points.py` keeps a point only when
@@ -207,7 +231,12 @@ things or to watch usage. Stop the worker first: it does every step by itself.
 - The hand-over to Claude was tested with a stand-in for GitHub only.
 - The Docker image was never built, and nothing ran on ARM64.
 - Reading every board once gives some 79,000 texts to format: days on the free quota. Until a text is
-  formatted, its skills cannot be searched.
+  formatted, its job is not shown.
+- Titles of banks keep some product names ("Relationship Manager - Tractors and Farm Equipments (TFE)"),
+  and codes that are the whole title ("CSS") stay.
+- A posting that asks a PhD for 0 years and others for more is read as "0 years" (12 of 89,578 texts).
+  A date in numbers alone that fits both orders ("03/11/2026") can be read either way.
+- `job_labels` is never cleared. It takes a few MB.
 - About half of Kotak's jobs and most of Fortis, Startek, Aster and Havells have no text at the source.
 - TCS is not listed: it refuses plain requests and headless browsers. iCIMS, TurboHire, TalentBrew and
   Zoho Recruit have no adapter. SuccessFactors sites are not recognised by their URL: name the

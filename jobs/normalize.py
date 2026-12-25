@@ -6,7 +6,7 @@ import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import partial
 from typing import Any
@@ -23,7 +23,7 @@ from lynxlib.documents import (
     strip_contacts,
     to_blocks,
 )
-from lynxlib.documents.text import storable
+from lynxlib.documents.text import squash, storable
 from lynxlib.fetch import canonical_url
 from lynxlib.records.record import InvalidRecord
 
@@ -94,8 +94,8 @@ class CleanJob:
     salary_max: Decimal | None
     salary_currency: str | None
     salary_period: str | None
-    posted_at: datetime | None
-    content_hash: str  # of everything above but the id and the posting date
+    posted_text: str | None  # in the site's words
+    content_hash: str  # of everything above but the id and the posting words
     text_hash: str | None
     body: str | None  # None: the board sent no text, so any stored one stays
     no_text: bool = False  # its page was read and is empty
@@ -123,6 +123,19 @@ def body_of(description: object) -> str | None:
 def _field(raw: Mapping[str, Any], key: str) -> str | None:
     text = clean_text(raw.get(key))
     return storable(text)[:MAX_FIELD_CHARS].strip() or None if text else None
+
+
+_MOMENT = re.compile(r"(\d{4}-\d\d-\d\d)[T ]\d\d:\d\d")
+
+
+def posted_words(value: object) -> str | None:
+    """When a job was posted, as the site says it. Of a computer's time stamp only the day stays:
+    the model reads every wording once, and with the seconds no two would be the same."""
+    text = squash(storable(clean_text(value) or ""))[:100]
+    if text.isdecimal() and len(text) in (10, 13):  # seconds or milliseconds since 1970
+        return datetime.fromtimestamp(int(text[:10]), UTC).date().isoformat()
+    moment = _MOMENT.match(text)
+    return moment[1] if moment else text or None
 
 
 def clean_record(
@@ -156,6 +169,7 @@ def clean_record(
         raise InvalidRecord("not_india")
     if country is None and location:
         raise InvalidRecord("unknown_place")
+    # Only to leave out what is far too old; the day that is shown is the model's reading.
     posted_at = parse_posted(clean_text(raw.get("posted_date")), now)
     if posted_at is not None and now - posted_at > timedelta(days=max_age_days):
         raise InvalidRecord("stale")
@@ -180,7 +194,7 @@ def clean_record(
         # the board's own id outlives a change of URL
         id=digest(f"{board_key}:{ats_id}" if ats_id else url),
         **kept,
-        posted_at=posted_at,
+        posted_text=posted_words(raw.get("posted_date")),
         content_hash=digest(json.dumps(kept, sort_keys=True, default=str)),
         text_hash=digest(body) if body else None,
         no_text=raw.get("description") == "",

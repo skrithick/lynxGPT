@@ -1,6 +1,6 @@
 # Handoff: the Jobs app, the shared pages and the NITT page
 
-State on 2026-12-25. It covers everything that the branch `jobs-app` added to `main`, and the fix after it. How things
+State on 2026-12-26. It covers everything that the branch `jobs-app` added to `main`, and the fix after it. How things
 work is in `docs/`; this file says what changed, why, and what is still open.
 
 ## Read this first
@@ -8,8 +8,9 @@ work is in `docs/`; this file says what changed, why, and what is still open.
 1. **Merged into `main`, and nothing runs on a server yet.** Everything works on a developer's machine only.
 2. **Migration 0004 is new** (12 tables). `uv run lynx db upgrade` applies it. It touches no NITT table.
    **0005** adds 13 columns to `job_texts` for the filters below. **0006** adds two for the
-   key points. **0007** widens the vectors for Voyage AI, and changes nothing the Jobs app uses. All
-   must be applied before this code runs. Take 0008 for the next one.
+   key points. **0007** widens the vectors for Voyage AI, and changes nothing the Jobs app uses. **0008** adds
+   `job_labels` and three columns, and turns `jobs.posted_at` into `posted_text`: it rewrites that table, so
+   run it on an emptied or small one. All must be applied before this code runs. Take 0009 for the next one.
 3. **`uv sync` is needed:** one new dependency, `tldextract`. The Jobs app also needs
    `uv run playwright install chromium`.
 4. **Run one worker only, anywhere.** `lynx jobs worker` starts on all 2,031 boards, on all formatting and
@@ -87,7 +88,7 @@ uv run python server.py             # http://127.0.0.1:8000
   not in it. Calls are spread over all keys and models.
 - **Search (`index.py`, `query.py`).** A local SQLite file, refreshed every minute, answers in 3 to 8 ms at
   over 90,000 results, with facets, spelling, suggestions, and phrases that set filters ("remote java
-  pune"). Postings with the same text show as one. No embeddings, by the owner's decision.
+  pune"). Postings with the same employer, title, text and place show as one. No embeddings, by the owner's decision.
 - **Trackers (`trackers.py`).** Saved searches with a daily email, when SMTP is set up.
 - **Worker, commands, API.** `worker`, `scrape`, `format`, `claude-list`, `claude-send`, `claude-run`, `index`,
   `status`, `import`, `discover`, `prune`. The routes follow `docs/jobs-api.md` and need sign-in; that
@@ -203,14 +204,27 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
   the model never sees it. And what is optional in the schema gets skipped, so years, job type, work mode, branches,
   benefits and industry are asked for each time, with "none" or -1 as an answer.
 
+### The model decides, not rules (migration 0008)
+
+- The owner's rule: where many conditions would be needed, the model decides. Before, places, employers, titles, the level,
+  posting dates, freshers, and partly job type and work mode came from lists of words in the code. Those are gone.
+  The table in "What the model decides" of `docs/jobs.md` says what comes from where now.
+- "Where" and "Office" on a job's page are one "Location"; the "Openings" line is gone. "Posted 30+ days ago" is
+  shown as that, not as 30 days.
+- Jobs whose text was not formatted yet are hidden.
+- Tried on 2026-12-26 with `nemotron-3.5-super-120b-a12b` on texts that were not formatted yet, saving nothing: 120
+  postings, 360 places, 120 titles, 60 employers, 99 dates. In the last round of each, all were answered and every
+  posting was usable. The answers were read by hand, not measured against a key.
+- A full load needs some 520 more calls than before, for about 30,000 short texts.
+
 ### Database (migration 0004)
 
 - The app's: `jobs`, `job_changes`, `job_texts`, `job_sites`.
 - The library's, for all apps: `sites`, `scraper_versions`, `scrape_runs`, `review_items`, `users`, `sessions`,
   `saved_searches`, `digest_log`.
 - All with row level security. A description is stored once, however many jobs share it, and its text is
-  dropped once it is formatted: the hash, the key points and the facts stay. `formatter.kept_text` says which few are
-  kept. So a formatted text cannot be formatted again without its raw text; those of 2026-12-25 are in
+  dropped once it is formatted: the hash, the key points and the facts stay. Only a text without key
+  points is kept. So a formatted text cannot be formatted again without its raw text; those of 2026-12-25 are in
   `data/backup/raw-texts-2026-12-25.db` on the machine that ran it, not in the repository.
 - On 2026-12-26 about 30,600 texts are formatted and 59,000 wait; the database has 416 MB. Postgres keeps long texts
   apart, and the room they leave cannot hold key points, so it still grows, by about 1 MB for each 1,000 formatted: all
@@ -245,7 +259,7 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
 
 ## Known problems
 
-- Without formatting, skills cannot be searched: search covers titles, employers and places.
+- Until its text is formatted a job is not shown, so the pages start nearly empty after a scrape from nothing.
 - A scrape from nothing took at least 1 h 45 min on 2026-12-25; 65 to 80 minutes were expected from the measured
   paces, and why it took longer was not looked into. Two groups of servers decide it: Accenture, 17,800 jobs at 5 a second, and the 242 companies on Workday's
   wd1, 10,600 requests at about 3 a second. The rest should be done after some 35 minutes. A scrape on top

@@ -51,7 +51,7 @@ _BRANCH = _words({
     r"|\bmachine learning|(?-i:\bAI\b|\bML\b)",
     "Electronics & Communication": r"\belectronics?\b|\btele-?com|\bcommunications?\b"
     r"|(?-i:\bECE?\b|\bENTC\b|\bE&TC\b|\bE&C\b|\bVLSI\b)",
-    "Electrical": r"\belectrical\b|(?-i:\bEEE?\b)",
+    "Electrical": r"\belectrical|(?-i:\bEEE?\b)",
     "Instrumentation": r"\binstrumentation\b",
     "Mechanical": r"\bmechanical\b|\bmechatronics\b|(?-i:\bMECH\b|\bMech\b)",
     "Automobile": r"\bautomo(?:bile|tive)\b",
@@ -75,10 +75,8 @@ _BRANCH = _words({
     "Any engineering": r"\bengineering\b|\bb\.?\s?tech|(?-i:\bB\.?E\b)",
 })  # fmt: skip
 _BENEFIT = _words({
-    "Health insurance": r"\b(?:health|medical)\b.{0,40}(?:insurance|cover|benefit|plan)|\bmediclaim"
-    r"|\bhealth[\s-]?care\b|(?-i:\bGMC\b)|\binsurance\b.{0,40}\b(?:health|medical)",
-    "Life or accident insurance": r"\b(?:life|accident\w*|term)\b.{0,25}insurance"
-    r"|(?-i:\bGPA\b|\bGTL\b)|insurance\b.{0,40}\b(?:life|accident)",
+    "Health insurance": r"\bhealth|\bmedical\b|\bmediclaim|\bdental\b|(?-i:\bGMC\b)",
+    "Life or accident insurance": r"\b(?:life|accident\w*|term)\b|(?-i:\bGPA\b|\bGTL\b|\bAD&D)",
     "Bonus": r"\bbonus|\bincentives?\b|\bvariable pay|\bprofit[\s-]sharing|\bcommissions?\b",
     "Company stock": r"\bes[op]ps?\b|\bstock|\brsus?\b|\bshares?\b|\bequity\b",
     "Retirement savings": r"\bprovident|\bgratuity|\bretir|\bpension|(?-i:\bE?PF\b|\bNPS\b)|\b401",
@@ -95,10 +93,10 @@ _STUDIES = re.compile(
 
 _HOURS = r"\d\s*(?:[ap]\.?m\b|:\d\d|hrs)"
 _SHIFT = _words({
-    "day": rf"\bshift|{_HOURS}",
+    "day": rf"\bshift|\b(?:business|office|working) hours|{_HOURS}",
     "evening": rf"\bevening|\bafternoon|(?:\bsecond|\b2nd) shift|{_HOURS}",
     "night": rf"\bnight|\bgraveyard|(?:\bthird|\b3rd) shift|{_HOURS}"
-    r"|\b(?:us|uk|est|pst)\b.{0,20}\bshift|\bshift.{0,20}\b(?:us|est|pst)\b",
+    r"|\b(?:us|uk|est|pst|new york)\b.{0,20}\b(?:shift|hours)|\bshift.{0,20}\b(?:us|est|pst)\b",
     "rotating": r"\brotat(?:ing|ional)|\bshifts?\b.{0,30}\brotat|\brotat.{0,20}\bshift"
     r"|24\s?(?:[x*/]|hours)\s?7",
 })  # fmt: skip
@@ -204,8 +202,6 @@ def _industry(value: object, text: str, employer: str) -> str | None:
     quote = value.get("quote") if isinstance(value, dict) else None
     if not isinstance(value, dict) or not isinstance(quote, str):
         return None
-    if re.search(r"\bclients?\b", quote, re.I):  # then it may be theirs
-        return None
     words = re.findall(r"\w+", quote.casefold())
     said = " ".join(re.findall(r"\w+", text.casefold()))
     own = set(re.findall(r"\w+", employer.casefold()))
@@ -225,7 +221,10 @@ def _names_degree(line: str) -> bool:
 def _backed(
     given: object, patterns: Mapping[str, re.Pattern[str]], text: str
 ) -> tuple[str, ...] | None:
-    named = {x for x in given if isinstance(x, str)} if isinstance(given, list) else set()
+    said = [x for x in given if isinstance(x, str)] if isinstance(given, list) else []
+    # "Electronics" is near enough to "Electronics & Communication".
+    named = {x for x in said if x in patterns}
+    named |= {n for x in said if x not in patterns for n, p in patterns.items() if p.search(x)}
     return tuple(x for x, p in patterns.items() if x in named and p.search(text)) or None
 
 
@@ -301,66 +300,3 @@ def _dates(text: str) -> set[date]:
         elif b > 12:
             add(m[3], a, m[2])
     return found
-
-
-# --- what a title says ----------------------------------------------------------------------------
-
-LEVELS = (
-    "Internship", "Entry level", "Senior", "Lead or principal", "Manager", "Vice president",
-    "Director or above",
-)  # fmt: skip
-# "Executive Assistant to the Director" is no director.
-_FOR_ANOTHER = re.compile(
-    r"\b(?:assistant|secretary|associate|support|ea|pa) (?:to|for)\b|\boffice of\b", re.I
-)
-_VICE_PRESIDENT = re.compile(r"\b(?:[as]?vp|evp)\b|\bvice[\s-]*president", re.I)
-_DIRECTOR = re.compile(
-    r"\bdirector\b|\bhead\b(?!\s*(?:nurse|chef|cook|cashier|teller|waiter|house|count|constable|office))"
-    r"|\bchief \w+(?: \w+)? officer\b|^\W*(?-i:C[EFTOI]O)\b|(?<!vice )(?<!vice-)\bpresident\b",
-    re.I,
-)
-_MANAGER = re.compile(r"\b(?:manager|mgr)\b", re.I)
-# They manage a thing or a client, not always people.
-_OF_THINGS = re.compile(
-    r"\b(?:products?|projects?|program(?:me)?s?|accounts?|relationships?|cases?|community|category"
-    r"|property|brand|territory|portfolio|customer|client|success|engagement|partner(?:ship)?|campaign"
-    r"|alliances?|channel|media|events?|content|release|test|contracts?|sales|wealth|configuration"
-    r"|change|incident|problem|development|field|area|lease|data|service|delivery|collections?)"
-    r"\s+(?:manager|mgr)\b",
-    re.I,
-)
-_LEAD = re.compile(
-    r"\blead\b(?!\s*(?:gen|time|qualif|manage|conver|nurtur|sourc|research|acqui|auditor))"
-    r"|\bteam leader\b|\bprincipal\b(?!\s*(?:secretary|of school))"
-    r"|\bstaff (?:\w+ ){0,2}(?:engineer|scientist|developer|designer|architect)\b",
-    re.I,
-)
-_SENIOR = re.compile(r"\b(?:senior|snr|sr)\b(?!\s*(?:living|citizen|secondary|care|school))", re.I)
-_ENTRY = re.compile(
-    r"\b(?:junior|jr|trainee|apprentice|fresher|entry[\s-]level)s?\b"
-    r"|\bgraduate (?:engineer|trainee|analyst|apprentice)",
-    re.I,
-)
-
-
-def level_of(title: str, *, intern: bool) -> str | None:
-    """How senior a job is, only where its title says so."""
-    title = title.replace("_", " ")
-    if intern:
-        return "Internship"
-    if _FOR_ANOTHER.search(title):
-        return None
-    entry = bool(_ENTRY.search(title))
-    if _VICE_PRESIDENT.search(title):
-        level = "Vice president"
-    elif _DIRECTOR.search(title):
-        level = "Director or above"
-    elif _MANAGER.search(title) and not _OF_THINGS.search(title):
-        level = "Manager"
-    elif _LEAD.search(title):
-        level = "Lead or principal"
-    elif _SENIOR.search(title):
-        level = "Senior"
-    else:
-        return "Entry level" if entry else None
-    return None if entry else level  # "Trainee Manager" is not one yet

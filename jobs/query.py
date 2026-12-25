@@ -12,7 +12,8 @@ from collections.abc import Callable, Mapping
 from datetime import timedelta, timezone
 from typing import Any
 
-from jobs.facts import DEGREES, LEVELS, SHIFTS
+from jobs.facts import DEGREES, SHIFTS
+from jobs.titles import LEVELS
 from lynxlib.core.errors import NotFound
 from lynxlib.documents import canonical_city
 from lynxlib.documents.places import CITY_NAMES
@@ -150,25 +151,6 @@ WORDS = Vocabulary(
     numbers=((_YEARS, "exp"),),
 )
 
-# Skills looked for in a text the model has not read yet. Words with an everyday meaning are left
-# out ("go", "excel", "spring"), and the model's own list replaces these.
-_SKILLS = """Java|Python|JavaScript|TypeScript|C++|C#|.NET|PHP|Ruby on Rails|Golang|Kotlin|Scala|
-Perl|MATLAB|SQL|PL/SQL|MySQL|PostgreSQL|MongoDB|Oracle Database|SQL Server|Redis|Cassandra|
-Elasticsearch|React|Angular|Vue.js|Node.js|Next.js|jQuery|HTML|CSS|Django|Flask|FastAPI|
-Spring Boot|Hibernate|Microservices|REST API|GraphQL|Kafka|RabbitMQ|AWS|Azure|Google Cloud|GCP|
-Docker|Kubernetes|Terraform|Ansible|Jenkins|CI/CD|Git|Linux|DevOps|Selenium|JUnit|Postman|JIRA|
-Agile|Scrum|Machine Learning|Deep Learning|NLP|Computer Vision|TensorFlow|PyTorch|Pandas|NumPy|
-Generative AI|LLM|Apache Spark|PySpark|Hadoop|Hive|Airflow|Snowflake|Databricks|ETL|Data Modeling|
-Power BI|Tableau|Looker|Microsoft Excel|MS Excel|Android|iOS|Flutter|React Native|Salesforce|
-ServiceNow|Workday|SAP|SAP ABAP|SAP FICO|SAP MM|SAP SD|SAP HANA|AutoCAD|SolidWorks|CATIA|ANSYS|
-Revit|PLC|SCADA|Verilog|SystemVerilog|VHDL|UVM|RTL Design|Embedded C|RTOS|PCB Design|Six Sigma|
-Tally|GST|TDS|Taxation|Bank Reconciliation|Accounts Payable|Accounts Receivable|Payroll|IFRS|
-Financial Modeling|Lead Generation|Cold Calling|CRM|Digital Marketing|SEO|SEM|Google Analytics|
-Content Writing|Photoshop|Figma|Adobe Illustrator|Talent Acquisition|Medical Coding|ICD-10|GMP|
-HPLC|Pharmacovigilance|Clinical Trials|Supply Chain Management|Logistics|Procurement|Cyber Security|
-SIEM|Networking|CCNA|VMware|Active Directory|Shell Scripting|PowerShell|Unix|Data Structures"""
-SKILLS = WORDS.phrases(" ".join(raw.split()) for raw in _SKILLS.split("|"))
-
 # --- filters --------------------------------------------------------------------------------------
 
 JOB_TYPES = ("full_time", "part_time", "contract", "internship", "temporary")
@@ -223,7 +205,10 @@ def _offers(benefits: list[str], view: View) -> int:
 
 
 def _located(place: str, view: View) -> int:
-    sql = "SELECT doc AS d FROM records WHERE instr(lower(location), ?)"
+    sql = (
+        "SELECT j.doc AS d FROM records j LEFT JOIN labels l ON l.kind = 'location'"
+        " AND l.raw = j.location WHERE instr(lower(j.location || coalesce(l.answer, '')), ?)"
+    )
     city = canonical_city(place)
 
     def make() -> int:

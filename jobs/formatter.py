@@ -13,7 +13,6 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from jobs.layout import SCHEMA, SYSTEM, Layout, Posting, build_messages, read_reply, split_blocks
-from jobs.scope import is_fresher_role, required_years
 from jobs.settings import JobSettings
 from lynxlib.core.clock import Clock
 from lynxlib.core.errors import (
@@ -41,14 +40,25 @@ _WANTED = """
     WHERE t.state = 'pending' AND t.body <> ''
 """
 _HASHES = text(f"""
-    SELECT t.hash {_WANTED} GROUP BY t.hash
-    ORDER BY max(coalesce(j.posted_at, j.first_seen_at)) DESC, t.hash LIMIT :limit
+    SELECT hash FROM (
+        SELECT t.hash, coalesce(
+            CAST(p.answer->>'date' AS date),
+            CAST(j.first_seen_at AS date) - coalesce(CAST(p.answer->>'days' AS int), 0)
+        ) AS posted
+        {
+    _WANTED.replace(
+        "WHERE", "LEFT JOIN job_labels p ON p.kind = 'posted' AND p.raw = j.posted_text WHERE"
+    )
+}
+    ) x GROUP BY hash ORDER BY max(posted) DESC, hash LIMIT :limit
 """)
 _COUNT = text(f"SELECT count(DISTINCT t.hash) {_WANTED}")
 _PAGE = text(f"""
-    SELECT DISTINCT ON (t.hash) t.hash, t.body, t.attempts, j.title, j.company, j.location
+    SELECT DISTINCT ON (t.hash) t.hash, t.body, t.attempts, j.title, j.company, j.location,
+        j.job_type, j.experience_level, j.salary_min, j.salary_max, j.salary_currency,
+        j.salary_period
     {_WANTED} AND t.hash = ANY(CAST(:hashes AS text[]))
-    ORDER BY t.hash, j.posted_at DESC NULLS LAST, j.id
+    ORDER BY t.hash, j.first_seen_at DESC, j.id
 """)
 _COLUMNS = {
     "hash": "text",
@@ -84,6 +94,9 @@ _COLUMNS = {
     "industry": "text",
     "key_duties": "text[]",
     "key_needs": "text[]",
+    "title": "text",
+    "level": "text",
+    "fresher": "boolean",
 }
 _SET = ", ".join(f"{c} = r.{c}" for c in _COLUMNS if c not in ("hash", "body", "skills"))
 # `updated_at` is what tells the search index to read a job again.
@@ -103,16 +116,18 @@ _WRITE = text(f"""
 """)
 
 
-def kept_text(body: str, *, points: bool, years: bool) -> str:
-    """The full text where something still reads it, else "": it is most of what a posting takes.
-
-    The page shows it when there are no key points. The search finds the experience in it (see
-    `index`) when the model gave no years.
-    """
-    needed = not points or (
-        not years and (required_years(body) or is_fresher_role("Manager", body))
-    )
-    return body if needed else ""
+def site_fields(row: Any) -> str:
+    """What the site says of a job outside its text: "Full time; 3-5 years; INR 400000-600000 a
+    year"."""
+    amounts = [
+        f"{n:f}".partition(".")[0] for n in (row.salary_min, row.salary_max) if n is not None
+    ]
+    pay = "-".join(dict.fromkeys(amounts))
+    if pay:
+        pay = f"{row.salary_currency or 'INR'} {pay}"
+        pay += f" a {row.salary_period}" if row.salary_period else ""
+    said = (row.job_type, row.experience_level, pay)
+    return "; ".join(x for x in said if x).replace("_", " ")
 
 
 @dataclass(slots=True)
@@ -165,6 +180,13 @@ def pack(items: Iterable[_Item], max_tokens: int) -> list[_Batch]:
     return batches
 
 
+def slots(settings: JobSettings, llm: LLMSettings) -> int:
+    """Calls at once, so that no key waits for work; the client queues them for their turns."""
+    own = len(llm.llm_api_keys) * max(1, len(llm.llm_models))
+    alt = len(llm.llm_alt_api_keys) * len(llm.llm_alt_models)
+    return settings.jobs_llm_parallel or CALLS_PER_SLOT * max(1, own + alt)
+
+
 class _Run:
     def __init__(
         self,
@@ -181,10 +203,7 @@ class _Run:
         prompt = estimate_text(SYSTEM + json.dumps(SCHEMA), self.chars_per_token)
         room = llm_settings.llm_budget_agent - 2 * prompt  # its own estimate counts a little more
         self.batch_tokens = max(1000, min(settings.jobs_llm_batch_tokens, room))
-        # So that no slot waits for work; the client queues the calls for their turns.
-        own = len(llm_settings.llm_api_keys) * max(1, len(llm_settings.llm_models))
-        alt = len(llm_settings.llm_alt_api_keys) * len(llm_settings.llm_alt_models)
-        self.parallel = settings.jobs_llm_parallel or CALLS_PER_SLOT * max(1, own + alt)
+        self.parallel = slots(settings, llm_settings)
         self.clock = clock
         self.result = FormatResult()
         self.hashes: deque[str] = deque()
@@ -237,7 +256,9 @@ class _Run:
             rows = (await s.execute(_PAGE, {"hashes": hashes})).all()
         items: list[_Item] = []
         for row in rows:
-            posting = Posting(row.title, row.company, row.location, split_blocks(row.body))
+            posting = Posting(
+                row.title, row.company, row.location, split_blocks(row.body), site_fields(row)
+            )
             tokens = estimate_text(posting.rendered, self.chars_per_token)
             size = 1 if posting.instructs else self.settings.jobs_llm_batch_jobs
             items.append(_Item(row.hash, posting, tokens, row.attempts, size))
@@ -305,9 +326,9 @@ class _Run:
     def _row(self, item: _Item, state: str, layout: Layout | None = None) -> dict[str, Any]:
         found = asdict(layout) if layout else {}
         if layout:
-            points = bool(layout.key_duties or layout.key_needs)
-            years = layout.experience_min is not None
-            found["body"] = kept_text(layout.body, points=points, years=years)
+            # The full text is most of what a posting takes, and the page shows it only when
+            # there are no key points.
+            found["body"] = "" if layout.key_duties or layout.key_needs else layout.body
         return {**found, "hash": item.hash, "state": state, "attempts": item.attempts}
 
     async def _write(self, rows: list[dict[str, Any]]) -> None:

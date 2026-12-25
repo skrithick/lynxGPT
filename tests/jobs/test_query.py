@@ -85,7 +85,13 @@ JOBS = [
         category="Electrical & Electronics",
     ),
     job(
-        "py-fresher", "Python Developer Trainee", "Mindtree", "Pune", skills=["Python"], exp=(0, 1)
+        "py-fresher",
+        "Python Developer Trainee",
+        "Mindtree",
+        "Pune",
+        skills=["Python"],
+        exp=(0, 1),
+        fresher=True,
     ),
     job(
         "py-senior",
@@ -118,7 +124,7 @@ JOBS = [
         "Data Analyst",
         "Deloitte",
         "Remote - India",
-        remote=True,
+        work_mode="remote",
         skills=["SQL", "Power BI"],
         category="Data & AI",
         exp=(1, 3),
@@ -180,16 +186,21 @@ JOBS = [
     job("nurse", "Staff Nurse", "Apollo", "Chennai", category="Healthcare", work_mode="onsite"),
     job("tcs", "Project Lead", "Tata Consultancy Services", "Noida", exp=(8, 12)),
     job(
-        "raw",
+        "kotlin",
         "Kotlin Developer",
         "Startup",
         "Jaipur",
-        raw=True,
-        body="## Role\nBuild apps for our customers in the travel business, with a small team.\n"
-        "- 3-5 years of experience in Kotlin and Docker",
+        skills=["Kotlin", "Docker"],
+        exp=(3, 5),
     ),
     job(
-        "intern", "Marketing Intern", "Nykaa", "Mumbai", category="Marketing", job_type="Full time"
+        "intern",
+        "Marketing Intern",
+        "Nykaa",
+        "Mumbai",
+        category="Marketing",
+        said_type="internship",
+        fresher=True,
     ),
     job(
         "contract",
@@ -197,7 +208,7 @@ JOBS = [
         "L&T",
         "Surat",
         category="Civil & Construction",
-        job_type="Fixed Term Contract",
+        said_type="contract",
     ),
 ]
 
@@ -245,7 +256,7 @@ def ids(page: LocalPage) -> list[str]:
         ("bank of baroda", ["bank"]),
         ("tcs", ["tcs", "swe-dev"]),
         ("infosys java", ["java-blr"]),
-        ("devloper kotlin", ["raw"]),
+        ("devloper kotlin", ["kotlin"]),
         ("nurse", ["nurse"]),
         ("marketing intern", ["intern"]),
         ("java dev", ["java-pune", "java-blr"]),
@@ -333,7 +344,7 @@ def test_filters(index: LocalIndex) -> None:
     assert ids(find(index, work_mode=["hybrid"])) == ["react"]
     assert ids(find(index, remote=True)) == ["da-remote"]
     assert find(index, remote=False).total == len(JOBS) - 1
-    assert ids(find(index, location="telang")) == ["sde2"]
+    assert set(ids(find(index, location="telang"))) == {"sde2", "swe"}
     assert "java-blr" in ids(find(index, location="Bengaluru"))
     assert ids(find(index, experience_level="3-5")) == []  # no words, so nothing it could match
     assert ids(find(index, site="titan")) == ["hr"]
@@ -357,14 +368,11 @@ def test_experience_fits_the_seeker(index: LocalIndex) -> None:
     found = set(ids(find(index, exp=7)))
     assert {"py-senior", "java-pune", "sde2"} <= found
     assert not {"java-blr", "py-fresher", "tcs", "nurse"} & found  # too junior, too senior, unknown
-    assert {"swe-dev", "py-fresher", "hr"} <= set(ids(find(index, exp=0)))
+    assert {"swe-dev", "py-fresher"} <= set(ids(find(index, exp=0)))
 
 
-def test_a_job_that_asks_for_more_than_a_year_is_not_for_freshers(index: LocalIndex) -> None:
-    found = {i["id"]: i for i in find(index, fresher=True).items}
-    assert {"py-fresher", "swe-dev", "swe", "intern", "hr"} <= set(found)
-    assert not {"java-blr", "react", "ml-abbr"} & set(found)  # experience_min 2
-    assert all((i["experience_min"] or 0) <= 1 for i in found.values())
+def test_a_job_is_for_freshers_when_the_model_read_so(index: LocalIndex) -> None:
+    assert set(ids(find(index, fresher=True))) == {"py-fresher", "intern"}
 
 
 def test_words_in_the_query_give_way_to_the_filter(index: LocalIndex) -> None:
@@ -416,9 +424,10 @@ def test_an_item_has_the_whole_contract(index: LocalIndex) -> None:
     (item,) = find(index, company=["Infosys"]).items
     assert list(item) == [
         "id", "title", "company", "location", "job_type", "salary_text", "salary_min",
-        "salary_max", "salary_currency", "salary_period", "posted_at", "remote", "country", "url",
-        "first_seen_at", "is_active", "site", "cities", "work_mode", "category", "experience_min",
-        "experience_max", "skills", "summary", "fresher", "openings", "closes_on", "industry",
+        "salary_max", "salary_currency", "salary_period", "posted_at", "posted_or_older",
+        "remote", "country", "url", "first_seen_at", "is_active", "site", "cities",
+        "work_mode", "category", "experience_min", "experience_max",
+        "skills", "summary", "fresher", "closes_on", "industry",
     ]  # fmt: skip
     assert item["cities"] == ["Bengaluru"]
     assert item["site"] == "infosys"
@@ -433,13 +442,13 @@ def test_job(index: LocalIndex) -> None:
         get_job(index, "nope")
 
 
-def test_a_text_not_formatted_yet_is_still_useful(index: LocalIndex) -> None:
-    found = get_job(index, "raw")
-    assert found["skills"] == ["Kotlin", "Docker"]
-    assert (found["experience_min"], found["experience_max"]) == (3, 5)
-    assert found["summary"].startswith("Build apps for our customers")
-    assert found["description"].split("\n\n")[0] == "## Role"
-    assert ids(find(index, "docker")) == ["raw"]
+def test_a_job_waits_for_the_model_unless_it_has_no_text(tmp_path: Path) -> None:
+    jobs = [job("waits", "Cook", raw=True), job("bare", "Porter", body=None), job("read", "Clerk")]
+    reader = build(tmp_path / "index.sqlite", jobs)
+    assert set(ids(find(reader))) == {"bare", "read"}
+    with pytest.raises(NotFound):
+        get_job(reader, "waits")
+    reader.close()
 
 
 @pytest.mark.parametrize(
@@ -513,7 +522,8 @@ def facts(tmp_path_factory: pytest.TempPathFactory) -> LocalIndex:
         tmp_path_factory.mktemp("facts") / "jobs.sqlite",
         [
             job(
-                "a", "Senior Analyst", "Acme", degree="bachelors", branches=["Civil", "Chemical"],
+                "a", "Senior Analyst", "Acme", level="Senior", degree="bachelors",
+                branches=["Civil", "Chemical"],
                 benefits=["Bonus", "Meals"], shift="night", travel=True, relocation=True,
                 cgpa_min=Decimal("7.50"), marks_min=Decimal("60.0"), grad_years=[2026, 2027],
                 walk_in=True, women=True, closes_on=today + timedelta(days=3),
@@ -524,7 +534,7 @@ def facts(tmp_path_factory: pytest.TempPathFactory) -> LocalIndex:
             job("c", "Driver", "Acme", industry="Education"),
             job("d", "Cook", "Bistro", industry="Education"),
             job("e", "Waiter", "Bistro", industry="Healthcare", closes_on=today),
-            job("f", "Porter", "Cargo", raw=True),
+            job("f", "Porter", "Cargo", body=None),
         ],
     )  # fmt: skip
 

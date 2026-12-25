@@ -21,7 +21,7 @@ from sqlalchemy import insert
 from jobs import operations
 from jobs.app import Jobs
 from jobs.index import sync_index
-from jobs.models import Job, JobChange, JobSite, JobText
+from jobs.models import Job, JobChange, JobLabel, JobSite, JobText
 from jobs.routes import router
 from jobs.settings import JobSettings
 from lynxlib.accounts.routes import router as accounts_router
@@ -41,15 +41,23 @@ ADMIN = {"X-Admin-Token": "s3cret"}
 UNREACHABLE = "postgresql://user:hunter2@127.0.0.1:1/nothing"
 ITEM = {
     *("id", "title", "company", "location", "job_type", "salary_text", "salary_min", "salary_max"),
-    *("salary_currency", "salary_period", "posted_at", "remote", "country", "url"),
+    *(
+        "salary_currency",
+        "salary_period",
+        "posted_at",
+        "posted_or_older",
+        "remote",
+        "country",
+        "url",
+    ),
     *("first_seen_at", "is_active", "site", "cities", "work_mode", "category", "experience_min"),
-    *("experience_max", "skills", "summary", "fresher", "openings", "closes_on", "industry"),
+    *("experience_max", "skills", "summary", "fresher", "closes_on", "industry"),
 }
 
 
 def job(id_: str, title: str, **values: Any) -> dict[str, Any]:
     row = {"id": id_, "title": title, "site_id": 1, "company": "Acme", "location": "Pune"}
-    times = {"first_seen_at": NOW, "last_seen_at": NOW, "updated_at": NOW, "posted_at": NOW}
+    times = {"first_seen_at": NOW, "last_seen_at": NOW, "updated_at": NOW}
     return {**row, "url": f"https://acme.test/{id_}", "content_hash": id_, **times, **values}
 
 
@@ -98,6 +106,15 @@ async def filled(db: Database) -> Database:
             detail="secret detail",
             opened_at=NOW,
             updated_at=NOW,
+        ),
+        insert(JobLabel).values(
+            [
+                {"kind": "location", "raw": raw, "answer": {"places": [place]}, "created_at": NOW}
+                for raw, place in (
+                    ("Pune", ["Pune", "Maharashtra"]),
+                    ("Bangalore", ["Bengaluru", "Karnataka"]),
+                )
+            ]
         ),
         insert(JobText).values(**texts, education="B.Tech", summary="Builds things."),
         insert(Job).values(

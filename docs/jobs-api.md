@@ -24,13 +24,14 @@ Filters: `company`, `location`, `job_type`, `experience_level`, `skills_all` (re
 comma-separated), `remote`, `country`, `min_salary`, `posted_after`, `site`, `include_inactive`.
 
 - An item has `id`, `title`, `company`, `location`, `job_type`, `salary_text`, `salary_min`,
-  `salary_max`, `salary_currency`, `salary_period`, `posted_at`, `remote`, `country`, `url`,
+  `salary_max`, `salary_currency`, `salary_period`, `posted_at` (a day; null when the site gives none), `remote`, `country`, `url`,
   `first_seen_at`, `is_active` and `site`.
 - One job adds `description` (Markdown; null once the key points replace it), `education`, `experience_level` and `changes`
   (`[{id, kind, reactivated, diff, created_at}]`). `changes` is empty while the database cannot be
   read; the rest comes from the search index.
 - `job_type` is `full_time`, `part_time`, `contract`, `internship` or `temporary`. `min_salary` is in
   rupees a year. Only jobs in India are stored, so `country` is `IN`.
+- A job is listed once its text was formatted; one without a text, at once.
 - `limit` is at most `JOBS_MAX_PAGE_SIZE`; more is cut to it. For `changes` it is 1 to 200, 50 if
   left out.
 
@@ -45,7 +46,7 @@ taken for a job.
 | more filters | `level`, `industry`, `degree` (the lowest asked for: `school`, `diploma`, `bachelors`, `masters`, `phd`), `branch`, `grad_year`, `shift` (`day`, `evening`, `night`, `rotating`): these may repeat, any matches. `benefits`: every one must be offered. `travel`, `relocation`, `walk_in`, `women`, `salary_shown`: `true` or `false`; a job that says nothing is in neither. `cgpa` (the seeker's, out of 10) leaves out jobs that ask for more. `closing_days`: the last day to apply is within so many days |
 | `sort=salary` | the best paid first |
 | the page | `took_ms`, `corrected` (the query as it was understood, or null), and on the first page `facets`, each `[[value, count]]`: `city`, `company`, `category`, `job_type`, `work_mode`, and those of "more filters" but `cgpa` and `closing_days` |
-| an item | `cities`, `work_mode`, `category`, `experience_min`, `experience_max`, `skills`, `summary`, `fresher`, `openings` (postings that repeat it), `closes_on` (a date), `industry` |
+| an item | `cities`, `work_mode`, `category`, `experience_min`, `experience_max`, `skills`, `summary`, `fresher`, `closes_on` (a date), `industry`, `posted_or_older` (true for "30+ days ago": `posted_at` is then the latest day it can be). `location` is in one form for all: "Bengaluru, Karnataka; Delhi", or "India" |
 | one job | `similar`: up to 6 items. `degree`, `branches`, `benefits`, `shift`, `travel`, `relocation`, `cgpa_min`, `marks_min` (per cent), `grad_years`, `walk_in`, `women`: null or empty where the text does not say. `key_duties` and `key_needs`: short key points to show before `description`; both may be empty |
 | `GET /api/jobs/suggest?q=` | `{suggestions: [{kind, text}]}`, `kind` being `title`, `company`, `skill` or `city` |
 | `GET /api/jobs/stats` | `{jobs, companies, added_today, synced_at}` |
