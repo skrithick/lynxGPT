@@ -54,7 +54,7 @@ FETCHED = [
     "docs/fee_structure.pdf",
     "administration/annualreports/Annual_Report_2024-25.pdf",
     "academics/departments/physics/Faculty/ashok/",
-    "academics/curriculum/B.Tech-ME-2016-v3.pdf",
+    "academics/curriculum/Flexible-Curricula-B.Tech-2019-Onwards-v2.pdf",
     "academics/nirf/nirf2025/NIRF%202025.pdf",
     "Holidays-2026.pdf",
     # sections that students ask about
@@ -212,6 +212,26 @@ def test_only_the_top_of_a_page_marks_it_dead() -> None:
         ("https://www.nitt.edu/x/Hostel_Accommodation_Application_Form_2026_Aug.pdf", True),
         ("https://www.nitt.edu/home/Students_Quick_Start_Guide_OCTA_Webmail.pdf", True),
         ("https://www.nitt.edu/home/righttoinfoact/employees-list-dec2026.pdf", False),
+        (
+            "https://www.nitt.edu/home/academics/schedule/Academic%20Schedule_MBA_July%202026.pdf",
+            True,
+        ),
+        (
+            "https://www.nitt.edu/home/academics/transcript_section/Procedure%20to%20obtain%20Transcript.pdf",
+            True,
+        ),
+        ("https://www.nitt.edu/home/academics/ms_and_phd_section/Synopsis_Guidelines.pdf", True),
+        ("https://www.nitt.edu/home/NO-DUES-v2.pdf", True),
+        ("https://www.nitt.edu/home/academics/classroom/Class_Rooms_2026-27_LOGOS.pdf", True),
+        ("https://www.nitt.edu/home/academics/curriculum/M.Tech-CS-CS-2016.pdf", False),
+        (
+            "https://www.nitt.edu/home/academics/calendar/Academic-Calender-July-2023-UG-v2.pdf",
+            False,
+        ),
+        (
+            "https://www.nitt.edu/home/academics/calendar/Academic_Calendar_MS_PhD_Jan_2023.pdf",
+            True,
+        ),
     ],
 )
 def test_what_a_check_by_hand_found_missing(url: str, fetched: bool) -> None:

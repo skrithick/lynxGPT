@@ -251,6 +251,7 @@ Each question logs a `retrieval.timing` line with its steps in milliseconds; see
 | --- | --- |
 | `models.py` | the three tables |
 | `rules.py` | site addresses, `CrawlRules`, the check for an error page served as 200 |
+| `superseded.py` | old files that have a later version, which a crawl leaves out: add to it when an answer quotes one |
 | `parse.py` | links of the notice list, attachments, a notice's heading |
 | `settings.py` | `NittSettings` |
 | `app.py` | `Nitt`: deps, store, corpus, fetcher and converter in one object; building it connects to nothing |

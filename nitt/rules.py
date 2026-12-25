@@ -4,6 +4,7 @@ tell an error page."""
 from __future__ import annotations
 
 from lynxlib.crawl import CrawlRules, classify
+from nitt.superseded import SUPERSEDED
 
 SITE_URL = "https://www.nitt.edu"
 # Where notices and their files may be fetched from, subdomains included. A crawl stays narrower.
@@ -60,6 +61,7 @@ RULES = CrawlRules(
         "/home/about/history/",
         "/home/students/welfare/",
         "/home/research/",  # the real section is /home/rc/
+        *SUPERSEDED,
     ),
     blocked_paths=(
         # Tenders, procurement, Stores & Purchase: the biggest noise source.
@@ -116,6 +118,10 @@ RULES = CrawlRules(
         r"placement|exam|hostel|conduct|disciplin|\borcr[-_]|\bair[-_]\d{4}",
         r"ragging|insurance|reimbursement|student[-_ ]aid|/cform/|\bmenu\b|messes|webmail"
         r"|social[-_ ]media",
+        # Whole sections for students: forms, procedures, schedules, whatever a file is called.
+        r"/academics/(schedule|classroom|orientation|formats|(transcript|ug|pg|ms_and_phd)_section"
+        r"|internship|industrial_lectures|project_work[^/]*|thesis_submission|nptel[^/]*)/[^/]+$",
+        r"/home/(transcript|no-dues|(duplicate|old)-(degree|certificates)|educational-verif|fa-guid)",
     ),
     # Or a link must say so: many files are named like "doc_123.pdf".
     pdf_allow_link_text=(
@@ -176,7 +182,7 @@ RULES = CrawlRules(
         r"\bra[-_]",
         r"project[-_]staff",
         r"apprentice",
-        r"logo",  # templates and blank forms
+        r"logo(?!s)",  # templates and blank forms; LOGOS is a building
         r"diamond[-_]jubilee",
         r"certificate[-_]template",
         r"form[-_]\d+(?<!20\d\d)(?!\d)",  # by number; "Form_2026" is a current one
