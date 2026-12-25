@@ -28,13 +28,23 @@ Without the key nothing is sent, and nothing else changes.
 board, the latest errors), scraping (jobs scraped, success rate, failed and slow sites, database
 errors during runs, NITT ingest runs) and model usage (calls, tokens, refusals, errors by model).
 
-To import it, put the account's number in place of `0` and paste the file under Dashboards, Import
-dashboard:
+To import it, put the account's number in place of each `0` under `accountIds` (the file spreads
+it over several lines, so a one-line search and replace misses it), then paste the result under
+Dashboards, Import dashboard:
 
 ```sh
-sed 's/"accountIds": \[0\]/"accountIds": [1234567]/' docs/monitoring-dashboard.json
+uv run python - 1234567 <<'END'
+import json, sys
+d = json.load(open("docs/monitoring-dashboard.json"))
+for page in d["pages"]:
+    for widget in page["widgets"]:
+        for query in widget["rawConfiguration"].get("nrqlQueries", []):
+            query["accountIds"] = [int(sys.argv[1])]
+json.dump(d, open("/tmp/dashboard.json", "w"), indent=2)
+END
 ```
 
+`/tmp/dashboard.json` is the file to paste; it stays out of the repository.
 
 ## Alerts
 

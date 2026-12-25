@@ -18,7 +18,7 @@
             "id": "viz.markdown"
           },
           "rawConfiguration": {
-            "text": "### Errors and debugging\nEvery failure is logged with an **error_type** from a fixed list (rate_limited, quota_exceeded, auth_failed, timeout, network, upstream_error, blocked, not_found, site_changed, bad_output, db_error, cache_down, storage_error, unknown).\n\n**How to debug:** find the type that jumped, then the site/service, then read the matching log lines at the bottom. The runbook in the plan doc says what each type usually means."
+            "text": "### Errors and debugging\nEvery failure is logged with an **error_type** from a fixed list (rate_limited, quota_exceeded, auth_failed, timeout, network, upstream_error, blocked, not_found, site_changed, bad_output, db_error, cache_down, storage_error, unknown).\n\n**How to debug:** find the kind that jumped, then the board or service, then read the latest errors at the bottom. docs/monitoring.md in the repository says what each kind usually means."
           }
         },
         {
