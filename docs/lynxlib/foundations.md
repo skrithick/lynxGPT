@@ -3,7 +3,7 @@
 ## Wiring: `lynxlib.deps`
 
 `Settings` combines every block's settings. `Deps` holds what everything needs: `settings`, `db`,
-`cache`, `llm`, `clock`. `build_deps(settings)` makes the production ones, opens no connection and
+`cache`, `llm`, `clock`, `telemetry`. `build_deps(settings)` makes the production ones, opens no connection and
 makes no model call. Use it as a context manager in commands; in the server `create_app` closes it.
 Without `DATABASE_URL` it raises a `ConfigError`. A server that should start anyway and report it on
 `/api/health` passes `database_optional=True`: every use of the database then raises that error.
@@ -49,12 +49,61 @@ Prefix an app's settings with the app's name: all share one environment. `Deps.s
 - `log`: JSON lines on stderr. `with bind(run_id=1):` adds fields to every line inside it. `scrub`
   hides the login inside a URL; logging applies it, storing text in a table does not. It finds no
   other secrets, so never log a key.
+- `log.failure(event, message, exc, service=...)` logs a failure with its kind as `error_type`, and
+  returns the kind. The kinds are the fixed list `failures.Failure` (`timeout`, `network`,
+  `rate_limited`, `quota_exceeded`, `auth_failed`, `blocked`, `not_found`, `upstream_error`,
+  `site_changed`, `bad_output`, `db_error`, `cache_down`, `storage_error`, `unknown`);
+  `failures.classify(exc, service)` picks one from the exception's class and status, so a 403 from
+  a `"site"` is `blocked` and from a `"model"` is `auth_failed`. Without an exception pass `kind=`;
+  for a failure that a retry or fallback took over, `recovered=True` logs a warning. A kind that is
+  missing goes into `Failure`, never a new string at the call site.
+
+```python
+from lynxlib.core.failures import Failure
+from lynxlib.core.log import get_logger
+
+log = get_logger("myapp")
+
+
+def report(source: str, error: Exception | None, found: int) -> None:
+    if error is not None:
+        log.failure(
+            "item.fetch_failed", "Could not fetch a listing", error, service="site", source=source
+        )
+    elif found == 0:
+        log.failure(
+            "item.empty", "The listing had no items", kind=Failure.SITE_CHANGED, source=source
+        )
+```
 - `pacing.RateLimiter(rpm)`: spaces calls to one provider; `await limiter.acquire()`.
 - `lanes.Lanes(work, done, parallel=...)`: works on many items at once. Each goes in a named lane with
   a few workers of its own (`lanes.put("slow-host", item, workers=4)`), so a slow kind never holds up
   the rest. Use it in `async with`, and `await lanes.join()` before leaving, which stops the work.
 - `repeat.repeat(name, every_s, step, rest_s=...)`: runs a step of a long-running process for ever,
   past its failures. The step returns True to rest longer, such as at a spent quota.
+
+## `lynxlib.telemetry`
+
+Events for New Relic, so that a dashboard can count what happened and alerts can fire. Optional:
+without `NEW_RELIC_LICENSE_KEY`, `build_deps` gives `NoTelemetry` and nothing is sent; the agent
+comes with `uv sync --extra telemetry`.
+
+- `deps.telemetry.event("ItemRun", source=..., status="ok", items=12, duration_s=8.1)` sends one
+  event. Values must be plain (text, numbers, true or false); others go as text, long text is cut,
+  and fields are masked as in the log. Sending never raises.
+- With a key, `build_deps` also sends, without any call:
+  - `AppError` for every error line, and every `log.failure` warning: `component`, `event`,
+    `error_type` (`unknown` for an error without a kind), `service`, `level` and the line's fields
+    except the error text, which stays in the log.
+  - `LLMCall` for every model call: `purpose`, `model`, `input_tokens`, `output_tokens`, `ok`.
+- The agent connects at the first event and waits up to `TELEMETRY_STARTUP_S` once; building it
+  opens nothing. Closing the deps sends what is left. A short command loses nothing that way.
+- An app names its events with its own words, and documents them on its page.
+- Tests use `MemoryTelemetry` (`.events`, `.named("ItemRun")`). `NewRelicTelemetry` takes the agent
+  module as an argument, so a stand-in replaces it in tests.
+
+Limits: the agent sends log messages too (not their fields). Nothing has been sent to a real
+account from this code yet.
 
 ## `lynxlib.db`
 

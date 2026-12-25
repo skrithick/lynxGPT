@@ -185,6 +185,15 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
 - `reembed` embeds the stored chunk texts that another model embedded, in batches that are each
   kept, then rebuilds the vector index. It reads no documents. Searches wait during the rebuild.
 
+### Monitoring
+
+With `NEW_RELIC_LICENSE_KEY` set, each run of `ingest-notices` and `ingest-site` sends an `IngestRun`
+event to New Relic: `table` (`notice` or `sitepage`), `status` (`ok`, or `failed` for a run that
+stopped, with its `error_type`), `duration_s` and the run's counts (`new`, `changed`, `unchanged`,
+`failed`, `skipped`). Failed items, left-out attachments, given-up conversions and an empty list of
+notices are logged with `log.failure`, so they arrive as `AppError` events with their kind. See
+`lynxlib.telemetry` in [foundations](lynxlib/foundations.md).
+
 ## Answers
 
 - Only cited sources are listed, renumbered to match the text. With nothing found, the answer is "I

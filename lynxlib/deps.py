@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Self
 
 from pydantic import field_validator
@@ -20,13 +20,23 @@ from lynxlib.db import Database
 from lynxlib.db.settings import DbSettings
 from lynxlib.documents.settings import DocumentSettings
 from lynxlib.fetch.settings import FetchSettings
-from lynxlib.llm import LLMClient, LLMSettings, build_llm
+from lynxlib.llm import LLMClient, LLMSettings, UsageSink, build_llm
 from lynxlib.llm.usage import DbUsageSink
 from lynxlib.records.settings import RecordSettings
 from lynxlib.registry.settings import RegistrySettings
 from lynxlib.retrieval.settings import RetrievalSettings
 from lynxlib.search.settings import SearchSettings
 from lynxlib.storage.settings import StorageSettings
+from lynxlib.telemetry import (
+    FailureHandler,
+    NoTelemetry,
+    Telemetry,
+    TelemetrySettings,
+    TelemetryUsageSink,
+    build_telemetry,
+    unwatch_failures,
+    watch_failures,
+)
 from lynxlib.web.settings import WebSettings
 
 log = get_logger("deps")
@@ -49,6 +59,7 @@ class Settings(
     SearchSettings,
     RecordSettings,
     AlertSettings,
+    TelemetrySettings,
 ):
     """Every block's settings; an app adds its own by subclassing."""
 
@@ -69,14 +80,20 @@ class Deps:
     cache: Cache
     llm: LLMClient
     clock: Clock
+    telemetry: Telemetry = field(default_factory=NoTelemetry)
+    failure_handler: FailureHandler | None = None  # set by build_deps, removed on close
 
     async def aclose(self) -> None:
         """Close what is held open; one failure does not leave the rest open."""
         # The LLM goes first and the database before the cache: nothing closed is needed again.
+        if self.failure_handler is not None:
+            unwatch_failures(self.failure_handler)
+            self.failure_handler = None
         for part, close in (
             ("llm", self.llm.aclose),
             ("db", self.db.dispose),
             ("cache", self.cache.close),
+            ("telemetry", self.telemetry.aclose),  # last: it sends what the others reported
         ):
             try:
                 await close()
@@ -104,5 +121,17 @@ def build_deps(settings: Settings, *, database_optional: bool = False) -> Deps:
         db = Database.from_settings(settings)
     cache = Cache.from_settings(settings)
     clock = SystemClock()
-    llm = build_llm(settings, sink=DbUsageSink(db), clock=clock, cache=cache)
-    return Deps(settings=settings, db=db, cache=cache, llm=llm, clock=clock)
+    telemetry = build_telemetry(settings)
+    off = isinstance(telemetry, NoTelemetry)  # then everything is wired as without telemetry
+    sink: UsageSink = DbUsageSink(db) if off else TelemetryUsageSink(DbUsageSink(db), telemetry)
+    llm = build_llm(settings, sink=sink, clock=clock, cache=cache)
+    handler = None if off else watch_failures(telemetry)
+    return Deps(
+        settings=settings,
+        db=db,
+        cache=cache,
+        llm=llm,
+        clock=clock,
+        telemetry=telemetry,
+        failure_handler=handler,
+    )

@@ -17,6 +17,17 @@ comma-separated. Durations end in `_S` and are in seconds.
 | --- | --- | --- |
 | `LOG_LEVEL` | `INFO` | DEBUG, INFO, WARNING or ERROR |
 
+## Telemetry
+
+Optional. Without a licence key nothing is sent. Install the agent with `uv sync --extra telemetry`.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `NEW_RELIC_LICENSE_KEY` | empty | the ingest licence key; empty: no telemetry. Secret |
+| `NEW_RELIC_APP_NAME` | `lynx` | one per kind of process, such as `myapp-worker` |
+| `TELEMETRY_STARTUP_S` | `10.0` | how long the first event waits for the agent to connect |
+| `TELEMETRY_SHUTDOWN_S` | `10.0` | how long closing waits to send what is left |
+
 ## Database
 
 | Variable | Default | |

@@ -60,6 +60,7 @@ class BoardResult:
     jobs: list[CleanJob] = field(default_factory=list)
     complete: bool = True  # False: jobs not in `jobs` are not counted as missing
     more_texts: bool = False  # time ran out for the job pages: come back soon for the rest
+    error_type: str | None = None  # the kind of the last failure (lynxlib.core.failures)
     # filled in when saved
     added: int = 0
     updated: int = 0

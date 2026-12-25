@@ -22,6 +22,7 @@ from lynxlib.core.errors import (
     LLMDisabledError,
     LLMQuotaError,
 )
+from lynxlib.core.failures import Failure
 from lynxlib.core.log import get_logger
 from lynxlib.db import Database
 from lynxlib.llm import LLMClient, LLMResponse, LLMSettings, Purpose
@@ -226,9 +227,25 @@ class _Run:
             reply = call.result()
         except (LLMQuotaError, LLMAuthError, LLMDisabledError, LLMBudgetError) as exc:
             self.result.stopped_by = exc.code
+            if not isinstance(exc, LLMDisabledError):  # switched off is a choice, not a failure
+                log.failure(
+                    "jobs.format_stopped",
+                    "Formatting stopped: the model refused the key or the quota is spent",
+                    exc,
+                    service="model",
+                    code=exc.code,
+                )
             return []
         except LLMCallError as exc:
-            log.warning("jobs.format_call_failed", "A batch failed", jobs=size, code=exc.code)
+            log.failure(
+                "jobs.format_call_failed",
+                "A batch failed",
+                exc,
+                service="model",
+                recovered=True,  # the batch is tried again in halves
+                jobs=size,
+                code=exc.code,
+            )
             self._bad_call(exc.code)
             # perhaps one text the provider refuses: halve until it is alone, then it counts
             return self._retry(batch.items, (size + 1) // 2, counts=size == 1)
@@ -285,7 +302,14 @@ class _Run:
             except DBAPIError as exc:  # a dropped connection, or a deadlock with a scrape's write
                 if not tries_left:
                     raise
-                log.warning("jobs.format_write_retry", "Saving again", error=type(exc).__name__)
+                log.failure(
+                    "jobs.format_write_retry",
+                    "Saving again",
+                    service="db",
+                    kind=Failure.DB_ERROR,
+                    recovered=True,
+                    error=type(exc).__name__,
+                )
                 await asyncio.sleep(1.0)
 
 

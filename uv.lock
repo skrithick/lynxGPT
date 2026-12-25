@@ -873,6 +873,9 @@ dependencies = [
 browser = [
     { name = "playwright" },
 ]
+telemetry = [
+    { name = "newrelic" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -896,6 +899,7 @@ requires-dist = [
     { name = "httpx", extras = ["http2"], specifier = ">=0.28,<0.29" },
     { name = "lxml", specifier = ">=6.2,<7" },
     { name = "markdownify", specifier = ">=1.2.4,<2" },
+    { name = "newrelic", marker = "extra == 'telemetry'", specifier = ">=10" },
     { name = "openai", specifier = ">=2.54,<3" },
     { name = "pgvector", specifier = ">=0.5,<0.6" },
     { name = "playwright", marker = "extra == 'browser'", specifier = ">=1.50,<2" },
@@ -910,7 +914,7 @@ requires-dist = [
     { name = "tzdata", specifier = ">=2025.1" },
     { name = "uvicorn", specifier = ">=0.54,<0.55" },
 ]
-provides-extras = ["browser"]
+provides-extras = ["browser", "telemetry"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1029,6 +1033,18 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d0/6f/43edf3be2748d0e40974a5ee046a8bb4c9961a4bdd3e7d5c6dcbf32d1af6/mypy_extensions-1.2.0.tar.gz", hash = "sha256:c6e275a07f1c2fc096b62940452d0eaa3f3af7de45d704787866240a7c6d5a51", size = 6566, upload-time = "2026-11-03T16:26:33.692Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b5/99/7b1adac7e97ce7bbda34792dc6e9b2f5cc5cffd1875883f78a818b2a2687/mypy_extensions-1.2.0-py3-none-any.whl", hash = "sha256:993e7a20aa5671eb41a7132cf555af30062da99729601601b9a8382b11cae768", size = 5114, upload-time = "2026-11-03T16:26:32.731Z" },
+]
+
+[[package]]
+name = "newrelic"
+version = "14.5.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a5/bc/9f6d560f5167f28c12cbb495508bc053d3096d2a016fe01c7e7c69cc8ffe/newrelic-14.5.0.tar.gz", hash = "sha256:476ad63dc43819e81ebd414379d7e103ef3a3598797a17b4f3c89bbada73f07f", size = 1808213, upload-time = "2026-12-18T00:04:56.069Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/dd/b5/8129503f11b8cdaafd2f149a6fad406cd82c2b39dfc251328c5ef9f217fc/newrelic-14.5.0-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:98d3b86a611cabbafd15d0f0f1407a14bfa6e708b75f755348008175f848983d", size = 1088645, upload-time = "2026-12-18T00:04:08.907Z" },
+    { url = "https://files.pythonhosted.org/packages/e3/73/cd76c23499f04d0f395d79c5d3c02b4370a4fb40fa00dd6e60256db34864/newrelic-14.5.0-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d9ede8e416ad42cbdecf82cd7bf5dddaefbb8753869632587b5739acd93eff31", size = 1091290, upload-time = "2026-12-18T00:04:10.18Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/d8/4d3e95ce30a247cedf1355009512e1b72e5a404228b4ac8ac81b03c092cd/newrelic-14.5.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:cd5227f2438add2be2f430bc557d2156eead0278e0114984725d888f7361a40c", size = 1087557, upload-time = "2026-12-18T00:04:11.604Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/d3/86ae6dfc1b4679846f54d33a07f8b304692882dbdd2ae8ee4e97f32ef7c9/newrelic-14.5.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:75ff44f953e65a33204794b93e5008fb3f9d33575b39e7cdc5aef96e87e7d0af", size = 1077433, upload-time = "2026-12-18T00:04:12.925Z" },
 ]
 
 [[package]]

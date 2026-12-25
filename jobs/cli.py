@@ -56,7 +56,13 @@ async def _scrape(jobs: Jobs, args: argparse.Namespace) -> int:
 
     deps = jobs.deps
     done = await scrape(
-        deps.db, jobs.settings, deps.clock, slugs=args.board, limit=args.limit, on_saved=show
+        deps.db,
+        jobs.settings,
+        deps.clock,
+        slugs=args.board,
+        limit=args.limit,
+        on_saved=show,
+        telemetry=deps.telemetry,
     )
     if args.board and not done.boards:
         raise UsageError("no active board has that name; see `lynx jobs import`")

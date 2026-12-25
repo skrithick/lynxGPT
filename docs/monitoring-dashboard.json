@@ -1,0 +1,587 @@
+{
+  "name": "Lynx scraping",
+  "description": "Errors by type, scraping (jobs + NITT) and LLM usage",
+  "permissions": "PUBLIC_READ_WRITE",
+  "pages": [
+    {
+      "name": "Errors and debugging",
+      "widgets": [
+        {
+          "title": "",
+          "layout": {
+            "column": 1,
+            "row": 1,
+            "width": 4,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.markdown"
+          },
+          "rawConfiguration": {
+            "text": "### Errors and debugging\nEvery failure is logged with an **error_type** from a fixed list (rate_limited, quota_exceeded, auth_failed, timeout, network, upstream_error, blocked, not_found, site_changed, bad_output, db_error, cache_down, storage_error, unknown).\n\n**How to debug:** find the type that jumped, then the site/service, then read the matching log lines at the bottom. The runbook in the plan doc says what each type usually means."
+          }
+        },
+        {
+          "title": "Errors (last 24 h)",
+          "layout": {
+            "column": 5,
+            "row": 1,
+            "width": 2,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.billboard"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) AS 'Errors' FROM AppError WHERE level = 'error' SINCE 1 day ago COMPARE WITH 1 day ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "LLM key or quota problems (24 h)",
+          "layout": {
+            "column": 7,
+            "row": 1,
+            "width": 3,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.billboard"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) AS 'Key/quota errors' FROM AppError WHERE error_type IN ('auth_failed', 'quota_exceeded') SINCE 1 day ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Errors by service (24 h)",
+          "layout": {
+            "column": 10,
+            "row": 1,
+            "width": 3,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.pie"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) FROM AppError FACET service SINCE 1 day ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Errors by type over time",
+          "layout": {
+            "column": 1,
+            "row": 4,
+            "width": 8,
+            "height": 4
+          },
+          "visualization": {
+            "id": "viz.line"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) FROM AppError FACET error_type SINCE 1 day ago TIMESERIES AUTO"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Errors by type (24 h)",
+          "layout": {
+            "column": 9,
+            "row": 4,
+            "width": 4,
+            "height": 4
+          },
+          "visualization": {
+            "id": "viz.bar"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) FROM AppError FACET error_type SINCE 1 day ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Where errors happen (app, board, type)",
+          "layout": {
+            "column": 1,
+            "row": 8,
+            "width": 6,
+            "height": 4
+          },
+          "visualization": {
+            "id": "viz.table"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) AS 'Errors', latest(event) AS 'Last event' FROM AppError FACET component, board, error_type SINCE 1 day ago LIMIT 50"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Recovered failures (warnings: retries, fallbacks)",
+          "layout": {
+            "column": 7,
+            "row": 8,
+            "width": 6,
+            "height": 4
+          },
+          "visualization": {
+            "id": "viz.table"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) FROM AppError WHERE level = 'warning' FACET event, error_type SINCE 1 day ago LIMIT 30"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Latest errors",
+          "layout": {
+            "column": 1,
+            "row": 12,
+            "width": 12,
+            "height": 4
+          },
+          "visualization": {
+            "id": "viz.table"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT timestamp, component, event, error_type, service, board, reason FROM AppError WHERE level = 'error' SINCE 1 day ago LIMIT 100"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Scraping",
+      "widgets": [
+        {
+          "title": "Jobs scraped (24 h)",
+          "layout": {
+            "column": 1,
+            "row": 1,
+            "width": 3,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.billboard"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT sum(jobs_found) AS 'Jobs scraped' FROM ScrapeRun SINCE 1 day ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Site success rate (24 h)",
+          "layout": {
+            "column": 4,
+            "row": 1,
+            "width": 3,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.billboard"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT percentage(count(*), WHERE status = 'ok') AS 'Sites OK' FROM ScrapeRun SINCE 1 day ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Sites scraped / failed (24 h)",
+          "layout": {
+            "column": 7,
+            "row": 1,
+            "width": 3,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.billboard"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT uniqueCount(site) AS 'Sites run', filter(uniqueCount(site), WHERE status != 'ok') AS 'Sites failed' FROM ScrapeRun SINCE 1 day ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Boards read (24 h)",
+          "layout": {
+            "column": 10,
+            "row": 1,
+            "width": 3,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.billboard"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) AS 'Boards read', filter(count(*), WHERE complete IS false) AS 'Partly read' FROM ScrapeRun SINCE 1 day ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Jobs scraped per day",
+          "layout": {
+            "column": 1,
+            "row": 4,
+            "width": 6,
+            "height": 4
+          },
+          "visualization": {
+            "id": "viz.line"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT sum(jobs_found) FROM ScrapeRun SINCE 7 days ago TIMESERIES 1 day"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Failed sites (24 h)",
+          "layout": {
+            "column": 7,
+            "row": 4,
+            "width": 6,
+            "height": 4
+          },
+          "visualization": {
+            "id": "viz.table"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) AS 'Failed runs', latest(status) AS 'Last status', latest(method) AS 'Method' FROM ScrapeRun WHERE status != 'ok' FACET site SINCE 1 day ago LIMIT 50"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Jobs per site (latest)",
+          "layout": {
+            "column": 1,
+            "row": 8,
+            "width": 6,
+            "height": 4
+          },
+          "visualization": {
+            "id": "viz.bar"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT latest(jobs_found) FROM ScrapeRun FACET site SINCE 1 day ago LIMIT 30"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Database errors during runs (Supabase disconnects)",
+          "layout": {
+            "column": 7,
+            "row": 8,
+            "width": 6,
+            "height": 4
+          },
+          "visualization": {
+            "id": "viz.line"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) FROM AppError WHERE error_type = 'db_error' SINCE 1 day ago TIMESERIES 10 minutes"
+              }
+            ]
+          }
+        },
+        {
+          "title": "NITT ingest runs",
+          "layout": {
+            "column": 1,
+            "row": 12,
+            "width": 6,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.table"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT latest(status) AS 'Status', latest(new) AS 'New', latest(changed) AS 'Changed', latest(unchanged) AS 'Unchanged', latest(failed) AS 'Failed', latest(error_type) AS 'Error', latest(duration_s) AS 'Seconds' FROM IngestRun FACET table SINCE 2 days ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Slowest sites (avg seconds)",
+          "layout": {
+            "column": 7,
+            "row": 12,
+            "width": 6,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.bar"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT average(duration_s) FROM ScrapeRun FACET site SINCE 1 day ago LIMIT 15"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "LLM usage",
+      "widgets": [
+        {
+          "title": "LLM calls (24 h)",
+          "layout": {
+            "column": 1,
+            "row": 1,
+            "width": 4,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.billboard"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) AS 'Calls', filter(count(*), WHERE ok IS false) AS 'Failed' FROM LLMCall SINCE 1 day ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Tokens (24 h)",
+          "layout": {
+            "column": 5,
+            "row": 1,
+            "width": 4,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.billboard"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT sum(input_tokens) AS 'Input tokens', sum(output_tokens) AS 'Output tokens' FROM LLMCall SINCE 1 day ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Model calls refused (24 h)",
+          "layout": {
+            "column": 9,
+            "row": 1,
+            "width": 4,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.billboard"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) AS 'Key or quota errors' FROM AppError WHERE service = 'model' AND error_type IN ('auth_failed', 'quota_exceeded') SINCE 1 day ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Calls and tokens by purpose",
+          "layout": {
+            "column": 1,
+            "row": 4,
+            "width": 6,
+            "height": 4
+          },
+          "visualization": {
+            "id": "viz.table"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) AS 'Calls', sum(input_tokens) AS 'In', sum(output_tokens) AS 'Out' FROM LLMCall FACET appName, purpose SINCE 1 day ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Tokens per day",
+          "layout": {
+            "column": 7,
+            "row": 4,
+            "width": 6,
+            "height": 4
+          },
+          "visualization": {
+            "id": "viz.line"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT sum(input_tokens) AS 'Input', sum(output_tokens) AS 'Output' FROM LLMCall SINCE 7 days ago TIMESERIES 1 day"
+              }
+            ]
+          }
+        },
+        {
+          "title": "Calls by model",
+          "layout": {
+            "column": 1,
+            "row": 8,
+            "width": 6,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.table"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) AS 'Calls', filter(count(*), WHERE ok IS false) AS 'Failed', sum(input_tokens) AS 'Input tokens' FROM LLMCall FACET model SINCE 1 day ago"
+              }
+            ]
+          }
+        },
+        {
+          "title": "LLM errors by type",
+          "layout": {
+            "column": 7,
+            "row": 8,
+            "width": 6,
+            "height": 3
+          },
+          "visualization": {
+            "id": "viz.bar"
+          },
+          "rawConfiguration": {
+            "nrqlQueries": [
+              {
+                "accountIds": [
+                  0
+                ],
+                "query": "SELECT count(*) FROM AppError WHERE service = 'model' FACET error_type SINCE 1 day ago"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

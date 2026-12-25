@@ -243,3 +243,57 @@ async def test_a_run_can_be_limited_or_named(tiers: dict[str, Tier], db: Databas
     assert sum((await scrape(db, SETTINGS, FixedClock(NOW), limit=2)).boards.values()) == 2
     named = await scrape(db, SETTINGS, FixedClock(NOW), slugs=["b0", "b4"])
     assert sum(named.boards.values()) == 2
+
+
+async def test_a_failed_board_carries_the_kind_of_its_last_failure(tiers: dict[str, Tier]) -> None:
+    tiers["html"] = fails(TimeoutError())
+    tiers["browser"] = fails(HttpError("gone", 404))
+    assert (await read(site())).error_type == "not_found"
+    tiers["browser"] = fails(BlockedError("refused", 403))
+    assert (await read(site())).error_type == "blocked"
+    tiers["api"] = lambda: listing(0)
+    tiers["browser"] = fails(NoListing("empty"))
+    assert (await read(site())).error_type == "unknown"
+
+
+async def test_a_distrusted_listing_counts_as_a_changed_site(tiers: dict[str, Tier]) -> None:
+    tiers["browser"] = fails(NoListing("empty"))  # tried first: it worked last time
+    tiers["html"] = lambda: listing(3)  # 3 jobs where there were 100 is not believed yet
+    done = await read(site(method="browser", last_good_count=100))
+    assert (done.status, done.error_type) == ("forfeited", "site_changed")
+    assert calls == ["browser", "html"]
+
+
+async def test_each_saved_board_is_sent_as_an_event(tiers: dict[str, Tier], db: Database) -> None:
+    from lynxlib.telemetry import MemoryTelemetry
+
+    tiers["api"] = lambda: listing(3)
+    tiers["browser"] = fails(BlockedError("refused", 403))
+    await sync_boards(
+        db,
+        [
+            BoardRow("good", "Good", "https://good.com", "lever"),
+            BoardRow("odd", "Odd", "https://odd.com"),
+        ],
+    )
+    telemetry = MemoryTelemetry()
+    await scrape(db, SETTINGS, FixedClock(NOW), telemetry=telemetry)
+    sent = {e["site"]: e for e in telemetry.named(pipeline.SCRAPE_EVENT)}
+    good, odd = sent["good"], sent["odd"]
+    assert (good["status"], good["method"], good["jobs_found"], good["added"]) == (
+        "ok",
+        "api",
+        3,
+        3,
+    )
+    assert good["platform"] == "lever" and "error_type" not in good
+    assert (odd["status"], odd["error_type"], odd["jobs_found"]) == ("blocked", "blocked", 0)
+    assert odd["duration_s"] == 0.0  # the fixed clock does not move
+
+
+async def test_without_telemetry_a_run_sends_nothing_and_works(
+    tiers: dict[str, Tier], db: Database
+) -> None:
+    tiers["api"] = lambda: listing(1)
+    await sync_boards(db, [BoardRow("good", "Good", "https://good.com", "lever")])
+    assert dict((await scrape(db, SETTINGS, FixedClock(NOW))).boards) == {"ok": 1}

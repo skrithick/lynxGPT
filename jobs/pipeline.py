@@ -27,12 +27,15 @@ from jobs.settings import JobSettings
 from jobs.store import BoardResult, BoardState, load_known, save_results
 from lynxlib.core.clock import Clock
 from lynxlib.core.errors import LynxError
+from lynxlib.core.failures import Failure
 from lynxlib.core.lanes import Lanes
+from lynxlib.core.log import get_logger
 from lynxlib.db import Database
 from lynxlib.db.batch import BatchWriter
 from lynxlib.fetch import AsyncFetcher, BlockedError
 from lynxlib.records.record import InvalidRecord
 from lynxlib.scripts.runtime import error_text
+from lynxlib.telemetry import NoTelemetry, Telemetry
 
 CLAIM_SIZE = 300
 # Boards read at a time from one platform, and from one group of servers (`http.py`). Some 20 such
@@ -48,6 +51,9 @@ MIN_FOR_CLICKBAIT = 20
 # Not "not_a_job": a board may list nothing but "Join our talent community".
 _BROKEN = {"no_title", "title_length", "bad_url"}
 REASON_CHARS = 500
+SCRAPE_EVENT = "ScrapeRun"  # one per board and run; see docs/jobs.md
+
+log = get_logger("jobs.pipeline")
 
 
 @dataclass
@@ -132,6 +138,7 @@ async def read_board(board: BoardState, known: set[str], tools: Tools) -> BoardR
     started = tools.clock.now()
     failures: list[str] = []
     blocked = False
+    kind: Failure | None = None
     budget = DetailBudget(
         asyncio.get_running_loop().time(),
         oldest=started - timedelta(days=tools.settings.jobs_max_age_days),
@@ -151,11 +158,30 @@ async def read_board(board: BoardState, known: set[str], tools: Tools) -> BoardR
             ) as exc:  # a page can break any parser; the other tiers and boards go on
                 blocked = blocked or isinstance(exc, BlockedError)
                 failures.append(f"{name}: {why(exc)}")
+                kind = log.failure(
+                    "jobs.tier_failed",
+                    "A way of reading a board failed",
+                    exc,
+                    service="site",
+                    recovered=True,  # the next way, or the next run, may read it
+                    board=board.slug,
+                    method=name,
+                )
                 if name == "api" and method != "api":  # the platform was a wrong lead
                     board.platform, board.config = None, {}
                 break
             if problem := problem_with(listing, cleaned, board, tools.settings):
                 failures.append(f"{name}: {problem}")
+                kind = log.failure(
+                    "jobs.listing_distrusted",
+                    "A listing was read but not trusted",
+                    service="site",
+                    kind=Failure.SITE_CHANGED,
+                    recovered=True,
+                    board=board.slug,
+                    method=name,
+                    reason=problem,
+                )
                 break
             if budget.refused:
                 failures.append(f"{name}: job pages refused: {why(budget.refused)}")
@@ -180,9 +206,38 @@ async def read_board(board: BoardState, known: set[str], tools: Tools) -> BoardR
         board=board,
         status="blocked" if blocked else "forfeited" if needs_claude else "failed",
         reason="; ".join(failures)[: REASON_CHARS * 2],
+        error_type=(Failure.BLOCKED if blocked else kind or Failure.UNKNOWN).value,
         needs_claude=needs_claude,
         started_at=started,
         finished_at=tools.clock.now(),
+    )
+
+
+def report(r: BoardResult, telemetry: Telemetry) -> None:
+    """Send a saved board as a `ScrapeRun` event, and log it as a failure if nothing read it."""
+    if r.status != "ok":
+        log.failure(
+            "jobs.board_failed",
+            "No way of reading a board worked",
+            service="site",
+            kind=Failure(r.error_type or Failure.UNKNOWN),
+            board=r.board.slug,
+            status=r.status,
+            reason=r.reason,
+        )
+    telemetry.event(
+        SCRAPE_EVENT,
+        site=r.board.slug,
+        platform=r.board.platform,
+        status=r.status,
+        method=r.method,
+        jobs_found=len(r.jobs),
+        added=r.added,
+        updated=r.updated,
+        removed=r.removed,
+        complete=r.complete,
+        error_type=r.error_type,
+        duration_s=round((r.finished_at - r.started_at).total_seconds(), 1),
     )
 
 
@@ -230,12 +285,19 @@ async def scrape(
     slugs: Sequence[str] = (),
     limit: int | None = None,
     on_saved: Callable[[BoardResult], None] | None = None,
+    telemetry: Telemetry | None = None,
 ) -> RunSummary:
-    """Read every due board, or the named ones, and save the results as they come in."""
+    """Read every due board, or the named ones, and save the results as they come in.
+
+    Each saved board is sent to `telemetry` as a `ScrapeRun` event; a board that no way could
+    read is also logged as a failure.
+    """
     summary = RunSummary()
+    sink = telemetry or NoTelemetry()
 
     def saved(r: BoardResult) -> None:
         summary.count(r)
+        report(r, sink)
         if on_saved:
             on_saved(r)
 

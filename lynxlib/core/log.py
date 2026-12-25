@@ -13,6 +13,8 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
+from lynxlib.core.failures import Failure, classify
+
 MAX_VALUE_CHARS = 300
 MAX_TRACE_CHARS = 4_000
 # The `user:password@` of a URL. A password may hold "/" or "@"; "host:8080/a@b" holds none.
@@ -83,6 +85,35 @@ class Logger:
         self, event: str, message: str, *, exc_info: BaseException | None = None, **fields: Any
     ) -> None:
         self._emit(logging.ERROR, event, message, fields, exc_info)
+
+    def failure(
+        self,
+        event: str,
+        message: str,
+        exc: BaseException | None = None,
+        *,
+        service: str | None = None,
+        kind: Failure | None = None,
+        recovered: bool = False,
+        **fields: Any,
+    ) -> Failure:
+        """Log a failure with its kind as `error_type`, and return the kind.
+
+        The kind comes from `classify(exc, service)` unless `kind` is given, as for a failure
+        without an exception. `recovered` (a retry or a fallback took over) logs a warning.
+        """
+        found = kind or classify(exc, service)
+        if exc is not None:
+            fields["error"] = repr(exc)
+        level = logging.WARNING if recovered else logging.ERROR
+        where = {"service": service} if service else {}
+        self._emit(level, event, message, {"error_type": found.value, **where, **fields})
+        return found
+
+
+def cleaned(fields: dict[str, Any]) -> dict[str, Any]:
+    """`fields` as a log line shows them: secrets masked, logins in URLs hidden, long text cut."""
+    return {k: _clean(k, v) for k, v in fields.items()}
 
 
 def get_logger(component: str) -> Logger:

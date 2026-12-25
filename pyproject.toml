@@ -38,6 +38,9 @@ nitt = "nitt.cli:register"
 browser = [
     "playwright>=1.50,<2",
 ]
+telemetry = [
+    "newrelic>=10",
+]
 
 [dependency-groups]
 dev = [
@@ -87,7 +90,7 @@ warn_unreachable = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["lxml.*", "pgvector.*", "asyncpg.*", "boto3.*", "botocore.*"]
+module = ["lxml.*", "pgvector.*", "asyncpg.*", "boto3.*", "botocore.*", "newrelic.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

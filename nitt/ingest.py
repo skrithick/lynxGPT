@@ -28,6 +28,7 @@ from lynxlib.core.errors import (
     LynxError,
     ServiceUnavailable,
 )
+from lynxlib.core.failures import Failure, classify
 from lynxlib.core.log import get_logger
 from lynxlib.crawl import SitemapEntry, read_sitemap
 from lynxlib.documents import (
@@ -58,6 +59,7 @@ from nitt.parse import attachment_links, notice_heading, notice_links
 from nitt.rules import CONTENT, NOTICES_URL, PREVIOUS_NOTICES_URL, is_dead_page
 
 log = get_logger("nitt.ingest")
+INGEST_EVENT = "IngestRun"  # one per ingest run; see docs/nitt.md
 
 WORKERS = 6
 PROGRESS_EVERY = 10
@@ -145,9 +147,12 @@ def _attachments(nitt: Nitt, fetcher: Fetcher, html: str) -> list[Document]:
         except (DisallowedError, DocumentError, HttpError) as exc:
             if isinstance(exc, HttpError) and exc.status not in (404, 410):
                 raise
-            log.warning(
+            log.failure(
                 "ingest.attachment_left_out",
                 "Left out an attachment",
+                exc,
+                service="site",
+                recovered=True,
                 url=url,
                 reason=exc.message,
             )
@@ -232,9 +237,12 @@ class _Run:
             self.refused.add(key)
             await self.nitt.store.put(tally, str(failures + 1), "text/plain")
             if failures + 1 >= GIVE_UP_AFTER:
-                log.warning(
+                log.failure(
                     "ingest.conversion_given_up",
                     "Given up converting a document; a run with --redo-scans asks again",
+                    service="ocr",
+                    kind=Failure.BAD_OUTPUT,
+                    recovered=True,
                     url=doc.url,
                 )
         return reading
@@ -364,7 +372,15 @@ class _Run:
         self.counts["failed"] += 1
         message = "Could not ingest; the next run tries again"
         if isinstance(exc, LynxError):
-            log.warning("ingest.failed", message, item=item, reason=exc.message)
+            log.failure(
+                "ingest.failed",
+                message,
+                exc,
+                service="site",
+                recovered=True,  # the next run tries it again
+                item=item,
+                reason=exc.message,
+            )
         else:
             log.error("ingest.failed", message, item=item, exc_info=exc)
         try:
@@ -386,6 +402,19 @@ async def _running(
     at the end, also of a run that is stopped."""
     nitt.deps.llm.ensure_ready()  # a missing setting costs nothing
     await nitt.store.ensure_bucket()
+    started = nitt.deps.clock.now()
+
+    def report(run: _Run, status: str, error: BaseException | None = None) -> None:
+        seconds = (nitt.deps.clock.now() - started).total_seconds()
+        nitt.deps.telemetry.event(
+            INGEST_EVENT,
+            table=model.__tablename__,
+            status=status,
+            error_type=None if error is None else classify(error).value,
+            duration_s=round(seconds, 1),
+            **run.counts,
+        )
+
     with nitt.fetcher() as fetcher:
         async with nitt.converter() as converter:
             run = _Run(nitt, fetcher, converter, redo_scans=redo_scans)
@@ -397,7 +426,8 @@ async def _running(
 
             try:
                 yield run
-            except BaseException:
+            except BaseException as stopped:
+                report(run, "failed", stopped)
                 try:
                     await touch()
                 except Exception as exc:  # the error that stopped the run is the one to raise
@@ -409,6 +439,7 @@ async def _running(
                 raise
             await touch()
             log.info("ingest.done", "Ingested", table=model.__tablename__, **run.counts)
+            report(run, "ok")
 
 
 async def ingest_notices(nitt: Nitt, *, redo_scans: bool = False) -> IngestSummary:
@@ -418,7 +449,13 @@ async def ingest_notices(nitt: Nitt, *, redo_scans: bool = False) -> IngestSumma
         listing = (await asyncio.to_thread(_get, run.fetcher, NOTICES_URL)).text
         links = [] if is_dead_page(listing) else notice_links(listing)
         if not links:
-            log.warning("ingest.no_notices", "The list of notices holds no links")
+            log.failure(
+                "ingest.no_notices",
+                "The list of notices holds no links",
+                service="site",
+                kind=Failure.SITE_CHANGED,
+                recovered=True,
+            )
         async with nitt.deps.db.read() as s:
             columns = (Notice.canonical_url, Notice.id, Notice.current_hash, Notice.version_count)
             known = {

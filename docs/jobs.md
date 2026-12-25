@@ -172,6 +172,23 @@ things or to watch usage. Stop the worker first: it does every step by itself.
 | the database nears 500 MB | lower `JOBS_REMOVED_KEEP_DAYS` or `JOBS_MAX_AGE_DAYS`, or drop boards |
 | odd search results | `lynx jobs index --rebuild` |
 
+### Monitoring
+
+With `NEW_RELIC_LICENSE_KEY` set (the image has the agent), the worker and `lynx jobs scrape` send to
+New Relic (see `lynxlib.telemetry` in [foundations](lynxlib/foundations.md)):
+
+- `ScrapeRun`, one per board and run, when it is saved: `site` (the slug), `platform`, `status`
+  (`ok`, `failed`, `blocked`, `forfeited`), `method`, `jobs_found`, `added`, `updated`, `removed`,
+  `complete`, `duration_s`, and `error_type` for a board that nothing read.
+- `AppError` for each failure: `jobs.tier_failed` (one way of reading failed; a warning, the next
+  way may work), `jobs.listing_distrusted` (`site_changed`), `jobs.board_failed` (nothing worked),
+  `jobs.format_stopped` (the model refused the key or the quota is spent), `jobs.format_call_failed`,
+  and every other error line.
+- `LLMCall` for each formatting call.
+
+Give the worker and the server their own `NEW_RELIC_APP_NAME`. The dashboard and alerts are built on
+these names: rename an event or a field only together with them.
+
 ## Changing it
 
 - **A company:** add `slug,company,url,,` to `jobs/boards/boards.csv`, then `import` and

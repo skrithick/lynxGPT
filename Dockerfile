@@ -9,7 +9,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --extra browser --no-install-project \
+RUN uv sync --frozen --no-dev --extra browser --extra telemetry --no-install-project \
  && apt-get update \
  && playwright install --with-deps chromium \
  && rm -rf /var/lib/apt/lists/*
@@ -18,6 +18,6 @@ RUN uv sync --frozen --no-dev --extra browser --no-install-project \
 RUN useradd --create-home lynx && mkdir -p /app/data && chown lynx /app/data
 
 COPY . .
-RUN uv sync --frozen --no-dev --extra browser
+RUN uv sync --frozen --no-dev --extra browser --extra telemetry
 USER lynx
 CMD ["lynx", "jobs", "--help"]

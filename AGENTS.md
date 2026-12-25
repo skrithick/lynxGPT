@@ -14,6 +14,7 @@ page of `docs/lynxlib/` that covers what you are working on.
 | [Jobs app](docs/jobs.md) | working on the Jobs app, or running it |
 | [Jobs API](docs/jobs-api.md) | working on the Jobs app's routes |
 | [Pages](docs/jobs-design.md) | changing the look of `jobs/web/`, `nitt/web/` or `lynxlib/web/ui/` |
+| [Monitoring](docs/monitoring.md) | New Relic: what is sent, the dashboard, the alerts |
 
 ## State of the repository
 
@@ -55,6 +56,7 @@ page of `docs/lynxlib/` that covers what you are working on.
 | I need to | Use | Page |
 | --- | --- | --- |
 | read settings, raise typed errors, log, get the time, pace calls | `lynxlib.core` | [foundations](docs/lynxlib/foundations.md) |
+| log a failure with its kind, send events to New Relic | `lynxlib.core`, `lynxlib.telemetry` | foundations |
 | wire everything together (`Settings`, `Deps`, `build_deps`) | `lynxlib.deps` | foundations |
 | query Postgres, define tables, migrate | `lynxlib.db` | foundations |
 | cache a value, rate-limit, count | `lynxlib.cache` | foundations |
@@ -126,8 +128,8 @@ uv run lynx db upgrade                   # writes to DATABASE_URL; works from th
 ## Not proven yet
 
 Tests cover the library and both apps, but with fakes and local servers. Never run against
-the real thing so far: a model provider (chat and embeddings), OCR, the bucket, SMTP, a crawl of
-a live site, the agent on a live site, scripts asked for through GitHub, the Docker image. The Jobs
+the real thing so far: a model provider (chat and embeddings), OCR, the bucket, SMTP, New Relic,
+a crawl of a live site, the agent on a live site, scripts asked for through GitHub, the Docker image. The Jobs
 app is further: its scraping ran on real sites, but on all of them, and with a real model for the
 formatting, only before it moved onto the library. Expect to adjust when they first are. Known limits
 are listed at the end of each page. [handoff.md](handoff.md) says what changed last, and what is open.

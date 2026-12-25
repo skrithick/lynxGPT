@@ -28,7 +28,7 @@ async def work(deps: Deps, settings: JobSettings) -> None:
     """Run every step for ever, each beside the others."""
 
     async def scrape_due() -> bool:
-        done = await scrape(deps.db, settings, deps.clock)
+        done = await scrape(deps.db, settings, deps.clock, telemetry=deps.telemetry)
         if done.boards:
             await prune(deps.db, settings, deps.clock.now())
             log.info("worker.scraped", "Scraped the due boards", **dict(done.boards))
