@@ -453,3 +453,36 @@ async def test_a_page_that_never_answers_does_not_hold_up_the_crawl(
     )
     result = await asyncio.wait_for(crawl, 25)  # Scrapy alone waits three minutes
     assert site.paths(result) == ["/", "/b.html"]
+
+
+async def test_a_site_reached_only_over_ipv6_is_crawled(tmp_path: Path) -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            data = page(title="Six").encode()
+            self.send_response(200 if self.path == "/" else 404)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    class Server(ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    try:
+        server = Server(("::1", 0), Handler)
+    except OSError:
+        pytest.skip("this machine has no IPv6 loopback")
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+    thread.start()
+    try:
+        url = f"http://localhost:{server.server_port}/"
+        rules = CrawlRules(start_urls=(url,), allowed_domains=("localhost",))
+        result = await crawl_site(rules, settings(), tmp_path / "s.json")
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+    assert [(p["url"], p["title"]) for p in result.pages] == [(url, "Six")]

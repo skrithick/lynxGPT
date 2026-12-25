@@ -237,6 +237,8 @@ def _scrapy_settings(order: CrawlOrder) -> dict[str, Any]:
         "CONCURRENT_REQUESTS": order.concurrency,
         "CONCURRENT_REQUESTS_PER_DOMAIN": order.concurrency,
         "DOWNLOAD_DELAY": order.delay_s,
+        # Scrapy's own default knows IPv4 only, which some networks carry many times slower.
+        "DNS_RESOLVER": "scrapy.resolver.CachingHostnameResolver",
         "DOWNLOAD_TIMEOUT": order.timeout_s,
         "DOWNLOAD_MAXSIZE": _MAX_BYTES,
         "DEPTH_LIMIT": order.max_depth,

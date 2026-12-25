@@ -111,6 +111,9 @@ async def crawl(settings: Settings) -> CrawlResult:
 - With `pdf_allow`, only PDFs whose path matches it are fetched. `pdf_allow_link_text` also lets in
   one whose link says what it is ("Syllabus" for `doc_123.pdf`). Any link to it counts, also a later
   one. The other rules still apply.
+- It connects over IPv6 or IPv4, whichever answers. A crawl far slower than a browser is worth
+  measuring over each (`curl -4`, `curl -6`): some networks carry one of them many times slower.
+- A default port in a link (`https://example.org:443/`) is left out, so one page is crawled once.
 - `drop_reason(rules, url, link_text)` says which rule drops a URL: use it to debug rules.
 
 ## `lynxlib.documents`

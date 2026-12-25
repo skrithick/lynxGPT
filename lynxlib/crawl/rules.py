@@ -22,6 +22,9 @@ Relevance = Literal["high", "low", "skip"]
 _PREVIEW_CHARS = 1500
 NOT_ALLOWED_PDF = "PDF not on the allowlist"
 _PLACEHOLDERS = frozenset({"url", "title", "content_preview"})
+_DEFAULT_PORT = re.compile(
+    r"^(http://[^/?#]*):80(?=[/?#]|$)|^(https://[^/?#]*):443(?=[/?#]|$)", re.IGNORECASE
+)
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
 
 
@@ -133,6 +136,8 @@ def is_pdf(url: str, content_type: str) -> bool:
 
 def normalize(rules: CrawlRules, url: str) -> str:
     """The form of a link to check and fetch, so that one page is not crawled twice."""
+    # A port that goes without saying, as in "https://example.org:443/", names no other page.
+    url = _DEFAULT_PORT.sub(r"\1\2", url, count=1)
     if rules.https_only and url[:7].lower() == "http://":
         return f"https://{url[7:]}"
     return url

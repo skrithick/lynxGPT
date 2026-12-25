@@ -630,3 +630,16 @@ def test_crawl_settings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     assert (s.crawl_max_pages, s.crawl_max_depth, s.crawl_delay_s) == (1000, 3, 0.2)
     assert (s.crawl_concurrency, s.crawl_threshold) == (7, "low")
     assert issubclass(Settings, CrawlSettings)
+
+
+def test_a_default_port_names_the_same_page() -> None:
+    plain = CrawlRules(start_urls=("http://example.test/",), allowed_domains=("example.test",))
+    for given, same in (
+        ("https://example.test:443/a?b=c:443/d", "https://example.test/a?b=c:443/d"),
+        ("HTTPS://example.test:443", "HTTPS://example.test"),
+        ("http://example.test:80/a", "http://example.test/a"),
+        ("https://example.test:4430/a", "https://example.test:4430/a"),
+        ("http://example.test:443/a", "http://example.test:443/a"),
+        ("https://example.test/a:443/b", "https://example.test/a:443/b"),
+    ):
+        assert normalize(plain, given) == same
