@@ -13,9 +13,15 @@ from lynxlib.documents.text import storable
 
 
 def read_html(
-    html: str, url: str, *, selector: str | None = None, min_chars: int = 200
+    html: str,
+    url: str,
+    *,
+    selector: str | None = None,
+    min_chars: int = 200,
+    leave_out: str | None = None,
 ) -> Document:
     """The element `selector` names, else the body, so menus and footers can be left out.
+    `leave_out` selects what else is no content, such as a button to edit the page.
 
     Content of under `min_chars` characters (a page built by JavaScript, say) needs rendering.
     """
@@ -23,6 +29,8 @@ def read_html(
         soup = BeautifulSoup(storable(html), "lxml")
         for tag in soup(["script", "style", "noscript"]):
             tag.decompose()
+        for tag in soup.select(leave_out) if leave_out else ():
+            tag.extract()  # not `decompose`: one may lie inside another
         chosen = soup.select_one(selector) if selector else None
         main = chosen or soup.body or soup
         for a in main.find_all("a", href=True):

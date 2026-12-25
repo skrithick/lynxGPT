@@ -124,6 +124,8 @@ async def crawl(settings: Settings) -> CrawlResult:
 (Markdown for HTML), `fingerprint` and `convert`, which is "ocr" for a scan, "render" for a page built
 by JavaScript, else None. `Converter` sends just those two kinds to Firecrawl, which costs credits.
 
+`read_html(..., leave_out="a.edit")` leaves out what a CSS selector names, inside the content too.
+
 A PDF counts as a scan by its average, so a few pages without text in a long file go unnoticed. With
 `read_pdf(..., find_unread=True)` they are found: `convert` is then "ocr_pages", and `Converter`
 uploads only those pages (a credit each) and puts their text in its place among the others. Blank

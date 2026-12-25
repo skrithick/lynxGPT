@@ -8,6 +8,9 @@ a batch that may still be here are not listed. Reviewed by hand on 2026-12-26.
 from __future__ import annotations
 
 SUPERSEDED: tuple[str, ...] = (
+    # Word files under the name of a PDF, which cannot be read
+    "/home/academics/curriculum/MTech-ECE-COMMUNICATION-SYSTEM-2012.pdf",
+    "/home/academics/curriculum/MTech-ECE-VLSI-2013.pdf",
     # Curricula, with a later one of the same programme
     "/home/academics/curriculum/B.Arch-2012.pdf",
     "/home/academics/curriculum/B.Arch-2013.pdf",

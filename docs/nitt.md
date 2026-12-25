@@ -93,6 +93,9 @@ Each is `uv run lynx nitt <command>`, run from the repository.
 - `--redo-scans`: reads unchanged scans again and tries given-up ones. It is free where a
   conversion is stored, and costs OCR credits where not. A notice whose text comes out different
   gets a new version.
+- A page the sitemap lists under several spellings of its address (case, a "/" at the end, quoting)
+  is stored once, under the one it has already, else the first. `rules.CLUTTER` names what is left
+  out of a page's text. A file that is neither a page nor a PDF, whatever type it is sent as, fails.
 - `ingest-site` without a sitemap (no crawl yet, or run from another directory) stores nothing and
   exits 0.
 - `flush` deletes only with `--yes`; without it, it says what it would delete and exits 2.

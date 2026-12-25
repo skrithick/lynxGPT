@@ -327,3 +327,10 @@ def test_strip_contacts() -> None:
     assert "office@example.org" in strip_contacts(text, keep=re.compile("office@"))
     assert strip_contacts("(555) 123-4567 98765 43210 044-23456789").strip() == ""
     assert strip_contacts("Reference 1234567, 9876543210123") == "Reference 1234567, 9876543210123"
+
+
+def test_what_is_no_content_can_be_left_out() -> None:
+    html = "<p>Dr. A</p><div class='x'><a class='x' href='/a/+login'>Edit</a></div><p>Maths</p>"
+    assert "Edit" in read_html(html, URL).text
+    text = read_html(html, URL, leave_out=".x, a[href*='+login']").text
+    assert "Edit" not in text and "Dr. A" in text and "Maths" in text

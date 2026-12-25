@@ -26,6 +26,7 @@ _RECENT_WITHOUT_YEAR = frozenset(
     }
 )
 CONTENT = "div.inner-content"  # the main content of a page, without menus and footers
+CLUTTER = 'a[href*="+login"]'  # "Faculty Login to Edit", on every page of the faculty
 
 _CLASSIFY_PROMPT = """\
 You are a relevance classifier for a university website (NIT Trichy / NITT).

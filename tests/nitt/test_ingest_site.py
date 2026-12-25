@@ -315,3 +315,31 @@ async def test_copies_of_a_pdf_are_found_once(world: World) -> None:
     assert len([hit for hit in hits if "text layer about hostel fees" in hit.text]) == 1
     assert {url for url in thin if any(url in hit.text for hit in hits)} == set(thin)
     assert len(hits) == 3
+
+
+async def test_a_page_under_two_spellings_of_its_address_is_stored_once(world: World) -> None:
+    urls = [
+        world.site.put(path, page(paragraph("physics"), "Physics"))
+        for path in ("/a/Faculty/", "/a/faculty", "/a/faculty%2F", "/a/staff/")
+    ]
+    world.map(*urls)
+    assert (await run(world)).scraped == 2
+    assert [p.url for p in await world.rows(SitePage)] == [urls[0], urls[3]]
+
+    world.map(*reversed(urls))  # a later crawl lists them in another order
+    assert (await run(world)).scraped == 0
+    assert len(await world.rows(SitePage)) == 2
+
+
+async def test_the_link_to_edit_a_page_is_not_stored(world: World) -> None:
+    link = "<a href='/a/+login'>Faculty Login to Edit</a>"
+    world.map(world.site.put("/a/", page(paragraph("physics") + link)))
+    await run(world)
+    assert not [c for c in await world.rows(Chunk) if "Login" in c.content]
+
+
+async def test_a_word_file_sent_as_a_page_is_not_stored(world: World) -> None:
+    word = b"PK\x03\x04\x14\x00\x06\x00" + b"\x00\xff[Content_Types].xml" * 40
+    world.map(world.site.put("/home/syllabus.pdf", word, "text/html"))
+    assert await run(world) == summary(failed=1)
+    assert await world.rows(SitePage) == []

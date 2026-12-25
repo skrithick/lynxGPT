@@ -10,11 +10,12 @@ import asyncio
 import hashlib
 import re
 from collections import Counter, deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Container, Iterable
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import unquote
 
 from pydantic import BaseModel
 from sqlalchemy import Update, select, update
@@ -56,7 +57,14 @@ from lynxlib.storage import ObjectTooLargeError, StorageError
 from nitt.app import Nitt
 from nitt.models import Notice, NoticeVersion, SitePage
 from nitt.parse import attachment_links, notice_heading, notice_links
-from nitt.rules import CONTENT, NOTICES_URL, PREVIOUS_NOTICES_URL, is_dead_page, is_recent_notice
+from nitt.rules import (
+    CLUTTER,
+    CONTENT,
+    NOTICES_URL,
+    PREVIOUS_NOTICES_URL,
+    is_dead_page,
+    is_recent_notice,
+)
 
 log = get_logger("nitt.ingest")
 
@@ -136,10 +144,14 @@ def _download(nitt: Nitt, fetcher: Fetcher, url: str, *, attachments: bool) -> _
     kind = response.content_type
     if kind not in _HTML_TYPES and (kind or not _looks_like_html(response.content)):
         raise DocumentError(f"Neither HTML nor PDF ({kind or 'no content type'}) at {url}")
+    if b"\0" in response.content[:1024]:  # a Word file, say, sent as a page: it reads as garbage
+        raise DocumentError(f"Not the text of a page at {url}")
     html = response.text
     if is_dead_page(html):
         raise DocumentError(f"The site says there is no page at {url}")
-    doc = read_html(html, url, selector=CONTENT, min_chars=settings.html_min_chars)
+    doc = read_html(
+        html, url, selector=CONTENT, min_chars=settings.html_min_chars, leave_out=CLUTTER
+    )
     attached = _attachments(nitt, fetcher, html) if attachments else []
     return _Download((doc, *attached), html, "html")
 
@@ -543,6 +555,23 @@ def _wanted(entry: SitemapEntry, threshold: str) -> bool:
     return entry["url"] not in _LIST_URLS and entry["discovered_from"] not in _LIST_URLS
 
 
+def _page_key(url: str) -> str:
+    """The same for all spellings of a page's address: the site's differ in case, in a "/" at the
+    end and in quoting, and all give the same page."""
+    return unquote(url).rstrip("/").lower()
+
+
+def _one_spelling(urls: list[str], known: Container[str]) -> list[str]:
+    """Without the other spellings of a page's address than the one it is stored under, else the
+    first."""
+    chosen: dict[str, str] = {}
+    for url in urls:
+        key = _page_key(url)
+        if key not in chosen or (url in known and chosen[key] not in known):
+            chosen[key] = url
+    return [url for url in urls if chosen[_page_key(url)] == url]
+
+
 async def ingest_site(
     nitt: Nitt, *, max_new: int | None = None, redo_scans: bool = False
 ) -> SiteIngestSummary:
@@ -553,10 +582,11 @@ async def ingest_site(
         async with nitt.deps.db.read() as s:
             columns = (SitePage.url, SitePage.id, SitePage.content_hash)
             known = {url: (id_, hash_) for url, id_, hash_ in await s.execute(select(*columns))}
+        threshold = nitt.deps.settings.crawl_threshold
+        urls = _one_spelling([e["url"] for e in entries if _wanted(e, threshold)], known)
         if max_new is not None:
             entries = [e for e in entries if e["url"] not in known]
-        threshold = nitt.deps.settings.crawl_threshold
-        urls = [e["url"] for e in entries if _wanted(e, threshold)]
+            urls = [url for url in urls if url not in known]
         run.counts["skipped"] = len(entries) - len(urls)
 
         async def prepare(url: str, download: _Download) -> Store:
