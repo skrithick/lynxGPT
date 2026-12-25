@@ -90,3 +90,25 @@ Space Grotesk for titles, Inter for reading and labels, no monospace anywhere.
 | Buttons | 150 ms, same curve | 100 ms colour only |
 | Menus and popovers | 160 ms `cubic-bezier(0.16, 1, 0.3, 1)`, scale 0.94 to 1 from the trigger's corner | 100 ms fade |
 | Button to progress | 240 ms, then the fill | label swap |
+
+## The React app (`frontend/`)
+It keeps the layout, fonts and icons above, but no longer follows the Figma file closely, by the owner's
+decision of 2026-12-26: neutral greys after VS Code's themes, teal only as the accent, tighter spacing.
+All values are in `frontend/src/styles/tokens.css`; these are the main ones.
+
+| Role | Light | Dark |
+|---|---|---|
+| Canvas (rail, toolbar, lists; with a faint grain) | `#F8F8F8` | `#181818` |
+| Surface (an open job, answers, sheets) | `#FFFFFF` | `#1F1F1F` |
+| Subtle (tags, initials) | `#EBEBEB` | `#2D2D2D` |
+| Button | `#E9E9E9` | `#313131` |
+| Selected row or section | `#E6E6E6` | `#303032` |
+| Hairline, field border | `#E4E4E4`, `#CECECE` | `#2C2C2C`, `#3E3E3E` |
+| Ink, secondary ink | `#262626`, `#5F5F5F` | `#D6D6D6`, `#A0A0A0` |
+| Accent | `#00695F` | `#84D5C8` |
+| Accent container (set filters, citations), its text | `#E1F0ED`, `#00524A` | `#23383A`, `#A5E3D9` |
+| Error, its tint | `#B3261E`, `#FDEEEC` | `#F48771`, `#35221F` |
+
+- Space Grotesk only for the wordmark, page titles and the title of an open job or notice; Inter elsewhere.
+- There is no band. Controls are 32 px high, 42 px on phones and touch screens.
+- The theme follows the system until one is chosen in the rail; that choice is kept in the browser.

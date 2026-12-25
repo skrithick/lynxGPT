@@ -10,6 +10,7 @@ lynxlib/         building blocks, organised by capability; knows no app
 nitt/            answers and notices from institute data
 jobs/            job openings, search, trackers, and their web pages
 server.py        one FastAPI process that mounts the apps
+frontend/        the pages as a React app of its own; it knows the backend only through /api
 migrations/      one history for all tables
 tests/lynxlib/   tests/nitt/   tests/jobs/
 docs/

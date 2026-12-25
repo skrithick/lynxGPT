@@ -1,0 +1,105 @@
+// The signed-in person: the token, and the requests that carry it.
+
+import { useSyncExternalStore } from "react";
+import { readEvents, type ServerEvent } from "./sse.ts";
+import type { SignedIn } from "./types.ts";
+
+const TOKEN = "lynx-token";
+
+/** A refusal by the server; `status` tells it from a network that failed. */
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export interface Options {
+  method?: string;
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+/** Why the last session ended, for the sign-in form. */
+let ended = "";
+const watchers = new Set<() => void>();
+const changed = () => watchers.forEach((tell) => tell());
+
+const getToken = () => localStorage.getItem(TOKEN);
+
+function setToken(token: string | null, why = "") {
+  if (token) localStorage.setItem(TOKEN, token);
+  else localStorage.removeItem(TOKEN);
+  ended = why;
+  changed();
+}
+
+function subscribe(tell: () => void) {
+  // Signing out in one tab signs out the others.
+  const stored = (e: StorageEvent) => (e.key === TOKEN || e.key === null) && tell();
+  watchers.add(tell);
+  addEventListener("storage", stored);
+  return () => {
+    watchers.delete(tell);
+    removeEventListener("storage", stored);
+  };
+}
+
+export const useToken = () => useSyncExternalStore(subscribe, getToken);
+export const useEnded = () => useSyncExternalStore(subscribe, () => ended);
+
+async function send(path: string, { method = "GET", body, signal }: Options = {}): Promise<Response> {
+  const token = getToken();
+  const res = await fetch(`/api/${path}`, {
+    method,
+    headers: {
+      ...(token && { Authorization: `Bearer ${token}` }),
+      ...(body !== undefined && { "Content-Type": "application/json" }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
+  });
+  // Compared, because an answer to the last session may arrive after a new one has begun.
+  if (res.status === 401 && token && token === getToken()) {
+    setToken(null, "Your session has ended. Sign in again.");
+  }
+  if (!res.ok) {
+    const problem = await res.json().catch(() => null);
+    throw new ApiError(problem?.error?.message || `HTTP ${res.status}`, res.status);
+  }
+  return res;
+}
+
+/** Calls the API; gives the JSON, or null for an empty answer. A refused token ends the session. */
+export async function request<T>(path: string, options?: Options): Promise<T> {
+  const res = await send(path, options);
+  return (res.status === 204 ? null : await res.json()) as T;
+}
+
+/** Calls a route that answers with server-sent events. Its `error` event is thrown. */
+export async function* events(path: string, options?: Options): AsyncGenerator<ServerEvent> {
+  const res = await send(path, options);
+  if (!res.body) return;
+  for await (const event of readEvents(res.body)) {
+    if (event[0] === "error") {
+      throw new ApiError((event[1] as { message: string }).message, res.status);
+    }
+    yield event;
+  }
+}
+
+export async function signIn(email: string, password: string, create: boolean): Promise<void> {
+  const { token } = await request<SignedIn>(`auth/${create ? "register" : "login"}`, {
+    method: "POST",
+    body: { email, password },
+    signal: AbortSignal.timeout(15_000),
+  });
+  setToken(token);
+}
+
+export function signOut(): void {
+  // The page forgets the token either way; the server is told so that it stops working.
+  request("auth/logout", { method: "POST" }).catch(() => {});
+  setToken(null);
+}

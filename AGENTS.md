@@ -23,6 +23,8 @@ page of `docs/lynxlib/` that covers what you are working on.
 - `jobs/`: the Jobs app (scraped job openings), under `/api/jobs`. Its pages are in `jobs/web/`, served
   at `/jobs/` and `/jobs/admin/`. Its chat and AI search are left out by the owner's decision.
 - Account routes (`/api/auth`) come from `lynxlib.accounts.routes`, for all apps.
+- `frontend/`: the same pages as a separate React app, which only calls `/api`. See
+  [its README](frontend/README.md). The pages above stay until the owner decides.
 - `migrations/`: Alembic migrations. `tests/`: `lynxlib/`, `nitt/`, `jobs/` and shared fixtures.
 - What the pages of both apps share (colours, controls, signing in, the text from an API made safe to
   show) is in `lynxlib/web/ui/`, served at `/ui/`. `/` leads to `/jobs/`.

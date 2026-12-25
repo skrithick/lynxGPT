@@ -1,0 +1,40 @@
+# Lynx frontend
+
+The pages of LynxGPT as a React app of its own: `/jobs/`, `/jobs/admin/` and `/nitt/`. It talks to the
+backend only through `/api/...`. Vite, React, TypeScript, Radix UI and plain CSS.
+
+```sh
+npm ci
+npm run mock       # http://localhost:5173 with made-up data, no backend
+npm run dev        # http://localhost:5173, with /api passed on to http://127.0.0.1:8000
+npm run build      # checks the types, then writes dist/
+npm run preview    # serves dist/ on port 4173 with the backend's security headers
+npm test           # and: npm run typecheck, npm run lint
+```
+
+- **Another backend**: set `LYNX_API_TARGET`, in the shell or in `frontend/.env.local`, for `dev` and `preview`.
+- **Mock**: any email and password signs in, any admin token works. The words that bring up errors, slow
+  replies and empty answers are at the top of `mock/server.ts`. It is never part of a build.
+  `npm run preview -- --mode mock` shows the build with it.
+
+## Hosting
+
+`dist/` is static files; each address has its own `index.html`, so no rewrite rules are needed. The host
+must pass `/api` on to the backend, so that both share one origin: then the backend needs no CORS.
+Do not buffer `/api/nitt/query/stream`, which streams. Behind such a proxy the backend needs
+`TRUST_PROXY_HEADERS=true`, or all visitors share one limit on questions. Send the headers in
+`vite.config.ts` (`HEADERS`) with the pages. Nothing inline is needed; the console then reports a few
+`<style>` elements of Radix as refused, whose rules are in `src/styles/base.css`.
+
+## Where things are
+
+| Path | Holds |
+| --- | --- |
+| `src/lib/` | session and requests, the event stream, addresses, Markdown, theme |
+| `src/ui/` | rail, sheets, menus, boxes: Radix with our classes |
+| `src/jobs/`, `src/admin/`, `src/nitt/` | one page each |
+| `src/styles/tokens.css` | every colour, light and dark |
+| `public/` | fonts, icons, the grain, and the script that sets the theme before the first paint |
+
+Text from the API is data: it is rendered as text or through `src/lib/markdown.tsx`, never as HTML, and
+an address becomes a link only through `webUrl`.
