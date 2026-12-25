@@ -99,7 +99,8 @@ _SHIFT = _words({
     "evening": rf"\bevening|\bafternoon|(?:\bsecond|\b2nd) shift|{_HOURS}",
     "night": rf"\bnight|\bgraveyard|(?:\bthird|\b3rd) shift|{_HOURS}"
     r"|\b(?:us|uk|est|pst)\b.{0,20}\bshift|\bshift.{0,20}\b(?:us|est|pst)\b",
-    "rotating": r"\brotat|24\s?(?:[x*/]|hours)\s?7",
+    "rotating": r"\brotat(?:ing|ional)|\bshifts?\b.{0,30}\brotat|\brotat.{0,20}\bshift"
+    r"|24\s?(?:[x*/]|hours)\s?7",
 })  # fmt: skip
 
 _TRAVEL = re.compile(r"\btravel", re.I)
@@ -230,6 +231,7 @@ def _backed(
 
 def _yes_or_no(value: object, word: re.Pattern[str], no: re.Pattern[str], text: str) -> bool | None:
     """A "no" has to be written, and a "yes" is dropped where one is: the text says both."""
+    value = {"yes": True, "no": False}.get(value, value) if isinstance(value, str) else value
     if not isinstance(value, bool) or not word.search(text):
         return None
     return value if value != bool(no.search(text)) else None

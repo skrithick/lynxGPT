@@ -47,7 +47,6 @@ def test_a_shorter_true_point_is_kept(point: str) -> None:
         "12 years of Accounts Payable experience",
         "MS Excel and Tableau with pivot tables",
         "Oil and Gas or Marine experience",  # only preferred
-        "SAP certification",
         "Reports in Java and Python",
         "Direct team management",  # not needed
         "Bachelor's degree in Commerce",  # or a related field
@@ -74,3 +73,7 @@ def test_points_are_few_and_not_repeated() -> None:
     assert key_points(given, LINES, 1) == (given[0],)
     assert key_points("MS Excel", LINES, 7) == ()
     assert key_points(given, [], 7) == ()
+
+
+def test_a_point_from_the_preferred_section_is_marked_so() -> None:
+    assert key_points(["SAP certification"], LINES, 7) == ("SAP certification (preferred)",)

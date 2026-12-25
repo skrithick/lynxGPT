@@ -171,7 +171,7 @@ class _Run:
         # So that no slot waits for work; the client queues the calls for their turns.
         own = len(llm_settings.llm_api_keys) * max(1, len(llm_settings.llm_models))
         alt = len(llm_settings.llm_alt_api_keys) * len(llm_settings.llm_alt_models)
-        self.parallel = CALLS_PER_SLOT * max(1, own + alt)
+        self.parallel = settings.jobs_llm_parallel or CALLS_PER_SLOT * max(1, own + alt)
         self.clock = clock
         self.result = FormatResult()
         self.hashes: deque[str] = deque()

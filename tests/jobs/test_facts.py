@@ -214,3 +214,14 @@ def test_an_intern_is_one_whatever_else_the_title_says() -> None:
 def test_a_legal_notice_offers_no_leave() -> None:
     notice = "No discrimination for a medical condition (including family and medical leave)"
     assert fact("benefits", ["Paid leave"], notice) is None
+
+
+def test_travel_is_said_in_words() -> None:
+    assert fact("travel", "yes", "Travel needed: 10%") is True
+    assert fact("travel", "no", "No travel") is False
+    assert fact("travel", "none", "Travel needed: 10%") is None
+
+
+def test_on_call_duty_is_no_rotating_shift() -> None:
+    assert fact("shift", "rotating", "On-call support on a defined rotation") is None
+    assert fact("shift", "rotating", "Shifts are on rotation") == "rotating"

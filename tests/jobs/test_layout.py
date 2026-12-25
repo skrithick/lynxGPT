@@ -320,6 +320,22 @@ def test_education_keeps_its_alternative() -> None:
     assert read(f"- {whole}", s="1 needs", q="thin", e=whole).education == whole
 
 
+def test_an_entry_about_another_posting_is_refused() -> None:
+    def replies(given: str, title: str = "Shift Supervisor") -> dict[int, Layout]:
+        return read_reply(json.dumps({"jobs": [entry(h=given)]}), [posting(BODY, title)])
+
+    assert 0 in replies("Shift Supervisor (Pune)")
+    assert 0 in replies("Lead Associate", "Lead Associate | Engineering Foundry | Hyderabad")
+    assert replies("Branch Relationship Manager") == {}
+
+
+def test_a_range_may_stand_on_lines_of_its_own() -> None:
+    body = "Age\nMinimum: 24\nMaximum: 30\nExperience\nMinimum: 2\nMaximum: 6"
+    layout = read(body, s="1-6 needs", q="thin", y0=2, y1=6)
+    assert (layout.experience_min, layout.experience_max) == (2, 6)
+    assert read(body, s="1-6 needs", q="thin", y0=24, y1=30).experience_min is None
+
+
 def test_too_few_key_points_are_none() -> None:
     layout = read(do=["Plan the shift roster"], need=["Diploma in Mechanical Engineering"])
     assert (layout.key_duties, layout.key_needs) == (None, None)
@@ -333,6 +349,8 @@ def test_an_office_or_internal_people_say_nothing_of_the_job() -> None:
     assert (layout.work_mode, layout.job_type, layout.experience_min) == (None, None, None)
     assert read("5 days work from office", s="1 terms", w="onsite").work_mode == "onsite"
     assert read("Work from our Pune office", s="1 terms", w="onsite").work_mode == "onsite"
+    assert read("Regular reporting to the head", s="1 role", jt="full_time").job_type is None
+    assert read("Employee type: Regular", s="1 terms", jt="full_time").job_type == "full_time"
     assert read("Based at our Pune office", s="1 terms", w="onsite").work_mode is None
 
 

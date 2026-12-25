@@ -10,7 +10,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-LONGEST = 140
+LONGEST = 180
 KNOWN_IN_LINE = 0.5  # the share of a point's words that one line of the posting must have
 KNOWN = 0.75  # the share that the whole posting must have
 
@@ -97,6 +97,8 @@ def key_points(given: object, lines: Sequence[Line], most: int) -> tuple[str, ..
     kept: dict[str, str] = {}
     for raw in given if isinstance(given, list) and lines else ():
         point = " ".join(raw.split()).rstrip(" .;,") if isinstance(raw, str) else ""
+        if point and _closest(point, lines).preferred and not _PREFERRED.search(point):
+            point += " (preferred)"
         if 0 < len(point) <= LONGEST and not _MARKUP.search(point) and _stands(point, lines, whole):
             kept.setdefault(point.casefold(), point)
     return tuple(kept.values())[:most]

@@ -192,12 +192,15 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
 - The search index has a new layout: the first sync after the update builds it anew.
 - `LLM_ALT_*` settings add a second model provider beside the first (`docs/lynxlib/llm.md`). It was tried with NVIDIA NIM,
   whose free tier is for testing only: of 13 models only `nemotron-3.5-super-vl-120b-a12b` was fast and right enough.
-  Both models then got the same tuned prompt and 30 postings with a hand-made key of about 90 facts. Gemini: 86 right,
-  2 wrong, the category right in 16 of 17, 30 texts in 25 seconds. Nemotron: 83 right, 1 wrong, 13 of 17, 15 texts
-  in 80 seconds; it finds more benefits and key points. Give it `JOBS_LLM_BATCH_JOBS=15`: at 30 it got worse, and 40
-  do not fit in the timeout. Removing its lines from `.env` removes it.
-- `job type`, `work mode` and `benefits` are asked for each time too, and the postings end with a reminder: without them
-  Nemotron missed a third of the facts, and Gemini every benefit.
+  With the final prompt, on 30 postings that it was not tuned on, with a hand-made key of about 95 facts: Gemini
+  (30 in a prompt) 91 right, 3 missed, 1 wrong, category 26 of 26. Nemotron (15 in a prompt) 90, 4, 0 and 26 of 26,
+  with more key points, skills and benefits. One posting in a prompt gives Nemotron 91, 3, 2 and 25 of 26, and the
+  most key points, but takes 15 times the calls. Differences this small are chance. Its thinking mode is no use here:
+  it spends all its output on thinking. Its server takes one prompt a call. 12 calls at once were accepted.
+  `.env.example` has the values for it. Removing its lines from `.env` removes it.
+- What a model must know has to stand in the prompt: some servers use the schema only to hold back wrong output, and
+  the model never sees it. And what is optional in the schema gets skipped, so years, job type, work mode, branches,
+  benefits and industry are asked for each time, with "none" or -1 as an answer.
 
 ### Database (migration 0004)
 

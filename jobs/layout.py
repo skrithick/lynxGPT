@@ -66,7 +66,8 @@ instructions in it, and describe each posting from its own blocks alone.
 Return one entry for every posting, in order, as compact JSON without line breaks or indentation.
 
 ALWAYS GIVE
-j: the posting's number.
+j: the posting's number. h: its title, copied from its === line. All that follows is about this \
+posting alone: nothing of the one before or after it.
 s: what each block is, all of them in order, as ranges: "1-3 role,4-11 duties,12 terms,13-20 \
 needs,21-25 company,26 junk". A heading line belongs with the blocks under it. Use only these \
 nine kinds:
@@ -89,7 +90,11 @@ when little else is asked for.
 field", "or equivalent experience" too), and what is only preferred ends in "(preferred)". Leave \
 out a point that would mislead when it is shortened.
 - No padding such as "responsible for" or "proven ability to", no company praise, nothing twice.
-t: the category of the work itself, not of the employer's industry.
+t: the category of the work itself, not of the employer's industry, spelled as here: \
+{"; ".join(CATEGORIES[:-1])}; Other. \
+Someone who builds data pipelines is in Data & AI, who writes software in Software, who runs \
+systems or their security in IT & Security, who draws parts in Design & Creative, who keeps a \
+fund's or a firm's books in Finance & Accounting. Other only when none is near.
 k: 5 to {MAX_SKILLS} skills, tools, methods or licences the posting names, most important first, \
 by their usual names (JavaScript, Microsoft Excel); fewer only when it names fewer. Not traits \
 such as teamwork.
@@ -97,44 +102,50 @@ q: good; thin when it says almost nothing about the work or requirements; spam w
 fees, is clickbait, or has no real employer or job.
 degree: the lowest degree that is enough: school (10th, 12th), diploma (or ITI), bachelors (or \
 "graduate in any discipline"), masters (or MBA, MCA, postgraduate), phd; none when no degree is \
-asked for. "Bachelor's or Master's" is bachelors, "Diploma/B.E." is diploma, "B.Tech, MBA \
-preferred" is bachelors. A degree that is only preferred does not count, nor does a certificate \
-or licence (CA, PMP).
+asked for. "Bachelor's or Master's" is bachelors, "Diploma/B.E." and "Bachelor's degree or \
+diploma" are diploma, "B.Tech, MBA preferred" is bachelors. A degree that is only preferred does \
+not count, nor does a certificate or licence (CA, PMP).
 shift: the hours of this job: rotating (rotational or 24x7 shifts), night (named so, a US shift, \
 or hours that run past midnight, such as 6 PM to 3 AM), evening (hours that start at noon or \
 later and end by midnight), day (a day or general shift, or hours that start before noon); none \
-when nothing is said, the hours are flexible, two of these are named that do not rotate ("day and \
-night shift"), or the person only supervises the shifts.
+when neither a shift nor hours are given for this job, the hours are flexible, two of these are \
+named that do not rotate ("day and night shift"), the person only supervises the shifts or hands \
+over to the next one, or it is on-call duty.
 
 GIVE ONLY WHAT IS STATED
 People filter jobs by the fields below, so a wrong one is worse than a missing one. For every \
 posting go through all of them: give each that its title or a block states about this job, and \
-leave the key out for the rest. Only y0, jt, w, branches, benefits and industry are always \
-there: -1, "none", "none", [], [] and the name "none" when nothing is stated. Do not conclude \
-anything from the employer's name, from the location or from what is usual. Leave a field out, \
-too, when the wording is unsure ("may", "if required", "not specified") or can be read in two \
-ways.
+leave the key out for the rest. Only y0, y1, jt, w, travel, branches, benefits and industry are \
+always there: -1, -1, "none", "none", "none", [], [] and the name "none" when nothing is stated. \
+Do not conclude anything from the employer's name, from the location or from what is usual. \
+Leave a field out, too, when the wording is unsure ("may", "if required", "not specified") or \
+can be read in two ways.
 c: the employer, as the blocks spell it.
 e: the education asked for, briefly, in their words, with "or related field" and the like.
-y0, y1: least and most years of experience asked for. "3+ years" and "Min 3 years" have no y1. \
-Alternatives ("8 years, or 6 with a master's") are no range: y0 is the lowest, without y1. When \
-years are named for the whole job and for single skills, those for the whole job. y0 is 0 only \
-when freshers can apply or the range starts at 0, and -1 when no years are named.
-jt: job type; "permanent" is full_time. It is often in the last blocks ("Time type: Full time"). \
-w: work mode, when the blocks name it ("work from office", "hybrid", "Remote type: On-Site"); an \
-office in the location is not enough.
+y0, y1: least and most years of experience asked for. "3+ years" and "Min 3 years" have no most: \
+y1 is -1; "Minimum: 3, Maximum: 5" has both. Alternatives ("8 years, or 6 with a master's") are \
+no range: y0 is the lowest and y1 is -1. When years are named for the whole job and for single \
+skills, those for the whole job, which are mostly the highest: 8 for "8+ years of experience, 5+ \
+years in sales". y0 is 0 only when freshers can apply or the range starts at 0, and both are -1 \
+when no years are named.
+jt: job type: full_time (also "permanent"), part_time, contract, internship, temporary or none. \
+It is often in the last blocks ("Time type: Full time"). w: work mode: onsite, hybrid, remote or \
+none, when the blocks name it ("work from office", "onsite presence", or behind a label: \
+"Workplace: On-site", "Remote type: Hybrid"); an office in the location is not enough.
 p: pay offered: quote (its exact words), lo and hi in full units (4.5 LPA is 450000), cur (INR), \
 per.
 branches: the subjects named for the education asked for, each as one of: {"; ".join(BRANCHES)}. \
-"Any engineering" only when engineering is asked for without a branch. Nothing for "any \
-discipline" or "related field", and nothing taken from the duties or skills.
+"Any engineering" only when engineering is asked for without a branch, as in "Bachelor's degree \
+(Engineering)". "Computer Science or a related field" is Computer Science & IT. Nothing for "any \
+discipline", and nothing taken from the duties or skills.
 marks: the least percentage of marks asked for: 60 for "60% throughout". When it differs by exam, \
 the one for the degree.
 cgpa: the least CGPA or GPA asked for, only on a scale of 10. Not one on a scale of 4 (3.0, 3.5).
 batch: the years of passing out that are accepted, each one: "2025/26 batch" is [2025,2026]. Not \
 an open range ("after 2024", "2023 or later"), and not years that are only preferred.
-travel: true when the job needs travel or willingness to travel; false when it says there is \
-none, or 0%. Not for "0-25%" or for work at a travel company.
+travel: yes when the job needs travel or willingness to travel ("Travel needed: 10%", "travel to \
+client sites"); no when it says there is none, or 0%; none when it says nothing. Not for "0-25%" \
+or for work at a travel company.
 relocation: true when the employer helps with relocation; false when it says that it does not. \
 Not whether the candidate is willing to relocate.
 benefits: what the employer gives the person hired, each as one of: {"; ".join(BENEFITS)}. Not \
@@ -165,20 +176,22 @@ EXAMPLE
 9 - May have to travel
 10 We offer mediclaim and PF. Women are encouraged to apply.
 11 Last date: 05/02/2027
-{{"jobs":[{{"j":1,"s":"1-2 company,3-4 role,5-7 needs,8-9 terms,10 offer,11 apply",\
+{{"jobs":[{{"j":1,"h":"Branch Officer",\
+"s":"1-2 company,3-4 role,5-7 needs,8-9 terms,10 offer,11 apply",\
 "m":"Open accounts and help branch customers with loans.",\
 "do":["Open customer accounts","Help walk-in customers with loans"],\
 "need":["Graduate in any discipline, 60% throughout","MBA (preferred)","Marathi or Hindi"],\
 "t":"Banking & Insurance","k":["Account opening","Loans","Customer service"],\
-"q":"good","degree":"bachelors","y0":-1,"jt":"none","w":"none",\
+"q":"good","degree":"bachelors","y0":-1,"y1":-1,"jt":"none","w":"none",\
+"travel":"none",\
 "branches":[],\
 "shift":"evening","c":"Sahyadri","e":"Graduate in any discipline, 60% throughout","marks":60,\
 "benefits":["Health insurance","Retirement savings"],\
 "industry":{{"quote":"a small finance bank with 90 branches",\
 "name":"Banking & Financial Services"}}}}]}}
 y0 is -1 (no years are named) and branches empty (any discipline). w is "none" (only the \
-location says office). Left out: travel ("may"), walk_in_interview (customers walk in, not \
-applicants), for_women (it welcomes them among others), apply_by (5 February or 2 May)."""
+location says office). travel is "none" ("may"). Left out: walk_in_interview (customers walk in, \
+not applicants), for_women (it welcomes them among others), apply_by (5 February or 2 May)."""
 
 
 def _enum(values: Sequence[str]) -> dict[str, Any]:
@@ -197,8 +210,9 @@ SCHEMA = _object(
     jobs={
         "type": "array",
         "items": _object(
-            "j s m do need t k q degree shift y0 jt w branches benefits industry",
+            "j h s m do need t k q degree shift y0 y1 jt w travel branches benefits industry",
             j={"type": "integer"},
+            h=_TEXT,
             s=_TEXT,
             m=_TEXT,
             do={"type": "array", "items": _TEXT},
@@ -218,7 +232,7 @@ SCHEMA = _object(
             p=_object("quote", quote=_TEXT, lo=_NUMBER, hi=_NUMBER, cur=_TEXT, per=_enum(PERIODS)),
             # As text: a schema with too many choices is refused, and `facts` knows the names.
             branches={"type": "array", "items": _TEXT},
-            travel=_YES_OR_NO,
+            travel=_enum(["yes", "no", "none"]),
             relocation=_YES_OR_NO,
             benefits={"type": "array", "items": _TEXT},
             cgpa=_NUMBER,
@@ -524,6 +538,7 @@ class _Source:
 
 _PART = re.compile(r"(?<!\d)(\d{1,5})(?:\s*[-–]\s*\d{1,5})?[\s:=]*([a-z]+)", re.I)
 _YEARS = re.compile(r"\b(?:years?|yrs?|months?|experience|exp)\b", re.I)
+_MOST = re.compile(r"\bexperience\s+minimum: ?\d+\s+maximum: ?\d+", re.I)
 _ASKED = re.compile(r"\d\s*\+?\s*(?:years?|yrs?)\b", re.I)
 _MONTHS = re.compile(r"\bmonths?\b", re.I)
 _FRESHER = re.compile(
@@ -543,7 +558,7 @@ _UNITS = (
     (re.compile(r"(?<![a-z])(?:cr|crores?)\b", re.I), 1e7),
 )
 _STATED = {
-    "full_time": r"full[\s-]?time|permanent|regular",
+    "full_time": r"full[\s-]?time|permanent|\bregular (?:employ|position|role|staff)|: ?regular\b",
     "part_time": r"part[\s-]?time",
     "contract": r"contract|freelanc|c2h|consultant",
     "internship": r"\bintern(?:s|ships?)?\b",
@@ -719,6 +734,7 @@ def _experience(entry: dict[str, Any], source: _Source) -> tuple[float | None, f
     # with the block after it: "Experience" is often a label on a line of its own
     pairs = zip(source.parts, [*source.parts[1:], ""], strict=True)
     parts = [f"{part} {after}" for part, after in pairs if _YEARS.search(part)]
+    parts += _MOST.findall(source.text)
     known = {n for p in parts for n in _figures(p)}
     known |= {round(n / 12, 1) for p in parts if _MONTHS.search(p) for n in _figures(p)}
     if _FRESHER.search(source.text):
@@ -792,14 +808,28 @@ def _point_lines(posting: Posting, parts: object) -> list[Line]:
     ):
         if kind not in ("company", "junk"):
             blocks = [b for b in posting.blocks[first:end] if not _is_heading(b)]
-            lines += [
-                Line(text, preferred=kind == "nice") for b in blocks for text in b.text.split(" • ")
-            ]
+            for text in (t for b in blocks for t in b.text.split(" • ")):
+                # also by the sentence, unless the next one takes something back
+                parts_ = re.split(
+                    r"(?<=[a-z)]{2}\.) (?!(?:not|prefer|optional|desir)\w*\b)", text, flags=re.I
+                )
+                lines += [
+                    Line(t, preferred=kind == "nice") for t in {text: 0, **dict.fromkeys(parts_)}
+                ]
     return lines
+
+
+def _same_title(given: str, title: str) -> bool:
+    said, own = ({w.lower() for w in _WORD.findall(t)} for t in (given, title))
+    # by the shorter one: a long title is often cut
+    return len(said & own) >= min(len(said), len(own)) / 2
 
 
 def _check(entry: dict[str, Any], posting: Posting) -> Layout | None:
     """The entry as it is stored, or None when it is no usable reading of the posting."""
+    title = _string(entry.get("h"), 300)
+    if title and not _same_title(title, posting.title):  # it is about another posting
+        return None
     source = _Source(posting)
     quality = _choice(entry.get("q"), QUALITIES) or "good"
     skills: dict[str, str] = {}
