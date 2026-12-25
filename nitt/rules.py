@@ -53,6 +53,7 @@ RULES = CrawlRules(
     start_urls=(f"{SITE_URL}/home/",),
     allowed_domains=("www.nitt.edu",),
     https_only=True,  # the site links to the same page over http and https
+    host_aliases=(("nitt.edu", "www.nitt.edu"),),  # and with and without "www"
     # Answered with 200 and "The requested page does not exist."
     dead_paths=(
         "/home/about/visions/",
@@ -84,7 +85,10 @@ RULES = CrawlRules(
         r"/faculty/[^/]+/.+",
         r"/students/events/",
         r"/fees_section/previous",
-        r"/home/id/",
+        # Of alumni relations: only scholarships and the forms of international students.
+        r"/home/id/(?!$|scholarship|cform|rect|results_)",
+        # Superseded lists of whom to call.
+        r"/antiragging/(?=.*(squad|commit)).*(20(1\d|2[0-4])|_22\.)",
         r"/iday",
         r"/rc/q1journals",
         r"/icsr/teqip3",
@@ -110,17 +114,25 @@ RULES = CrawlRules(
         r"|brochure|prospectus",
         r"admission|policy|nirf|annual[-_]report|circular|notice|scholarship|holiday",
         r"placement|exam|hostel|conduct|disciplin|\borcr[-_]|\bair[-_]\d{4}",
+        r"ragging|insurance|reimbursement|student[-_ ]aid|/cform/|\bmenu\b|messes|webmail"
+        r"|social[-_ ]media",
     ),
     # Or a link must say so: many files are named like "doc_123.pdf".
     pdf_allow_link_text=(
         r"\b(curricul(um|a)|syllab(us|i)|regulations?|rules|ordinances?|fees?|calendar"
         r"|time[- ]?tables?|brochure|prospectus|admissions?|polic(y|ies)|nirf|annual\s+report"
         r"|circulars?|notices?|scholarships?|holidays?|placements?|exam(s|inations?)?|hostels?"
-        r"|conduct|disciplin(e|ary)|orcr)\b",
+        r"|conduct|disciplin(e|ary)|orcr"
+        r"|(anti[- ]?)?ragging|insurance|reimbursement|mess\s+menu|student\s+aid)\b",
     ),
     pdf_min_year=2020,  # an older year in a file name marks an archived document
     # These apply until replaced, however old: curricula to the batches still running.
-    pdf_year_exempt=(r"/curriculum/", r"regulation|ordinance|rules|conduct|disciplin"),
+    # In alumni scholarships the year is that of the batch that gives them.
+    pdf_year_exempt=(
+        r"/curriculum/",
+        r"regulation|ordinance|rules|conduct|disciplin",
+        r"/home/id/",
+    ),
     blocked_link_text=(
         r"\btender(s)?\b",
         r"\bquotation(s)?\b",
@@ -167,7 +179,7 @@ RULES = CrawlRules(
         r"logo",  # templates and blank forms
         r"diamond[-_]jubilee",
         r"certificate[-_]template",
-        r"form[-_]\d+",
+        r"form[-_]\d+(?<!20\d\d)(?!\d)",  # by number; "Form_2026" is a current one
     ),
     pdf_keep_names=(
         r"syllabus",

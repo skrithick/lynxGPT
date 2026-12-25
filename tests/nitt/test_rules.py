@@ -190,3 +190,33 @@ def test_error_pages_served_as_200(signal: str) -> None:
 def test_only_the_top_of_a_page_marks_it_dead() -> None:
     assert not is_dead_page(f"<p>{'word ' * 400}</p><p>Page Not Found</p>")
     assert not is_dead_page("<p>\x00\ud800 broken <<<")
+
+
+@pytest.mark.parametrize(
+    ("url", "fetched"),
+    [
+        ("https://nitt.edu/home/admissions/phd/FAQs_Admissions_2027.pdf", True),
+        ("https://www.nitt.edu:443/home/id/", True),
+        ("https://www.nitt.edu/home/id/scholarship/RECT89_Student_Aid_Fund_2026-27.pdf", True),
+        ("https://www.nitt.edu/home/id/Results_1978_EWS_Student_Aid_fund.pdf", True),
+        ("https://www.nitt.edu/home/id/cform/Bonafide%20certificate%20template.pdf", True),
+        ("https://www.nitt.edu/home/id/awardees/", False),
+        ("https://www.nitt.edu/home/id/DAA-Application-2025-Ext.pdf", False),
+        ("https://www.nitt.edu/home/students/antiragging/Where-can-I-get-help.pdf", True),
+        ("https://www.nitt.edu/home/students/antiragging/Anti_Ragging_Committee2025.pdf", True),
+        ("https://www.nitt.edu/home/students/antiragging/Anti_Ragging_Committee2024.pdf", False),
+        ("https://www.nitt.edu/x/antiragging/Anti Ragging 2024-25 faculty squad.pdf", False),
+        ("https://www.nitt.edu/x/antiragging/AntiRagging_Commitee_contact_Nov_2022.pdf", False),
+        ("https://www.nitt.edu/home/students/insurance_forms/Claim_Process.pdf", True),
+        ("https://www.nitt.edu/home/MENU-NITT-MESSES.pdf", True),
+        ("https://www.nitt.edu/x/Hostel_Accommodation_Application_Form_2026_Aug.pdf", True),
+        ("https://www.nitt.edu/home/Students_Quick_Start_Guide_OCTA_Webmail.pdf", True),
+        ("https://www.nitt.edu/home/righttoinfoact/employees-list-dec2026.pdf", False),
+    ],
+)
+def test_what_a_check_by_hand_found_missing(url: str, fetched: bool) -> None:
+    url = normalize(RULES, url)
+    assert (drop_reason(RULES, url) is None) is fetched
+    assert not fetched or classify(
+        RULES, url=url, status=200, content_type="application/pdf", body_text=""
+    )[0] in (None, "high")

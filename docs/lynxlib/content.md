@@ -114,6 +114,8 @@ async def crawl(settings: Settings) -> CrawlResult:
 - It connects over IPv6 or IPv4, whichever answers. A crawl far slower than a browser is worth
   measuring over each (`curl -4`, `curl -6`): some networks carry one of them many times slower.
 - A default port in a link (`https://example.org:443/`) is left out, so one page is crawled once.
+  For a site that answers under two names, `host_aliases=(("example.org", "www.example.org"),)` does
+  the same.
 - `drop_reason(rules, url, link_text)` says which rule drops a URL: use it to debug rules.
 
 ## `lynxlib.documents`

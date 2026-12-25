@@ -643,3 +643,22 @@ def test_a_default_port_names_the_same_page() -> None:
         ("https://example.test/a:443/b", "https://example.test/a:443/b"),
     ):
         assert normalize(plain, given) == same
+
+
+def test_a_second_name_of_the_site_is_rewritten() -> None:
+    rules = CrawlRules(
+        start_urls=("https://www.example.test/",),
+        allowed_domains=("www.example.test",),
+        https_only=True,
+        host_aliases=(("example.test", "www.example.test"),),
+    )
+    assert CrawlRules.model_validate_json(rules.model_dump_json()) == rules
+    for given, same in (
+        ("http://Example.test:80/a?u=http://b", "https://www.example.test/a?u=http://b"),
+        ("https://example.test", "https://www.example.test"),
+        ("https://www.example.test/a", "https://www.example.test/a"),
+        ("https://other.example.test/a", "https://other.example.test/a"),
+        ("https://example.test.evil.test/a", "https://example.test.evil.test/a"),
+        ("https://example.test@evil.test/a", "https://example.test@evil.test/a"),
+    ):
+        assert normalize(rules, given) == same

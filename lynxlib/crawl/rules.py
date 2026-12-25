@@ -45,6 +45,8 @@ class CrawlRules(BaseModel):
     start_urls: tuple[str, ...] = Field(min_length=1)
     allowed_domains: tuple[str, ...] = Field(min_length=1)  # their subdomains too
     https_only: bool = False
+    # (host, the host to use in its place), for a site that answers under two names
+    host_aliases: tuple[tuple[str, str], ...] = ()
     dead_paths: tuple[str, ...] = ()  # exact paths, with or without the last "/"
     allowed_extensions: tuple[str, ...] = ("", ".html", ".htm", ".php", ".pdf", ".asp", ".aspx")
     blocked_paths: tuple[str, ...] = ()  # unquoted path, query as written; lowercase
@@ -139,7 +141,11 @@ def normalize(rules: CrawlRules, url: str) -> str:
     # A port that goes without saying, as in "https://example.org:443/", names no other page.
     url = _DEFAULT_PORT.sub(r"\1\2", url, count=1)
     if rules.https_only and url[:7].lower() == "http://":
-        return f"https://{url[7:]}"
+        url = f"https://{url[7:]}"
+    for alias, host in rules.host_aliases:
+        start = re.match(rf"(https?://){re.escape(alias)}(?=[/?#]|$)", url, re.IGNORECASE)
+        if start:
+            return f"{start[1]}{host}{url[start.end() :]}"
     return url
 
 
