@@ -8,8 +8,9 @@ let creating = false; // the form makes an account instead of signing in
 
 export const signedIn = () => Boolean(localStorage.getItem(TOKEN));
 
-/** Calls the API; gives the JSON, or null for an empty answer. A refused token ends the session. */
-export async function request(path, { method = "GET", body, signal } = {}) {
+const failure = (message, status) => Object.assign(new Error(message), { status });
+
+async function send(path, { method = "GET", body, signal } = {}) {
   const token = localStorage.getItem(TOKEN);
   const res = await fetch(`/api/${path}`, {
     method,
@@ -26,9 +27,37 @@ export async function request(path, { method = "GET", body, signal } = {}) {
   }
   if (!res.ok) {
     const problem = await res.json().catch(() => null);
-    throw Object.assign(new Error(problem?.error?.message || `HTTP ${res.status}`), { status: res.status });
+    throw failure(problem?.error?.message || `HTTP ${res.status}`, res.status);
   }
+  return res;
+}
+
+/** Calls the API; gives the JSON, or null for an empty answer. A refused token ends the session. */
+export async function request(path, options) {
+  const res = await send(path, options);
   return res.status === 204 ? null : res.json();
+}
+
+/** Calls a route that answers with server-sent events, and yields each as `[name, data]`. */
+export async function* events(path, options) {
+  const res = await send(path, options);
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      const whole = (rest + value).split("\n\n");
+      rest = whole.pop();
+      for (const event of whole) {
+        const [, name, data] = event.match(/^event: ([^\n]*)\ndata: ([^\n]*)$/) ?? [];
+        if (name === "error") throw failure(JSON.parse(data).message, res.status);
+        if (name) yield [name, JSON.parse(data)];
+      }
+    }
+  } finally {
+    reader.cancel().catch(() => {});
+  }
 }
 
 function report(text) {

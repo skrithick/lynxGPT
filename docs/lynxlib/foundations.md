@@ -168,8 +168,12 @@ def main() -> None:
 - Always there: `/api/health` (503 when the database is down), `/api/docs`, `/api/openapi.json`.
 - Every error has one shape: `{"error": {"code", "message", "details"?}}`. Raise a `LynxError`; do
   not build error responses. Any failed model call shows one fixed sentence (`LLM_UNAVAILABLE` in
-  `web/errors.py`). A streaming route has already sent its status, so it must put that same sentence
-  in its error event itself.
+  `web/errors.py`).
+- `return await event_stream(events())`, from `web.events`, answers with server-sent events; `events`
+  is an async generator of `(name, data)`. What fails before the first event is an ordinary error
+  with its status; a later failure becomes a last event `error`, with the same `code` and
+  `message`. In a page, `for await (const [name, data] of events(path, options))` from
+  `/ui/session.js` reads them, and throws at an `error`.
 - `require_admin_token` checks the `X-Admin-Token` header against `ADMIN_TOKEN`. While that is empty
   the route answers 403.
 - Limit a route with `await enforce(deps, "bucket", client_ip(request, deps), limit, window_s)`, both

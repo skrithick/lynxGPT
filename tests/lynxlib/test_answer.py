@@ -15,7 +15,7 @@ from lynxlib.cache import Cache
 from lynxlib.core.clock import FixedClock
 from lynxlib.core.errors import LLMBudgetError, LLMCallError, LLMQuotaError, UsageError
 from lynxlib.db import Database
-from lynxlib.llm import LLMResponse, Purpose
+from lynxlib.llm import LLMResponse, MemoryUsageSink, Purpose
 from lynxlib.llm.fake import FakeCall, FakeLLM
 from lynxlib.retrieval import (
     Answer,
@@ -781,3 +781,78 @@ async def test_a_question_with_nothing_found_or_that_fails_is_timed_too(
     assert failed["outcome"] == "failed"
     assert "model_ms" in failed
     assert QUESTION not in caplog.text
+
+
+# --- streaming ------------------------------------------------------------------------------
+
+
+async def streamed(bench: Bench, question: str = QUESTION) -> tuple[str, Answer]:
+    """The pieces joined, and the answer, which has to come last."""
+    *pieces, last = [part async for part in bench.answerer.stream(question)]
+    assert isinstance(last, Answer)
+    assert all(isinstance(piece, str) and piece for piece in pieces)
+    return "".join(str(piece) for piece in pieces), last
+
+
+async def test_a_stream_ends_in_the_answer_that_ask_gives(db: Database, app_tables: None) -> None:
+    bench = Bench(db, extra=[hit(1), hit(2)])
+    bench.llm.push("Fees are due on Friday [2].", "Fees are due on Friday [2].")
+    text, answer = await streamed(bench)
+    assert text == "Fees are due on Friday [2]."  # as the model numbered it
+    assert answer == Answer(
+        "Fees are due on Friday [1].", (Citation("articles", "T2", "https://x/2"),)
+    )
+    assert await Bench(db, extra=[hit(1), hit(2)], llm=bench.llm).answerer.ask(QUESTION) == answer
+    streaming, asking = [c for c in bench.llm.calls if c.method in ("stream", "generate")]
+    assert streaming.messages == asking.messages
+    assert (streaming.temperature, streaming.max_output_tokens) == (
+        asking.temperature,
+        asking.max_output_tokens,
+    )
+
+
+async def test_a_streamed_answer_is_cached_for_both_ways_of_asking(
+    db: Database, app_tables: None
+) -> None:
+    bench = Bench(db, extra=[hit(1)])
+    bench.llm.push("On Friday [1].")
+    _, answer = await streamed(bench)
+    assert await bench.answerer.ask(QUESTION) == answer
+    assert await streamed(bench) == ("", answer)
+
+
+async def test_a_stream_without_passages_calls_no_model(db: Database, app_tables: None) -> None:
+    bench = Bench(db)
+    assert await streamed(bench) == ("", Answer(PROMPT.no_answer, ()))
+    with pytest.raises(UsageError):
+        await anext(bench.answerer.stream("  "))
+
+
+async def test_a_stream_leaves_out_passages_over_the_budget(db: Database, app_tables: None) -> None:
+    asking, streaming = Bench(db, extra=[]), Bench(db, extra=[])
+    for bench in (asking, streaming):
+        bench.extra = [hit(1, "a " * 400), hit(2, "b " * 400)]
+        bench.llm.settings = bench.llm.settings.model_copy(update={"llm_budget_chat": 450})
+        bench.llm.push("Yes [1].")
+    answer = await asking.answerer.ask(QUESTION)
+    assert await streamed(streaming) == ("Yes [1].", answer)
+    assert "b b" not in streaming.llm.calls[-1].messages[1].content
+
+
+async def test_a_stream_left_early_is_closed_and_not_cached(db: Database, app_tables: None) -> None:
+    bench = Bench(db, extra=[hit(1)])
+    sink = bench.llm.sink = MemoryUsageSink()
+    bench.llm.push("A long answer about fees [1].")
+    stream = bench.answerer.stream(QUESTION)
+    assert isinstance(await anext(stream), str)
+    await stream.aclose()
+    assert sink.records[-1].ok is False
+    bench.llm.push("Another [1].")
+    assert (await bench.answerer.ask(QUESTION)).text == "Another [1]."
+
+
+async def test_an_empty_stream_is_an_error(db: Database, app_tables: None) -> None:
+    bench = Bench(db, extra=[hit(1)])
+    bench.llm.push(" ")
+    with pytest.raises(LLMCallError):
+        await streamed(bench)

@@ -136,6 +136,7 @@ class FakeLLM(GatedLLM):
         tools: Sequence[ToolSpec],
         max_output_tokens: int,
         estimate: int,
+        temperature: float | None = None,
     ) -> AsyncGenerator[StreamChunk]:
         call = FakeCall(
             "stream",
@@ -144,7 +145,7 @@ class FakeLLM(GatedLLM):
             list(tools),
             None,
             estimate,
-            self.settings.llm_temperature,
+            self.settings.llm_temperature if temperature is None else temperature,
             max_output_tokens,
         )
         resp = self._next(call)

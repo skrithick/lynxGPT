@@ -588,6 +588,7 @@ async def test_the_server_imports_without_a_database_or_a_key() -> None:
         assert {(p, *methods) for p, methods in paths.items() if not p.startswith(others)} == {
             ("/api/health", "get"),
             ("/api/nitt/query", "post"),
+            ("/api/nitt/query/stream", "post"),
             ("/api/nitt/notices", "get"),
             ("/api/nitt/notices/{notice_id}", "get"),
             ("/api/nitt/pages", "get"),

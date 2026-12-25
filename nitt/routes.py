@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import aclosing
 from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import select
 
@@ -23,8 +25,10 @@ from lynxlib.crawl import CrawlError
 from lynxlib.db import Base
 from lynxlib.documents.text import storable
 from lynxlib.fetch import FetchError
+from lynxlib.retrieval import Answer
 from lynxlib.retrieval import Turn as EarlierTurn
 from lynxlib.retrieval.history import HISTORY_TURNS
+from lynxlib.web.events import Event, event_stream
 from lynxlib.web.guards import client_ip, enforce, limited_body, require_admin_token
 from nitt import models, operations
 from nitt.answers import NEWEST_NOTICES, build_answerer
@@ -90,6 +94,17 @@ class Source(BaseModel):
 class QueryResponse(BaseModel):
     answer: str
     sources: list[Source]
+
+
+def _earlier(body: QueryRequest) -> list[EarlierTurn]:
+    return [EarlierTurn(t.question, t.answer) for t in body.history if t.question or t.answer]
+
+
+def _reply(answer: Answer) -> QueryResponse:
+    sources = [
+        Source(type=_SOURCE_TYPES[c.source], title=c.title, url=c.url) for c in answer.sources
+    ]
+    return QueryResponse(answer=answer.text, sources=sources)
 
 
 class _Row(BaseModel):
@@ -197,14 +212,23 @@ def router(nitt: Nitt) -> APIRouter:
     @anyone.post("/query", response_model=QueryResponse)
     async def query(body: QueryRequest, request: Request) -> QueryResponse:
         await allow_question(request)
-        history = [
-            EarlierTurn(t.question, t.answer) for t in body.history if t.question or t.answer
-        ]
-        answer = await answerer.ask(body.question, history)
-        sources = [
-            Source(type=_SOURCE_TYPES[c.source], title=c.title, url=c.url) for c in answer.sources
-        ]
-        return QueryResponse(answer=answer.text, sources=sources)
+        return _reply(await answerer.ask(body.question, _earlier(body)))
+
+    @anyone.post("/query/stream", response_class=StreamingResponse)
+    async def query_stream(body: QueryRequest, request: Request) -> StreamingResponse:
+        """Server-sent events: `text` for each piece as it is written, `{"text"}`, then `answer`,
+        the body of `/query`, which replaces them. If it breaks off, `error` comes last."""
+        await allow_question(request)
+
+        async def events() -> AsyncGenerator[Event]:
+            async with aclosing(answerer.stream(body.question, _earlier(body))) as pieces:
+                async for piece in pieces:
+                    if isinstance(piece, str):
+                        yield "text", {"text": piece}
+                    else:
+                        yield "answer", _reply(piece).model_dump()
+
+        return await event_stream(events())
 
     @anyone.get("/notices", response_model=list[Notice])
     async def notices() -> Any:

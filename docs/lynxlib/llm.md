@@ -45,7 +45,7 @@ a rate limit, so a long run should also stop after several failed calls in a row
   wrong sometimes. `complete_items(text)` (`lynxlib.llm.partial`) gives the whole objects of a list
   whose reply was cut off at `max_output_tokens`, so that only the rest is asked for again.
 - `stream(...)` yields `StreamChunk`s; the last carries the whole `response`. Close the generator if
-  you stop early (`contextlib.aclosing`).
+  you stop early (`contextlib.aclosing`). It takes `temperature=`, as `generate` does.
 - `embed(texts, task="document" | "query")` returns normalized vectors, in batches. The task matters:
   stored text is a document, a search is a query. One query's vector is cached for a day.
   Embeddings come from Voyage AI over its own API, with their own keys (`LLM_EMBED_API_KEYS`): the

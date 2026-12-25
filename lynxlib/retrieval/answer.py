@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from contextlib import aclosing
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, tzinfo
 
@@ -13,7 +14,7 @@ from lynxlib.core.clock import Clock
 from lynxlib.core.errors import LLMBudgetError, LLMCallError, LynxError, UsageError
 from lynxlib.core.log import get_logger
 from lynxlib.core.timing import Stopwatch
-from lynxlib.llm import LLMClient, LLMResponse, Message, Purpose
+from lynxlib.llm import LLMClient, LLMResponse, Message, Purpose, StreamChunk
 from lynxlib.retrieval.citations import (
     Citation,
     build_context,
@@ -43,6 +44,18 @@ class AnswerPrompt:
     system: str  # how to answer from the numbered passages
     rewrite: str  # how to turn a follow-up into a search query
     no_answer: str  # the reply when nothing is found
+
+
+@dataclass(frozen=True)
+class _Asked:
+    """A question on its way to the model, with what was found for it."""
+
+    question: str
+    earlier: str
+    today: date
+    key: str  # of the answer in the cache
+    hits: list[Hit]
+    resolved: bool  # False: a follow-up whose rewriting failed
 
 
 def _from_cache(value: object) -> Answer | None:
@@ -107,18 +120,91 @@ class Answerer:
             answer, outcome = await self._ask(question, history, watch)
             return answer
         finally:
-            log.info(
-                "retrieval.timing",
-                "Handled a question",
-                corpus=self._corpus.name,
-                outcome=outcome,
-                **watch.fields(),
-            )
+            self._log(watch, outcome)
+
+    async def stream(
+        self, question: str, history: Sequence[Turn] = ()
+    ) -> AsyncGenerator[str | Answer]:
+        """`ask`, with the model's text in pieces as it is written, and the `Answer` last.
+
+        The pieces are a preview: they cite passages by the numbers the model was given, which the
+        `Answer` renumbers, so it replaces them. An answer from the cache, or one that found
+        nothing, comes without pieces. The log line also has `first_ms`, the wait for the first
+        piece. Close the generator if you stop early.
+        """
+        if not question.strip():
+            raise UsageError("the question is empty")
+        watch = Stopwatch()
+        outcome = "failed"
+        try:
+            asked = await self._prepare(question, history, watch)
+            if not isinstance(asked, _Asked):
+                answer, outcome = asked
+                yield answer
+                return
+            reply: LLMResponse | None = None
+            with watch.step("model"):
+
+                async def begin(
+                    messages: list[Message],
+                ) -> tuple[StreamChunk, AsyncGenerator[StreamChunk]]:
+                    chunks = self._llm.stream(
+                        messages,
+                        purpose=Purpose.CHAT,
+                        temperature=self._settings.rag_temperature,
+                        max_output_tokens=self._settings.rag_max_output_tokens,
+                    )
+                    return await anext(chunks), chunks
+
+                with watch.step("first"):
+                    (chunk, chunks), groups = await self._fitting(asked, begin)
+                async with aclosing(chunks):
+                    while reply is None:
+                        if chunk.delta:
+                            yield chunk.delta
+                        reply = chunk.response
+                        if reply is None:
+                            chunk = await anext(chunks)
+            answer = await self._finish(asked, reply, groups)
+            outcome = "answered"
+            yield answer
+        finally:
+            self._log(watch, outcome)
+
+    def _log(self, watch: Stopwatch, outcome: str) -> None:
+        log.info(
+            "retrieval.timing",
+            "Handled a question",
+            corpus=self._corpus.name,
+            outcome=outcome,
+            **watch.fields(),
+        )
 
     async def _ask(
         self, question: str, history: Sequence[Turn], watch: Stopwatch
     ) -> tuple[Answer, str]:
         """The answer, and what became of the question: a word for the log."""
+        asked = await self._prepare(question, history, watch)
+        if not isinstance(asked, _Asked):
+            return asked
+
+        async def generate(messages: list[Message]) -> LLMResponse:
+            return await self._llm.generate(
+                messages,
+                purpose=Purpose.CHAT,
+                temperature=self._settings.rag_temperature,
+                max_output_tokens=self._settings.rag_max_output_tokens,
+            )
+
+        with watch.step("model"):
+            reply, groups = await self._fitting(asked, generate)
+        return await self._finish(asked, reply, groups), "answered"
+
+    async def _prepare(
+        self, question: str, history: Sequence[Turn], watch: Stopwatch
+    ) -> _Asked | tuple[Answer, str]:
+        """All that comes before the model writes: what to ask it, or the answer without it and
+        a word for the log."""
         earlier = compact_history(history)
         # Both read once: an answer built while the content or the day changes is stored under
         # what it started from, and so is not served for the newer one.
@@ -137,8 +223,10 @@ class Answerer:
         hits = await self._find(question, question if query is None else query, watch)
         if not hits:
             return Answer(self._prompt.no_answer, ()), "nothing_found"
-        with watch.step("model"):
-            reply, groups = await self._generate(question, earlier, today, hits)
+        return _Asked(question, earlier, today, key, hits, query is not None)
+
+    async def _finish(self, asked: _Asked, reply: LLMResponse, groups: list[list[Hit]]) -> Answer:
+        """The model's whole reply as an answer, kept in the cache if it is a good one."""
         if not reply.text.strip():
             raise LLMCallError("the model returned an empty answer")
         # Each passage is described by its best hit.
@@ -153,36 +241,33 @@ class Answerer:
             cited
             and not cites_unknown(reply.text, len(groups))
             and reply.finish_reason in ("", "stop")
-            and query is not None
+            and asked.resolved
         ):
             await self._cache.set_json(
-                key, asdict(answer), self._settings.answer_cache_ttl_s, local=True
+                asked.key, asdict(answer), self._settings.answer_cache_ttl_s, local=True
             )
-        return answer, "answered"
+        return answer
 
-    async def _generate(
-        self, question: str, earlier: str, today: date, hits: list[Hit]
-    ) -> tuple[LLMResponse, list[list[Hit]]]:
-        """The model's reply, and the passages it was given. Where they are too much for the
-        chat budget, the lowest-ranked hits are left out."""
+    async def _fitting[T](
+        self, asked: _Asked, call: Callable[[list[Message]], Awaitable[T]]
+    ) -> tuple[T, list[list[Hit]]]:
+        """What `call` gives for the prompt, and the passages in it. Where they are too much for
+        the chat budget, the lowest-ranked hits are left out."""
+        earlier, hits = asked.earlier, asked.hits
         conversation = f"Earlier in this conversation:\n{earlier}\n\n" if earlier else ""
         kept = len(hits)
         while True:
             groups = group_by_source(hits[:kept])
+            messages = [
+                Message("system", self._prompt.system),
+                Message(
+                    "user",
+                    f"Today is {asked.today:%d %B %Y}.\n\n{conversation}"
+                    f"Context:\n{build_context(groups)}\n\nQuestion: {asked.question}",
+                ),
+            ]
             try:
-                reply = await self._llm.generate(
-                    [
-                        Message("system", self._prompt.system),
-                        Message(
-                            "user",
-                            f"Today is {today:%d %B %Y}.\n\n{conversation}"
-                            f"Context:\n{build_context(groups)}\n\nQuestion: {question}",
-                        ),
-                    ],
-                    purpose=Purpose.CHAT,
-                    temperature=self._settings.rag_temperature,
-                    max_output_tokens=self._settings.rag_max_output_tokens,
-                )
+                reply = await call(messages)
             except LLMBudgetError:  # raised before anything is sent
                 if kept == 1:
                     raise

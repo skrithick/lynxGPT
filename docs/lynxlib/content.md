@@ -245,9 +245,15 @@ async def ask(deps: Deps, question: str) -> Answer:
   different prompts or names, or they share cached answers.
 - A follow-up costs one extra small call, to rewrite it. The caller passes the history; the server
   keeps none.
-- `ask` logs one `retrieval.timing` line per question, without its text: `outcome` (`answered`,
+- `stream(question, history)` is `ask` in pieces: it yields the model's text as it is written (`str`),
+  then the `Answer`. The pieces are a preview, with the passage numbers the model was given; the
+  `Answer` renumbers them, so show it in their place. A cached answer, or "nothing found", comes
+  without pieces. Close the generator if you stop early (`contextlib.aclosing`). To send it to a
+  browser, see `web.events` in [foundations](foundations.md).
+- `ask` and `stream` log one `retrieval.timing` line per question, without its text: `outcome` (`answered`,
   `cached`, `nothing_found`, `failed`), `total_ms`, and the milliseconds of each step that ran:
-  `cache_ms`, `rewrite_ms`, `extra_ms`, `embed_ms`, `search_ms` (the database), `model_ms`.
+  `cache_ms`, `rewrite_ms`, `extra_ms`, `embed_ms`, `search_ms` (the database), `model_ms`, and
+  for a stream `first_ms`: the part of `model_ms` before the first piece.
 - Run one writing command per corpus at a time: wrap it in `db.exclusive` (see
   [foundations](foundations.md)).
 - `await corpus.reindex()` rebuilds the vector index, for after many chunks were replaced or

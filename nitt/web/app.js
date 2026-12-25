@@ -1,5 +1,5 @@
 import { count, day, el, icon, markdown, webUrl } from "/ui/dom.js";
-import { request } from "/ui/session.js";
+import { events, request } from "/ui/session.js";
 
 const $ = (selector) => document.querySelector(selector);
 const SHOWN = 40; // notices added to the list at a time
@@ -54,6 +54,18 @@ function showAnswer(box, { answer, sources }) {
     ...(sources.length ? [el("h3", { class: "label sources-title" }, "Sources"), sourceList(sources)] : []));
 }
 
+/** The answer so far. Its numbers are not links yet: the finished answer has them anew. */
+function preview(box) {
+  const prose = el("div", { class: "prose" });
+  let text = "", drawn = 0;
+  return (piece) => {
+    text += piece;
+    if (!prose.isConnected) box.replaceChildren(prose);
+    cancelAnimationFrame(drawn);
+    drawn = requestAnimationFrame(() => prose.replaceChildren(markdown(text)));
+  };
+}
+
 async function ask(text) {
   if (asking || !text) return;
   const mine = (asking = new AbortController());
@@ -69,11 +81,17 @@ async function ask(text) {
   $("#send").disabled = true;
   turn.scrollIntoView({ block: "start" });
   try {
-    const reply = await request("nitt/query", {
+    const add = preview(box);
+    let reply = null;
+    for await (const [name, data] of events("nitt/query/stream", {
       method: "POST",
       body: { question: text, history: turns.slice(-TURNS_SENT) },
       signal: AbortSignal.any([mine.signal, AbortSignal.timeout(120000)]),
-    });
+    })) {
+      if (name === "text") add(data.text);
+      else if (name === "answer") reply = data;
+    }
+    if (!reply) throw new TypeError("the answer broke off");
     showAnswer(box, reply);
     const cited = reply.sources.length;
     found.textContent = cited ? `${count(cited)} cited ${cited === 1 ? "source" : "sources"}` : "";

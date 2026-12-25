@@ -15,7 +15,7 @@ notice on the list, for model and OCR credits.
 
 | Route | Access | Body → answer |
 | --- | --- | --- |
-| `POST /query` | open | `{question, history: [{question, answer}]}` → `{answer, sources: [{type, title, url}]}` |
+| `POST /query`, `POST /query/stream` | open | `{question, history: [{question, answer}]}` → `{answer, sources: [{type, title, url}]}` |
 | `GET /notices` | open | all notices, newest first by publication date, undated last |
 | `GET /notices/{id}` | open | `{notice, versions}`, versions with their text, oldest first |
 | `GET /pages`, `GET /pages/{id}` | open | site pages, last checked first |
@@ -40,6 +40,11 @@ The flush answer is 200 even when it could not do everything. The tables are cle
   all could be deleted, so the number is not known.
 
 In the last two cases of trouble, flush again.
+
+`POST /query/stream` sends server-sent events: `text` (`{"text"}`) for each piece of the answer as it
+is written, then `answer`, the whole body of `/query`. The pieces are a preview: `answer` replaces
+them, because it has the final source numbers. If the model breaks off, the last event is `error`
+(`{"code", "message"}`); whatever fails before the first piece is an ordinary error.
 
 ## Errors
 

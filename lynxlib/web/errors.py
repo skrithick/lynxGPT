@@ -36,13 +36,17 @@ def error_response(
     return JSONResponse({"error": body}, status_code=status, headers=headers)
 
 
+def public_message(exc: LynxError) -> str:
+    """What a user may read of it: a failed model call's own text can quote the provider."""
+    return LLM_UNAVAILABLE if isinstance(exc, LLMCallError) else exc.message
+
+
 async def _lynx(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, LynxError)
     headers: dict[str, str] | None = None
     if isinstance(exc, TooManyRequests):
         headers = {"Retry-After": str(exc.retry_after)}
-    message = LLM_UNAVAILABLE if isinstance(exc, LLMCallError) else exc.message
-    return error_response(exc.http_status, exc.code, message, headers=headers)
+    return error_response(exc.http_status, exc.code, public_message(exc), headers=headers)
 
 
 async def _http(_: Request, exc: Exception) -> JSONResponse:

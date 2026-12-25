@@ -150,11 +150,13 @@ class GatedLLM:
         tools: Sequence[ToolSpec] = (),
         budget: int | None = None,
         max_output_tokens: int | None = None,
+        temperature: float | None = None,
     ) -> AsyncGenerator[StreamChunk]:
         cap = budget if budget is not None else self.settings.budget_for(purpose)
         est = estimate_messages(messages, self.settings.llm_chars_per_token, tools)
         self._gate(purpose, est, cap)
         final: LLMResponse | None = None
+        given = {} if temperature is None else {"temperature": temperature}
         try:
             # Closed here, not at garbage collection, so an abandoned provider stream is released.
             async with contextlib.aclosing(
@@ -164,6 +166,7 @@ class GatedLLM:
                     tools=tools,
                     max_output_tokens=max_output_tokens or self.settings.llm_max_output_tokens,
                     estimate=est,
+                    **given,
                 )
             ) as chunks:
                 async for chunk in chunks:
@@ -211,6 +214,7 @@ class GatedLLM:
                 estimates.append(0)
             batches[-1].append(text)
             estimates[-1] += est
+        model = s.llm_embed_query_model if task == "query" else s.llm_embed_model
         sem = asyncio.Semaphore(max(1, s.llm_embed_concurrency))
 
         async def one(batch: list[str], est: int) -> list[list[float]]:
@@ -223,9 +227,9 @@ class GatedLLM:
                 try:
                     vecs, usage = await self._embed_batch(batch, task)
                 except Exception:
-                    await self._report(Purpose.EMBEDDING, est, cap, Usage(), "", ok=False)
+                    await self._report(Purpose.EMBEDDING, est, cap, Usage(), model, ok=False)
                     raise
-                await self._report(Purpose.EMBEDDING, est, cap, usage, "", ok=True)
+                await self._report(Purpose.EMBEDDING, est, cap, usage, model, ok=True)
                 return [l2_normalize(v) for v in vecs]
 
         try:
@@ -262,6 +266,7 @@ class GatedLLM:
         tools: Sequence[ToolSpec],
         max_output_tokens: int,
         estimate: int,
+        temperature: float | None = None,  # None: the `llm_temperature` setting
     ) -> AsyncGenerator[StreamChunk]:
         raise NotImplementedError
 

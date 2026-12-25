@@ -472,8 +472,10 @@ class OpenAIClient(GatedLLM):
         tools: Sequence[ToolSpec],
         max_output_tokens: int,
         estimate: int,
+        temperature: float | None = None,
     ) -> AsyncGenerator[StreamChunk]:
-        temperature = self.settings.llm_temperature
+        if temperature is None:
+            temperature = self.settings.llm_temperature
         request = self._request(messages, purpose, tools, max_output_tokens, temperature)
         request["stream"] = True
         request["stream_options"] = {"include_usage": True}

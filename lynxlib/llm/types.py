@@ -107,6 +107,7 @@ class LLMClient(Protocol):
         tools: Sequence[ToolSpec] = (),
         budget: int | None = None,
         max_output_tokens: int | None = None,
+        temperature: float | None = None,
     ) -> AsyncGenerator[StreamChunk]: ...
 
     async def embed(self, texts: Sequence[str], *, task: EmbedTask) -> list[list[float]]: ...

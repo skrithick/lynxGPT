@@ -435,3 +435,18 @@ async def test_a_failed_batch_keeps_the_context_of_an_error_raised_without_from(
 def test_l2_normalize() -> None:
     assert l2_normalize([3.0, 4.0]) == pytest.approx([0.6, 0.8])
     assert l2_normalize([0.0, 0.0]) == [0.0, 0.0]
+
+
+async def test_embeddings_are_recorded_under_the_model_that_made_them() -> None:
+    sink = MemoryUsageSink()
+    llm = FakeLLM(sink=sink)
+    await llm.embed(["a"], task="query")
+    await llm.embed(["a"], task="document")
+    assert [r.model for r in sink.records] == ["voyage-4-lite", "voyage-4-large"]
+
+
+async def test_a_stream_takes_a_temperature() -> None:
+    fake = FakeLLM(["a", "b"])
+    [c async for c in fake.stream(MSG, purpose=Purpose.CHAT, temperature=0)]
+    [c async for c in fake.stream(MSG, purpose=Purpose.CHAT)]
+    assert [c.temperature for c in fake.calls] == [0, fake.settings.llm_temperature]

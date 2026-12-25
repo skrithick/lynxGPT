@@ -28,6 +28,7 @@ from nitt.app import Nitt
 from nitt.models import Notice, SitePage
 from nitt.parse import notice_heading
 from nitt.routes import router
+from nitt.settings import NittSettings
 
 NOW = datetime(2026, 12, 23, 6, 0, tzinfo=UTC)
 QUESTION = "When are the semester examination fees due at the institute?"
@@ -452,3 +453,47 @@ async def test_a_model_without_a_key_gives_the_fixed_message(db: Database) -> No
     reply = await ask(nitt_of(db, llm), QUESTION)
     assert reply.status_code == 503
     assert reply.json() == {"error": {"code": "llm_unconfigured", "message": LLM_UNAVAILABLE}}
+
+
+# --- streaming ------------------------------------------------------------------------------
+
+
+async def test_a_streamed_answer_ends_in_the_body_of_the_plain_route(db: Database) -> None:
+    llm = FakeLLM(["Due on **Friday** [1]."])
+    nitt = nitt_of(db, llm)
+    await add_notice(nitt, 1, "Fees", FEES)
+    async with client_of(nitt) as client:
+        reply = await client.post("/query/stream", json={"question": QUESTION})
+        llm.push("Due on **Friday** [1].")
+        plain = await client.post("/query", json={"question": QUESTION})
+    events = []
+    for event in reply.text.strip().split("\n\n"):
+        name, data = event.split("\n")
+        events.append((name.removeprefix("event: "), json.loads(data.removeprefix("data: "))))
+    *pieces, last = events
+    assert {name for name, _ in pieces} == {"text"}
+    assert "".join(data["text"] for _, data in pieces) == "Due on **Friday** [1]."
+    assert last == ("answer", plain.json())
+    assert last[1]["sources"]
+
+
+async def test_a_stream_that_cannot_start_is_an_ordinary_error(db: Database) -> None:
+    llm = FakeLLM([LLMQuotaError("secret provider text")])
+    nitt = nitt_of(db, llm)
+    await add_notice(nitt, 1, "Fees", FEES)
+    async with client_of(nitt) as client:
+        failed = await client.post("/query/stream", json={"question": QUESTION})
+        empty = await client.post("/query/stream", json={"question": ""})
+    assert failed.status_code == 429
+    assert failed.json() == {"error": {"code": "llm_quota", "message": LLM_UNAVAILABLE}}
+    assert empty.status_code == 422
+
+
+async def test_streamed_questions_count_against_the_same_limit(db: Database) -> None:
+    nitt = Nitt(nitt_of(db, FakeLLM()).deps, NittSettings(nitt_questions_per_minute=1))
+    async with client_of(nitt) as client:
+        statuses = [
+            (await client.post(path, json={"question": "New?"})).status_code
+            for path in ("/query", "/query/stream")
+        ]
+    assert statuses == [200, 429]
