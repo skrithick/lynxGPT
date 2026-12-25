@@ -212,9 +212,11 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
   dropped once it is formatted: the hash, the key points and the facts stay. `formatter.kept_text` says which few are
   kept. So a formatted text cannot be formatted again without its raw text; those of 2026-12-25 are in
   `data/backup/raw-texts-2026-12-25.db` on the machine that ran it, not in the repository.
-- On 2026-12-25 10,339 texts are formatted and 79,239 wait; the database has 449 MB. Postgres keeps long texts apart, and
-  the room they leave cannot hold key points: formatting all the rest would pass the 500 MB of the free plan. About
-  20,000 more fit. Before the others, `job_texts` has to be rebuilt (`VACUUM FULL`), which needs room for a copy of it.
+- On 2026-12-26 about 30,600 texts are formatted and 59,000 wait; the database has 416 MB. Postgres keeps long texts
+  apart, and the room they leave cannot hold key points, so it still grows, by about 1 MB for each 1,000 formatted: all
+  the rest should end near 465 MB of the free plan's 500. If it nears the limit, rebuild `job_texts` with no scrape or
+  formatting running. `VACUUM FULL` alone needs room for a copy; `data/backup/rebuild_job_texts.py` (not in the
+  repository) does it without, by emptying the waiting texts and putting them back from the backup.
 
 ## How it got here
 
