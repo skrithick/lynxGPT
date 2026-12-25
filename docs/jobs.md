@@ -122,9 +122,24 @@ Postgres, the raw text is replaced by the formatted one, and removed jobs go aft
 
 ### Formatting
 
-About 20 texts go in a call, each once. The model says which numbered block belongs under which
+Up to 40 texts go in a call, each once: free quotas count calls, not texts. A slower model needs smaller
+batches (`JOBS_LLM_BATCH_JOBS`). The model says which numbered block belongs under which
 heading and names the facts; the code builds the text from the original words, and drops a salary
 or experience whose numbers are not in it. Jobs not yet formatted can be searched meanwhile.
+
+The facts behind most filters (degree, branch, shift, benefits, closing date and so on) come from this step
+too, and stay empty until then. The prompt in `jobs/layout.py` says when each may be given; `jobs/facts.py`
+then drops every one that the posting has no words for; an industry has to come with a quote. Empty means "it does not say". An employer's
+industry is the one that two thirds of its texts agree on. Only `level` (from the title) and
+`salary_shown` need no model.
+
+The model also writes up to 6 key points on the work and 7 on what is asked for (`key_duties`,
+`key_needs`), which a job's page shows before the full text. `jobs/points.py` keeps a point only when
+one line of the posting bears it out: its numbers, names, "or", "not" and "preferred" must match. When
+fewer than 3 are left the page shows the text alone.
+
+Of the raw text only the hash is kept: the same text is known by it and never sent again, and a changed
+one is new.
 
 ### Search and trackers
 
@@ -182,7 +197,7 @@ things or to watch usage. Stop the worker first: it does every step by itself.
 - **A platform:** one file in `jobs/adapters/`, found by itself; `jobs/adapters/__init__.py` states the
   contract and `lever.py` is the shortest example. Raise when a reply is no listing: an empty one
   means "no jobs", and two of those remove the board's jobs. Test it with recorded replies.
-- **What the model returns:** `jobs/layout.py`. The raw texts are not kept, so formatting all again
+- **What the model returns:** `jobs/layout.py`, and `jobs/facts.py` for the facts of filters. The raw texts are not kept, so formatting all again
   means scraping again, and days of free quota.
 - **Settings:** `jobs/settings.py` has all `JOBS_*` with their defaults.
 

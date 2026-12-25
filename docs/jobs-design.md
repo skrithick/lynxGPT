@@ -64,12 +64,15 @@ Space Grotesk for titles, Inter for reading and labels, no monospace anywhere.
   small labels from 1001 px, and a bar on top below that.
 - **Band**: each page has one dark block, for what matters most there: the promise when signing in, the open job's
   title and pay, "Ask about NIT Trichy", the counts on the admin page. Never two on one screen.
-- **Search and filters**: the search field with its button, and below it one row of pills: Freshers, City, Experience,
-  Minimum pay, Any date, More filters. A set one is filled. Chosen cities, companies and the like are chips below.
+- **Search and filters**: the search field with its button, and below it a row of pills that wraps when it must:
+  Freshers, City, Experience, Minimum pay, Any date, CGPA, Closing, More filters. More filters has a group for each
+  list (level, industry, degree and so on), and "Also" for the yes-or-no ones; a group without jobs is left out. A set one is filled. Chosen cities, companies and the like are chips below.
 - **Jobs**: the list on the left, the open job on the right; each scrolls on its own. The first job is
   open until one is chosen. Under 1001 px there is only the list, and a job opens as a side sheet.
 - **Job row**: company initials, title, company, places and date, then pay, and level and work mode as tags. The open
   one has the accent container. What is not known is left out: no "Unlisted".
+- **An open job's text**: a sentence, "What you will do" and "What you need" as short lists, and the whole text
+  behind "Full description". Without key points the whole text shows at once.
 - **Company initials** stand in for logos. Real ones would come from another host, which the
   Content-Security-Policy refuses and which would learn what people look at.
 - **Signing in**: what the site does on the left, the form on the right.

@@ -42,10 +42,11 @@ taken for a job.
 | What | |
 | --- | --- |
 | filters | `city`, `category`, `work_mode` (`onsite`, `hybrid`, `remote`), `exp` (years the seeker has), `fresher`, `posted_days`. `company`, `city`, `category`, `job_type` and `work_mode` may repeat: any of them matches |
+| more filters | `level`, `industry`, `degree` (the lowest asked for: `school`, `diploma`, `bachelors`, `masters`, `phd`), `branch`, `grad_year`, `shift` (`day`, `evening`, `night`, `rotating`): these may repeat, any matches. `benefits`: every one must be offered. `travel`, `relocation`, `walk_in`, `women`, `salary_shown`: `true` or `false`; a job that says nothing is in neither. `cgpa` (the seeker's, out of 10) leaves out jobs that ask for more. `closing_days`: the last day to apply is within so many days |
 | `sort=salary` | the best paid first |
-| the page | `took_ms`, `corrected` (the query as it was understood, or null), and on the first page `facets`: `{city, company, category, job_type, work_mode}`, each `[[value, count]]` |
-| an item | `cities`, `work_mode`, `category`, `experience_min`, `experience_max`, `skills`, `summary`, `fresher`, `openings` (postings that repeat it) |
-| one job | `similar`: up to 6 items |
+| the page | `took_ms`, `corrected` (the query as it was understood, or null), and on the first page `facets`, each `[[value, count]]`: `city`, `company`, `category`, `job_type`, `work_mode`, and those of "more filters" but `cgpa` and `closing_days` |
+| an item | `cities`, `work_mode`, `category`, `experience_min`, `experience_max`, `skills`, `summary`, `fresher`, `openings` (postings that repeat it), `closes_on` (a date), `industry` |
+| one job | `similar`: up to 6 items. `degree`, `branches`, `benefits`, `shift`, `travel`, `relocation`, `cgpa_min`, `marks_min` (per cent), `grad_years`, `walk_in`, `women`: null or empty where the text does not say. `key_duties` and `key_needs`: short key points to show before `description`; both may be empty |
 | `GET /api/jobs/suggest?q=` | `{suggestions: [{kind, text}]}`, `kind` being `title`, `company`, `skill` or `city` |
 | `GET /api/jobs/stats` | `{jobs, companies, added_today, synced_at}` |
 

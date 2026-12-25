@@ -1,19 +1,30 @@
 import { ago, count, el, icon, markdown, webUrl } from "/ui/dom.js";
 import { request, signedIn, startSession } from "/ui/session.js";
-import { experience, label, places, posted, salary } from "./format.js";
+import { day, experience, label, places, posted, salary } from "./format.js";
 import { closeTrackers, openTrackers } from "./trackers.js";
 
 const $ = (selector) => document.querySelector(selector);
 const DEBOUNCE_MS = 150;
 const LIMIT = 20;
-const LIST_KEYS = ["city", "company", "category", "skills_all", "job_type", "work_mode"];
-const SELECTS = ["exp", "min_salary", "posted_days"];
+const LIST_KEYS = [
+  "city", "company", "category", "skills_all", "job_type", "work_mode",
+  "level", "industry", "degree", "branch", "grad_year", "shift", "benefits",
+];
+const SELECTS = ["exp", "min_salary", "posted_days", "cgpa", "closing_days"];
+// Yes-or-no filters, with the one answer that is worth a box.
+const FLAGS = [
+  ["salary_shown", "true", "Pay is shown"], ["relocation", "true", "Relocation help"],
+  ["travel", "false", "No travel"], ["walk_in", "true", "Walk-in interview"],
+  ["women", "true", "For women"],
+];
 // These have no control here; a shared link may carry them, so they show as chips.
 const LINK_KEYS = ["location", "remote", "experience_level", "country", "posted_after", "site"];
-const VALUE_KEYS = ["fresher", ...SELECTS, ...LINK_KEYS];
+const VALUE_KEYS = ["fresher", ...SELECTS, ...FLAGS.map(([key]) => key), ...LINK_KEYS];
 const FACETS = [
   ["city", "City"], ["work_mode", "Work mode"], ["job_type", "Job type"],
-  ["category", "Category"], ["company", "Company"],
+  ["level", "Level"], ["category", "Category"], ["industry", "Industry"], ["company", "Company"],
+  ["degree", "Degree asked for"], ["branch", "Branch"], ["grad_year", "Passing-out year"],
+  ["shift", "Shift"], ["benefits", "Benefits"],
 ];
 const HOME_TITLE = document.title;
 
@@ -297,7 +308,9 @@ function renderResults(data, p) {
 const CHIP_NAMES = {
   city: "Location", company: "Company", category: "Category", skills_all: "Skill", job_type: "Type",
   work_mode: "Work mode", location: "Location", remote: "Remote", experience_level: "Level",
-  country: "Country", posted_after: "Posted after", site: "Board",
+  country: "Country", posted_after: "Posted after", site: "Board", level: "Level",
+  industry: "Industry", degree: "Degree", branch: "Branch", grad_year: "Passing out",
+  shift: "Shift", benefits: "Benefit",
 };
 
 function chipText(key, value) {
@@ -307,10 +320,8 @@ function chipText(key, value) {
 
 function renderChips(p) {
   const chips = [];
-  const chip = (key, value, remove) => {
-    const text = chipText(key, value);
-    if (!text) return;
-    const full = `${CHIP_NAMES[key]}: ${text}`;
+  const chip = (key, value, remove, full = `${CHIP_NAMES[key]}: ${chipText(key, value)}`) => {
+    if (!value) return;
     const button = el("button", { type: "button", class: "pill selected", "aria-label": `Remove filter ${full}` },
       el("span", null, full), icon("close"));
     button.addEventListener("click", () => {
@@ -325,15 +336,46 @@ function renderChips(p) {
   for (const key of LINK_KEYS) {
     if (p.has(key)) chip(key, p.get(key), (next) => next.delete(key));
   }
+  for (const [key, answer, name] of FLAGS) {
+    if (!p.has(key)) continue;
+    const full = p.get(key) === answer ? name : `Not: ${name}`;
+    chip(key, p.get(key), (next) => next.delete(key), full);
+  }
   $("#chips").replaceChildren(...chips);
   $("#chips").hidden = !chips.length;
   $("#clear-filters").hidden = ![...LIST_KEYS, ...VALUE_KEYS].some((key) => p.has(key));
+}
+
+/** The key points first and the full text behind them; without points, the text. */
+function description(job) {
+  const lists = [["What you will do", job.key_duties], ["What you need", job.key_needs]]
+    .filter(([, points]) => points?.length);
+  const text = job.description ? markdown(job.description)
+    : el("p", null, job.summary || "No description was published. See the original posting.");
+  if (!lists.length) return el("div", { class: "description prose" }, text);
+  return el("div", { class: "description" },
+    el("div", { class: "prose" },
+      job.summary && el("p", null, job.summary),
+      lists.flatMap(([title, points]) => [el("h3", null, title), el("ul", null, points.map((point) => el("li", null, point)))])),
+    el("details", { class: "full-text" },
+      el("summary", null, "Full description"), el("div", { class: "prose" }, text)));
 }
 
 function renderFacets() {
   const p = params();
   const box = $("#facets");
   const focused = box.contains(document.activeElement) ? document.activeElement.dataset.facet : null;
+  const flags = FLAGS.flatMap(([key, answer, name]) => {
+    const [, n] = (facets[key] ?? []).find(([v]) => v === answer) ?? [];
+    const on = p.get(key) === answer;
+    if (!n && !on) return [];
+    const check = el("input", { type: "checkbox", "data-facet": key });
+    check.checked = on;
+    check.addEventListener("change", () => go((next) => set(next, key, check.checked && answer)));
+    return el("label", { class: "check" }, check, el("span", null, name),
+      n && el("span", { class: "n" }, count(n)));
+  });
+  const also = flags.length ? el("fieldset", null, el("legend", null, "Also"), flags) : "";
   box.replaceChildren(...FACETS.map(([key, title]) => {
     const selected = p.getAll(key);
     const rows = Array.isArray(facets[key]) ? [...facets[key]] : [];
@@ -350,7 +392,7 @@ function renderFacets() {
           el("span", null, label(value)),
           n !== null && el("span", { class: "n" }, count(n)));
       }));
-  }).filter(Boolean));
+  }).concat(also).filter(Boolean));
   if (focused) [...box.querySelectorAll("input")].find((i) => i.dataset.facet === focused)?.focus();
   const chosen = p.getAll("city");
   $("#add-city").replaceChildren(
@@ -624,8 +666,19 @@ function renderJob(job) {
     ["Office", cities && job.location && !job.cities.includes(job.location) ? job.location : ""],
     ["Work mode", job.work_mode ? label(job.work_mode) : job.remote ? "Remote" : ""],
     ["Job type", job.job_type && label(job.job_type)],
+    ["Shift", job.shift && label(job.shift)],
     ["Category", job.category],
-    ["Education", job.education],
+    ["Industry", job.industry],
+    ["Education", job.education || (job.degree && label(job.degree))],
+    ["Branch", (job.branches ?? []).join(", ")],
+    ["Marks", [job.cgpa_min && `${job.cgpa_min} CGPA`, job.marks_min && `${job.marks_min}%`].filter(Boolean).join(", ")],
+    ["Passing out", (job.grad_years ?? []).join(", ")],
+    ["Travel", job.travel === null ? "" : job.travel ? "Needed" : "None"],
+    ["Relocation", job.relocation === null ? "" : job.relocation ? "Employer helps" : "No help"],
+    ["Benefits", (job.benefits ?? []).join(", ")],
+    ["Interview", job.walk_in && "Walk-in"],
+    ["Open to", job.women && "Women only or preferred"],
+    ["Apply by", job.closes_on && day(job.closes_on)],
     ["Openings", job.openings > 1 ? count(job.openings) : ""],
   ].filter(([, value]) => value);
 
@@ -657,9 +710,7 @@ function renderJob(job) {
       facts.length && el("dl", { class: "facts" }, facts.map(([term, value]) =>
         el("div", { class: term === "Salary" && "salary" }, el("dt", null, term), el("dd", null, value))))),
     skills.length ? el("ul", { class: "tags", "aria-label": "Skills" }, skills) : "",
-    el("div", { class: "description prose" },
-      job.description ? markdown(job.description)
-        : el("p", null, job.summary || "No description was published. See the original posting.")),
+    description(job),
     similar.length ? el("section", { class: "similar" }, el("h3", null, "Similar jobs"), el("ul", null, similar)) : "");
 
   const url = webUrl(job.url);

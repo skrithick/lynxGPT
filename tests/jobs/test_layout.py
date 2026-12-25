@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from jobs.facts import BENEFITS, BRANCHES, INDUSTRIES
 from jobs.layout import (
     SCHEMA,
     Block,
@@ -244,7 +245,9 @@ def test_numbers_outside_the_batch_and_claimed_twice_are_ignored() -> None:
 
 
 def test_wrong_types_in_every_field_do_not_crash() -> None:
-    keys = ("m", "t", "k", "q", "c", "e", "y0", "y1", "jt", "w", "p")
+    facts = ("degree", "branches", "shift", "travel", "relocation", "benefits", "cgpa", "marks")
+    facts += ("do", "need", "batch", "walk_in_interview", "for_women", "apply_by", "industry")
+    keys = ("m", "t", "k", "q", "c", "e", "y0", "y1", "jt", "w", "p", *facts)
     for junk in (None, 77, "x\u0000\ud800", [1, None], {"a": 1}, True, 1e400):
         layout = read(**dict.fromkeys(keys, junk))
         assert layout.category is None
@@ -271,6 +274,72 @@ def test_stated_facts_are_kept() -> None:
     assert (layout.salary_currency, layout.salary_period) == ("INR", "year")
     assert layout.work_mode == "onsite"
     assert layout.summary == "Run the night shift and packing lines of a snack plant."
+
+
+def test_the_facts_for_filters_are_kept_when_the_text_backs_them() -> None:
+    said = {"quote": "makes snacks sold", "name": "Food & Beverages"}
+    layout = read(degree="diploma", branches=["Mechanical", "Law"], shift="night", industry=said)
+    assert (layout.degree, layout.branches, layout.shift) == ("diploma", ("Mechanical",), "night")
+    assert layout.industry == "Food & Beverages"
+    assert layout.travel is None  # the text does not speak of it
+
+
+def test_a_long_text_about_the_company_is_cut_without_refusing_the_posting() -> None:
+    history = "\n".join(f"Acme opened its plant number {n} in that year." for n in range(60))
+    needs = "\n## Requirements\n- Diploma in Mechanical Engineering"
+    layout = read(f"## Company Description\n{history}{needs}", s="1-61 company,62-63 needs")
+    assert len(layout.body) < 600
+    assert "Diploma" in layout.body
+    # without such a heading it may be the job that the model misread
+    reply = json.dumps({"jobs": [entry(s="1-60 company,61-62 needs")]})
+    assert read_reply(reply, [posting(f"{history}{needs}")]) == {}
+
+
+def test_a_preferred_candidate_profile_is_what_is_required() -> None:
+    body = "Bake bread for the shop\nPreferred candidate profile:\n- 3 years at an oven"
+    assert "## Requirements\n\n3 years" in read(body, s="1-3 role").body.replace("- ", "")
+
+
+def test_key_points_stand_before_the_full_text() -> None:
+    layout = read(
+        do=["Plan the shift roster", "Keep the packing lines running.", "Win new customers"],
+        need=[
+            "3 to 5 years in a food plant",
+            "Diploma in Mechanical Engineering",
+            "8 years in sales",
+        ],
+    )
+    assert layout.key_duties == ("Plan the shift roster", "Keep the packing lines running")
+    assert layout.key_needs == ("3 to 5 years in a food plant", "Diploma in Mechanical Engineering")
+    assert "- Report downtime in MS Excel" in layout.body  # the text stays whole
+
+
+def test_education_keeps_its_alternative() -> None:
+    whole = "Degree in Commerce or equivalent experience"
+    assert read(f"- {whole}", s="1 needs", q="thin", e="Degree in Commerce").education is None
+    assert read(f"- {whole}", s="1 needs", q="thin", e=whole).education == whole
+
+
+def test_too_few_key_points_are_none() -> None:
+    layout = read(do=["Plan the shift roster"], need=["Diploma in Mechanical Engineering"])
+    assert (layout.key_duties, layout.key_needs) == (None, None)
+
+
+def test_an_office_or_internal_people_say_nothing_of_the_job() -> None:
+    body = (
+        "Meet internal and international teams\n- Experience with MS Office\nReports to the office"
+    )
+    layout = read(body, s="1-3 role", w="onsite", jt="internship", y0=0)
+    assert (layout.work_mode, layout.job_type, layout.experience_min) == (None, None, None)
+    assert read("5 days work from office", s="1 terms", w="onsite").work_mode == "onsite"
+    assert read("Work from our Pune office", s="1 terms", w="onsite").work_mode == "onsite"
+    assert read("Based at our Pune office", s="1 terms", w="onsite").work_mode is None
+
+
+def test_the_prompt_names_every_value_a_list_may_hold() -> None:
+    system = build_messages([posting()])[0].content
+    for name in (*BRANCHES, *BENEFITS, *INDUSTRIES):
+        assert name in system, name
 
 
 def test_guessed_facts_are_dropped() -> None:

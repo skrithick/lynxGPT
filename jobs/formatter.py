@@ -12,7 +12,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from jobs.layout import SCHEMA, Layout, Posting, build_messages, read_reply, split_blocks
+from jobs.layout import SCHEMA, SYSTEM, Layout, Posting, build_messages, read_reply, split_blocks
 from jobs.settings import JobSettings
 from lynxlib.core.clock import Clock
 from lynxlib.core.errors import (
@@ -68,6 +68,21 @@ _COLUMNS = {
     "salary_currency": "text",
     "salary_period": "text",
     "quality": "text",
+    "degree": "text",
+    "branches": "text[]",
+    "benefits": "text[]",
+    "shift": "text",
+    "travel": "boolean",
+    "relocation": "boolean",
+    "cgpa_min": "numeric",
+    "marks_min": "numeric",
+    "grad_years": "smallint[]",
+    "walk_in": "boolean",
+    "women": "boolean",
+    "closes_on": "date",
+    "industry": "text",
+    "key_duties": "text[]",
+    "key_needs": "text[]",
 }
 _SET = ", ".join(f"{c} = r.{c}" for c in _COLUMNS if c not in ("hash", "body", "skills"))
 # `updated_at` is what tells the search index to read a job again.
@@ -150,9 +165,13 @@ class _Run:
         self.llm = llm
         self.settings = settings
         self.chars_per_token = llm_settings.llm_chars_per_token
+        prompt = estimate_text(SYSTEM + json.dumps(SCHEMA), self.chars_per_token)
+        room = llm_settings.llm_budget_agent - 2 * prompt  # its own estimate counts a little more
+        self.batch_tokens = max(1000, min(settings.jobs_llm_batch_tokens, room))
         # So that no slot waits for work; the client queues the calls for their turns.
-        keys, models = llm_settings.llm_api_keys, llm_settings.llm_models
-        self.parallel = CALLS_PER_SLOT * max(1, len(keys)) * max(1, len(models))
+        own = len(llm_settings.llm_api_keys) * max(1, len(llm_settings.llm_models))
+        alt = len(llm_settings.llm_alt_api_keys) * len(llm_settings.llm_alt_models)
+        self.parallel = CALLS_PER_SLOT * max(1, own + alt)
         self.clock = clock
         self.result = FormatResult()
         self.hashes: deque[str] = deque()
@@ -189,7 +208,7 @@ class _Run:
         return self.result
 
     async def _next_batch(self) -> _Batch | None:
-        max_tokens = self.settings.jobs_llm_batch_tokens
+        max_tokens = self.batch_tokens
         while not self.ready and self.hashes:
             hashes = [self.hashes.popleft() for _ in range(min(PAGE, len(self.hashes)))]
             batches = pack([*self.spare, *await self._read(hashes)], max_tokens)
@@ -216,6 +235,7 @@ class _Run:
             build_messages([i.posting for i in batch.items]),
             purpose=Purpose.AGENT,  # its budget holds a full batch; REVIEW's does not
             json_schema=SCHEMA,
+            temperature=0,  # the same text should read the same
             max_output_tokens=self.settings.jobs_llm_max_output_tokens,
         )
 

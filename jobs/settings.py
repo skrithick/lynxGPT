@@ -37,9 +37,10 @@ class JobSettings(BaseConfig):
     github_token: SecretStr = SecretStr("")
 
     # Formatting
-    jobs_llm_batch_tokens: int = Field(24_000, ge=1000)  # input of one call
-    jobs_llm_batch_jobs: int = Field(20, ge=1)
-    jobs_llm_max_output_tokens: int = Field(16_000, ge=1000)
+    # input of one call; never more than LLM_BUDGET_AGENT leaves beside the prompt
+    jobs_llm_batch_tokens: int = Field(60_000, ge=1000)
+    jobs_llm_batch_jobs: int = Field(40, ge=1)
+    jobs_llm_max_output_tokens: int = Field(30_000, ge=1000)
     jobs_llm_max_attempts: int = Field(3, ge=1)  # per text, over all runs
 
     # Search

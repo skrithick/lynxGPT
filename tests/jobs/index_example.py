@@ -18,6 +18,10 @@ from lynxlib.search.local_sync import LocalStore, micros
 
 NOW = datetime.now(UTC)
 _count = itertools.count()
+FACTS = (
+    "degree", "branches", "benefits", "shift", "travel", "relocation", "cgpa_min", "marks_min",
+    "grad_years", "walk_in", "women", "closes_on", "industry", "key_duties", "key_needs",
+)  # fmt: skip
 
 
 def job(
@@ -31,6 +35,7 @@ def job(
         "body": f"## About\n\nText {next(_count)}", "employer": None, "summary": "", "skills": [],
         "category": "Software", "education": None, "said_type": None, "work_mode": None,
         "exp": (None, None), "said_pay": (None, None, None, None), "quality": "good",
+        **dict.fromkeys(FACTS),
     }  # fmt: skip
     text.update({k: over.pop(k) for k in list(over) if k in text})
     row = {
@@ -46,10 +51,10 @@ def job(
     body = text["body"]
     row["text_hash"] = digest(body) if body else None
     read = (
-        (None,) * 2 + ([],) + (None,) * 11 if raw
+        (None,) * 2 + ([],) + (None,) * (11 + len(FACTS)) if raw
         else (text["employer"], text["summary"] or None, text["skills"], text["category"],
               text["education"], text["said_type"], text["work_mode"], *text["exp"],
-              *text["said_pay"], text["quality"])
+              *text["said_pay"], text["quality"], *(text[name] for name in FACTS))
     )  # fmt: skip
     row["text"] = (row["text_hash"], None if raw else at, body, *read) if body else None
     return SimpleNamespace(**row)

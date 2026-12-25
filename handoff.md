@@ -7,10 +7,11 @@ work is in `docs/`; this file says what changed, why, and what is still open.
 
 1. **Merged into `main`, and nothing runs on a server yet.** Everything works on a developer's machine only.
 2. **Migration 0004 is new** (12 tables). `uv run lynx db upgrade` applies it. It touches no NITT table.
-   Take 0005 for the next one.
+   **0005** adds 13 columns to `job_texts` for the filters below. **0006** adds two for the
+   key points. Both must be applied before this code runs. Take 0007 for the next one.
 3. **`uv sync` is needed:** one new dependency, `tldextract`. The Jobs app also needs
    `uv run playwright install chromium`.
-4. **Run one worker only, anywhere.** `lynx jobs worker` starts on all 2,032 boards, on all formatting and
+4. **Run one worker only, anywhere.** `lynx jobs worker` starts on all 2,031 boards, on all formatting and
    on every queued Claude request. It has no small mode. A developer's machine and a server that share
    one database must not both run it.
 5. **NITT has a page now, at `/nitt/`,** and no data. Its owner has to know: `AGENTS.md` used to say that NITT
@@ -19,7 +20,7 @@ work is in `docs/`; this file says what changed, why, and what is still open.
 6. **`lynxlib` grew a lot.** Existing calls keep working, but a few things behave differently:
    see [what the NITT app may notice](#what-the-nitt-app-may-notice).
 7. **Never tried for real:** the Docker image, ARM64, a scraper request through GitHub, tracker emails,
-   the formatting on the new code, NITT against its real services.
+   a full run of the formatting, NITT against its real services.
 8. **Money and quotas:** formatting uses Gemini keys on the free quota. Claude's scrapers use the plan of
    whoever owns the cloud task. Supabase's free plan ends at 500 MB, and a full load is expected to take
    about 400 MB.
@@ -35,7 +36,7 @@ uv sync
 uv run playwright install chromium
 cp .env.example .env                # DATABASE_URL, ADMIN_TOKEN, LLM_API_KEYS
 uv run lynx db upgrade
-uv run lynx jobs import             # loads the 2,032 boards; reads none
+uv run lynx jobs import             # loads the 2,031 boards; reads none
 uv run lynx jobs scrape --board cred --board capgemini   # no model
 uv run lynx jobs format --limit 20  # a little Gemini quota
 uv run lynx jobs status             # counts, database size, model calls and tokens of the last day
@@ -94,7 +95,7 @@ uv run python server.py             # http://127.0.0.1:8000
 
 ### Boards (`jobs/boards/boards.csv`)
 
-- 2,032 boards. 205 came from checking about 12,900 links of `data_new.zip` for jobs in India.
+- 2,031 boards. 205 came from checking about 12,900 links of `data_new.zip` for jobs in India.
 - Cleaned on 2026-12-25, from 2,834:
   - 110 second sites of a company that is listed already. The one that is kept up and has the most
     jobs stayed. Companies with different jobs on two sites (Maersk, Blackstone, Sabre) keep both.
@@ -167,6 +168,37 @@ Unset, they change nothing. The app's are `JOBS_*` and `GITHUB_TOKEN` (`jobs/set
 `Dockerfile`, `docker-compose.yml`, `.dockerignore`, `.env.example`: one image for `server` and `worker`, with
 Redis, and a `setup` step that migrates and imports the boards. Steps: "Running it on a server" in `docs/jobs.md`.
 
+### More filters (migration 0005)
+
+- New: level, industry, degree, branch, passing-out year, CGPA, shift, benefits, closing date, travel, relocation,
+  walk-in, for women, pay is shown. A job's page also shows the percentage of marks asked for.
+- All but level and "pay is shown" come from the formatting step and are empty until it has run. The model is told
+  to leave out what it is not sure of, and `jobs/facts.py` drops what the posting has no words for.
+- Text about the company is now cut at 400 characters instead of 700.
+- Migration 0006 adds `key_duties` and `key_needs`: short key points, shown before the full text, which is one
+  click away. `jobs/points.py` drops a point that no line of the posting bears out. Having the model reword the
+  whole text was tried first and dropped: most of its short lines lost facts.
+- The prompt was tried on 2026-12-25 with 28,500 tokens on 30 real postings picked for their traps, some of them twice.
+  Wrong answers of the first round (a bank serving walk-in customers as a walk-in interview, "office" in a place
+  name as on-site work, "internal" as intern) are gone and tested for. `degree` and `shift` are asked for each
+  time, with "none" as an answer: left optional, plain ones were missed. An industry needs a quote.
+- `gemini-3.1-flash-lite` is a little weaker than `gemini-3.5-flash-lite`: it read two alternative demands ("3 years,
+  or a master's and 1 year") as a range. Both are in `LLM_MODELS`, for twice the daily quota.
+- 209 answers are stored (the 200 newest postings, and nine from before); 89,369 texts wait. Checked against the texts, the
+  years were right wherever a posting did not contradict itself. A call held 35 texts and a text cost 1,300
+  tokens, so the rest needs about 2,600 calls. Free quotas are said to be 500 calls a day for each model and Google
+  project: under a day with keys of four projects, 3 with one.
+- Years, branch and industry are asked for each time now, with "none" as an answer, like `degree` and `shift`.
+- The search index has a new layout: the first sync after the update builds it anew.
+- `LLM_ALT_*` settings add a second model provider beside the first (`docs/lynxlib/llm.md`). It was tried with NVIDIA NIM,
+  whose free tier is for testing only: of 13 models only `nemotron-3.5-super-vl-120b-a12b` was fast and right enough.
+  Both models then got the same tuned prompt and 30 postings with a hand-made key of about 90 facts. Gemini: 86 right,
+  2 wrong, the category right in 16 of 17, 30 texts in 25 seconds. Nemotron: 83 right, 1 wrong, 13 of 17, 15 texts
+  in 80 seconds; it finds more benefits and key points. Give it `JOBS_LLM_BATCH_JOBS=15`: at 30 it got worse, and 40
+  do not fit in the timeout. Removing its lines from `.env` removes it.
+- `job type`, `work mode` and `benefits` are asked for each time too, and the postings end with a reminder: without them
+  Nemotron missed a third of the facts, and Gemini every benefit.
+
 ### Database (migration 0004)
 
 - The app's: `jobs`, `job_changes`, `job_texts`, `job_sites`.
@@ -203,8 +235,8 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
 ## Known problems
 
 - Without formatting, skills cannot be searched: search covers titles, employers and places.
-- A scrape from nothing should take 65 to 80 minutes (worked out from measured paces, not yet run). Two
-  groups of servers decide it: Accenture, 17,800 jobs at 5 a second, and the 242 companies on Workday's
+- A scrape from nothing took at least 1 h 45 min on 2026-12-25; 65 to 80 minutes were expected from the measured
+  paces, and why it took longer was not looked into. Two groups of servers decide it: Accenture, 17,800 jobs at 5 a second, and the 242 companies on Workday's
   wd1, 10,600 requests at about 3 a second. The rest should be done after some 35 minutes. A scrape on top
   of what is stored opens only new jobs and takes about 20 minutes.
 - Google's texts can start with a stray letter ("XNote:"), from an icon on its page.
@@ -220,6 +252,6 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
 On 2026-12-25:
 
 - `ruff check`, `ruff format --check` and `mypy` (strict) pass.
-- All tests pass: 2,560 in `tests/lynxlib`, 464 in `tests/nitt`, 598 in `tests/jobs`. Skipped: 0.
+- All tests pass: 2,561 in `tests/lynxlib`, 464 in `tests/nitt`, 755 in `tests/jobs`. Skipped: 0.
 - The pages were clicked through in a browser with made-up data, at desktop and phone size. The real server
   serves them all. Real jobs and real NITT answers were not looked at in the new design.

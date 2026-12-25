@@ -9,13 +9,14 @@ import sqlite3
 import zlib
 from collections import Counter
 from collections.abc import Iterator, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from itertools import batched, groupby
 from typing import Any
 
 from sqlalchemy import text as sql
 
+from jobs.facts import level_of
 from jobs.models import Job
 from jobs.normalize import is_clickbait
 from jobs.query import JOBS, SKILLS, WORDS
@@ -53,9 +54,12 @@ CREATE TABLE texts (
     hash TEXT PRIMARY KEY, formatted INTEGER, body BLOB, company TEXT, summary TEXT, skills TEXT,
     category TEXT, education TEXT, job_type TEXT, work_mode TEXT, experience_min REAL,
     experience_max REAL, salary_min REAL, salary_max REAL, salary_currency TEXT,
-    salary_period TEXT, quality TEXT, asks TEXT
+    salary_period TEXT, quality TEXT, degree TEXT, branches TEXT, benefits TEXT, shift TEXT,
+    travel INTEGER, relocation INTEGER, cgpa_min REAL, marks_min REAL, grad_years TEXT,
+    walk_in INTEGER, women INTEGER, closes_on TEXT, industry TEXT,
+    key_duties TEXT, key_needs TEXT, asks TEXT
 );
-CREATE TABLE employers (key TEXT PRIMARY KEY, name TEXT) WITHOUT ROWID;
+CREATE TABLE employers (key TEXT PRIMARY KEY, name TEXT, industry TEXT) WITHOUT ROWID;
 CREATE TABLE touched (site TEXT, raw_company TEXT, PRIMARY KEY (site, raw_company)) WITHOUT ROWID;
 """
 
@@ -69,8 +73,15 @@ _JOBS = sql("""
 _FORMATTED = sql("SELECT hash, formatted_at FROM job_texts WHERE formatted_at > :since")
 _TEXT_COLUMNS = (
     "company, summary, skills, category, education, job_type, work_mode, experience_min,"
-    " experience_max, salary_min, salary_max, salary_currency, salary_period, quality"
+    " experience_max, salary_min, salary_max, salary_currency, salary_period, quality, degree,"
+    " branches, benefits, shift, travel, relocation, cgpa_min, marks_min, grad_years, walk_in,"
+    " women, closes_on, industry, key_duties, key_needs"
 )
+LISTS = frozenset(
+    ["skills", "branches", "benefits", "grad_years", "key_duties", "key_needs"]
+)  # kept as JSON
+_TEXT_NAMES = _TEXT_COLUMNS.split(", ")
+_TEXT_WIDTH = len(_TEXT_NAMES) + 4  # with the hash, the time, the body and `asks`
 _TEXTS = sql(f"""
     SELECT hash, formatted_at, CASE WHEN quality = 'spam' THEN '' ELSE body END, {_TEXT_COLUMNS}
     FROM job_texts WHERE hash = ANY(CAST(:hashes AS text[]))
@@ -89,7 +100,7 @@ def record_row(r: Any) -> tuple[object, ...]:
 
 
 class JobSource(LocalSource):
-    version = "3"
+    version = "5"
     table = Job.__table__  # type: ignore[assignment]
     columns = _COLUMNS
     schema = _SCHEMA
@@ -128,11 +139,13 @@ class JobSource(LocalSource):
             " LEFT JOIN texts t ON t.hash = j.text_hash GROUP BY 1, 2, 3"
         ):
             votes.setdefault((site, raw), Counter())[name or ""] += n
+        employers: set[str] = set()
         # The largest first: its spelling becomes the employer's.
         for (site, raw), names in sorted(votes.items(), key=lambda v: (-v[1].total(), v[0])):
             name = _employer(raw, names)
             key = company_key(name)
-            con.execute("INSERT OR IGNORE INTO employers VALUES (?, ?)", (key, name))
+            employers.add(key)
+            con.execute("INSERT OR IGNORE INTO employers (key, name) VALUES (?, ?)", (key, name))
             where = "site = ? AND raw_company = ? AND family IS NOT ?"
             moved = [
                 i for (i,) in con.execute(f"SELECT id FROM records WHERE {where}", (site, raw, key))
@@ -143,6 +156,19 @@ class JobSource(LocalSource):
                 con.execute(f"UPDATE records SET family = ? WHERE {chosen}", (key, *ids))
                 store.touch(chosen, ids)
         con.execute("DELETE FROM touched")
+        for key in employers:
+            said = con.execute(
+                "SELECT t.industry, count(*) FROM records j JOIN texts t ON t.hash = j.text_hash"
+                " WHERE j.family = ? AND t.industry IS NOT NULL GROUP BY 1",
+                (key,),
+            )
+            industry = _agreed(dict(said))
+            changed = con.execute(
+                "UPDATE employers SET industry = ? WHERE key = ? AND industry IS NOT ?",
+                (industry, key, industry),
+            )
+            if changed.rowcount:
+                store.touch("family = ?", [key])
 
     def docs(self, con: sqlite3.Connection) -> Iterator[LocalDoc]:
         cursor = con.cursor()
@@ -151,7 +177,9 @@ class JobSource(LocalSource):
             "SELECT j.*, e.name AS company, t.hash AS known, t.formatted, t.summary, t.skills,"
             " t.category, t.job_type AS said_type, t.work_mode, t.experience_min, t.experience_max,"
             " t.salary_min AS said_min, t.salary_max AS said_max,"
-            " t.salary_currency AS said_currency, t.salary_period AS said_period, t.quality, t.asks"
+            " t.salary_currency AS said_currency, t.salary_period AS said_period, t.quality,"
+            " t.asks, t.degree, t.branches, t.benefits, t.shift, t.travel, t.relocation,"
+            " t.cgpa_min, t.grad_years, t.walk_in, t.women, t.closes_on, e.industry"
             " FROM dirty x CROSS JOIN records j ON j.family = x.family"
             " AND j.title_key = x.title_key JOIN employers e ON e.key = j.family"
             " LEFT JOIN texts t ON t.hash = j.text_hash"
@@ -216,8 +244,9 @@ def _old_texts(store: LocalStore, hashes: Sequence[str]) -> list[Sequence[Any]]:
             hashes,
         ).fetchall()
         texts: list[Sequence[Any]] = [
-            (h, at, zlib.decompress(body).decode() if body else "", *rest[:2],
-             json.loads(rest[2]), *rest[3:])
+            (h, at, zlib.decompress(body).decode() if body else "",
+             *(json.loads(v) if v and name in LISTS else v
+               for name, v in zip(_TEXT_NAMES, rest, strict=True)))
             for h, at, body, *rest in rows
         ]  # fmt: skip
     except (sqlite3.DatabaseError, zlib.error, ValueError):  # damaged, or another version's
@@ -230,7 +259,9 @@ def _old_texts(store: LocalStore, hashes: Sequence[str]) -> list[Sequence[Any]]:
 
 def save_texts(store: LocalStore, rows: Sequence[Sequence[Any]]) -> None:
     with store.writing() as con:
-        con.executemany(f"INSERT OR REPLACE INTO texts VALUES ({marks(18)})", map(_read, rows))
+        con.executemany(
+            f"INSERT OR REPLACE INTO texts VALUES ({marks(_TEXT_WIDTH)})", map(_read, rows)
+        )
         hashes = [r[0] for r in rows]
         chosen = f"text_hash IN ({marks(hashes)})"
         con.execute(
@@ -247,6 +278,15 @@ def _seconds(at: datetime | None) -> int | None:
 
 def _number(v: Decimal | float | None) -> float | None:
     return None if v is None else float(v)
+
+
+def _fact(v: Any) -> Any:
+    """A column's value as SQLite holds it."""
+    if isinstance(v, list | tuple):
+        return json.dumps(list(v), ensure_ascii=False)
+    if isinstance(v, date):
+        return v.isoformat()
+    return float(v) if isinstance(v, Decimal) else v
 
 
 def _markdown(body: str) -> str:
@@ -272,7 +312,7 @@ def _read(row: Sequence[Any]) -> tuple[object, ...]:
     """A row for `texts`. `asks` is the experience asked for in words `jobs.scope` understands, so
     that the text itself is read only once."""
     (hash_, formatted, body, company, summary, skills, category, education, job_type, work_mode,
-     least, most, low, high, currency, period, quality) = row  # fmt: skip
+     least, most, low, high, currency, period, quality, *facts) = row  # fmt: skip
     if formatted is None:
         body = _markdown(body)
         summary, skills = _lead(body), WORDS.find(body, SKILLS)
@@ -288,7 +328,8 @@ def _read(row: Sequence[Any]) -> tuple[object, ...]:
     return (
         hash_, formatted, zlib.compress(body.encode()) if body else None, company, summary,
         json.dumps(list(skills or []), ensure_ascii=False), category, education, job_type,
-        work_mode, least, most, _number(low), _number(high), currency, period, quality, asks,
+        work_mode, least, most, _number(low), _number(high), currency, period, quality,
+        *map(_fact, facts), asks,
     )  # fmt: skip
 
 
@@ -319,6 +360,12 @@ def _employer(raw: str, names: Counter[str]) -> str:
     if key == company_key(raw) or spellings.total() * 2 <= said:
         return raw
     return max(spellings.items(), key=lambda kv: (kv[1], kv[0]))[0]
+
+
+def _agreed(industries: dict[str, int]) -> str | None:
+    """The industry that two thirds of an employer's texts give it, else none."""
+    name, n = max(industries.items(), key=lambda kv: (kv[1], kv[0]), default=("", 0))
+    return name if n and 3 * n >= 2 * sum(industries.values()) else None
 
 
 def _repeats(jobs: list[sqlite3.Row]) -> Iterator[list[sqlite3.Row]]:
@@ -439,6 +486,8 @@ def _doc(jobs: list[sqlite3.Row]) -> LocalDoc:
     bottom, top = yearly(low, currency, period), yearly(high, currency, period)
     amounts = [n for n in (bottom, top) if n is not None]
     skills = json.loads(j["skills"] or "[]")
+    closes = j["closes_on"]
+    shown = low is not None or high is not None
     quality = "raw" if j["formatted"] is None else j["quality"] or "raw"
     if is_clickbait(title):
         quality = "thin"
@@ -453,7 +502,8 @@ def _doc(jobs: list[sqlite3.Row]) -> LocalDoc:
         "first_seen_at": _iso(first_seen), "is_active": bool(live), "site": j["site"],
         "cities": places, "work_mode": mode, "category": j["category"],
         "experience_min": _whole(least), "experience_max": _whole(most), "skills": skills,
-        "summary": j["summary"], "fresher": fresher, "openings": len(jobs),
+        "summary": j["summary"], "fresher": fresher, "openings": len(jobs), "closes_on": closes,
+        "industry": j["industry"],
     }  # fmt: skip
     facts = {
         "company": company, "city": places, "category": j["category"], "job_type": kind,
@@ -461,6 +511,14 @@ def _doc(jobs: list[sqlite3.Row]) -> LocalDoc:
         "exp_max": None if most is None else -int(-most // 1), "fresher": int(fresher),
         "pay_top": max(amounts, default=None),
         "pay": sum(amounts) // len(amounts) if amounts else None,
+        "level": level_of(title, intern=kind == "internship"), "industry": j["industry"],
+        "degree": j["degree"], "branch": json.loads(j["branches"] or "[]"),
+        "benefits": json.loads(j["benefits"] or "[]"), "shift": j["shift"],
+        "grad_year": [str(y) for y in json.loads(j["grad_years"] or "[]")],
+        "travel": _flag(j["travel"]), "relocation": _flag(j["relocation"]),
+        "walk_in": _flag(j["walk_in"]), "women": _flag(j["women"]),
+        "salary_shown": "true" if shown else None, "cgpa_min": j["cgpa_min"],
+        "closes": None if closes is None else date.fromisoformat(closes).toordinal(),
     }  # fmt: skip
     # Found by the board's own name for the employer and by its initials too: TCS.
     words = WORDS.tokens(company)
@@ -472,6 +530,10 @@ def _doc(jobs: list[sqlite3.Row]) -> LocalDoc:
         context=" ".join([*distinct, *places, j["category"] or ""]), summary=j["summary"] or "",
         active=bool(live), boost=QUALITY[quality], ready=_ready(j, first_seen),
     )  # fmt: skip
+
+
+def _flag(value: int | None) -> str | None:
+    return None if value is None else "true" if value else "false"
 
 
 def _ready(j: sqlite3.Row, first_seen: int) -> int | None:

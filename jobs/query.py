@@ -5,12 +5,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 import zlib
 from collections.abc import Callable, Mapping
-from datetime import timedelta
+from datetime import timedelta, timezone
 from typing import Any
 
+from jobs.facts import DEGREES, LEVELS, SHIFTS
 from lynxlib.core.errors import NotFound
 from lynxlib.documents import canonical_city
 from lynxlib.documents.places import CITY_NAMES
@@ -171,6 +173,14 @@ SKILLS = WORDS.phrases(" ".join(raw.split()) for raw in _SKILLS.split("|"))
 
 JOB_TYPES = ("full_time", "part_time", "contract", "internship", "temporary")
 WORK_MODES = ("onsite", "hybrid", "remote")
+INDIA = timezone(timedelta(hours=5, minutes=30))
+# Of `texts`, shown on a posting's page and not on its card.
+_DETAILS = (
+    "education", "degree", "branches", "benefits", "shift", "travel", "relocation", "cgpa_min",
+    "marks_min", "grad_years", "walk_in", "women", "key_duties", "key_needs",
+)  # fmt: skip
+_LISTS = ("branches", "benefits", "grad_years", "key_duties", "key_needs")
+_FLAGS = ("travel", "relocation", "walk_in", "women")
 
 
 def _letters(text: str) -> str:
@@ -203,6 +213,13 @@ def _short[T: (str, list[str])](value: T) -> T:
     if len(texts) > 20 or any(len(v) > 120 for v in texts):
         raise ValueError("at most 20 texts, each of at most 120 characters")
     return value
+
+
+def _offers(benefits: list[str], view: View) -> int:
+    known, found = view.index.folded["benefits"], view.index.full
+    for name in benefits:
+        found &= known.get(name.casefold(), 0)
+    return found
 
 
 def _located(place: str, view: View) -> int:
@@ -246,6 +263,35 @@ def _open_to(years: int, view: View) -> int:
 
 def _fresher(wanted: bool, view: View) -> int | None:
     return view.index.values("fresher").get(1, 0) if wanted else None
+
+
+def _flagged(column: str) -> Callable[[bool, View], int]:
+    """Jobs that say so; one that says nothing is in neither set."""
+    return lambda wanted, view: view.index.values(column).get("true" if wanted else "false", 0)
+
+
+def _out_of_ten(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError:
+        number = -1.0
+    if not 0 <= number <= 10:
+        raise ValueError("a number from 0 to 10")
+    return number
+
+
+def _cgpa_enough(cgpa: float, view: View) -> int:
+    """Without those that ask for more. Few jobs name a CGPA, so one that names none stays."""
+    too_high = 0
+    for least, found in view.index.values("cgpa_min").items():
+        too_high |= found if least > cgpa else 0
+    return view.index.full & ~too_high
+
+
+def _closing(days: int, view: View) -> int:
+    """The last day to apply is today or at most so many days away."""
+    today = view.now.astimezone(INDIA).date().toordinal()
+    return view.index.at_least("closes", today) & ~view.index.at_least("closes", today + days + 1)
 
 
 def _recent(days: int, view: View) -> int:
@@ -325,6 +371,82 @@ FILTERS = FilterSet(
             "exp", "int", "Years of experience of the seeker", local=_open_to, read=_within(0, 60)
         ),
         FilterDef("fresher", "bool", "Open to people without experience", local=_fresher),
+        FilterDef(
+            "level",
+            "names",
+            f"Any of {', '.join(LEVELS)}, by the title",
+            local=one_of("level"),
+            read=_short,
+        ),
+        FilterDef(
+            "industry",
+            "names",
+            "The employer is in any of these industries",
+            local=one_of("industry"),
+            read=_short,
+        ),
+        FilterDef(
+            "degree",
+            "str_list",
+            f"The lowest degree asked for is any of {', '.join(DEGREES)}",
+            local=one_of("degree"),
+            read=_codes(DEGREES),
+        ),
+        FilterDef(
+            "branch",
+            "names",
+            "Names any of these branches of study",
+            local=one_of("branch"),
+            read=_short,
+        ),
+        FilterDef(
+            "grad_year",
+            "str_list",
+            "Open to those who pass out in any of these years",
+            local=one_of("grad_year"),
+            read=_short,
+        ),
+        FilterDef(
+            "cgpa",
+            "str",
+            "The seeker's CGPA out of 10: leaves out jobs that ask for more",
+            local=_cgpa_enough,
+            read=_out_of_ten,
+        ),
+        FilterDef(
+            "shift",
+            "str_list",
+            f"Any of {', '.join(SHIFTS)}",
+            local=one_of("shift"),
+            read=_codes(SHIFTS),
+        ),
+        FilterDef(
+            "benefits", "names", "Offers every one of these benefits", local=_offers, read=_short
+        ),
+        FilterDef(
+            "travel", "bool", "The job needs travel, or says it has none", local=_flagged("travel")
+        ),
+        FilterDef(
+            "relocation",
+            "bool",
+            "The employer helps with relocation, or says it does not",
+            local=_flagged("relocation"),
+        ),
+        FilterDef("walk_in", "bool", "Has a walk-in interview", local=_flagged("walk_in")),
+        FilterDef(
+            "women",
+            "bool",
+            "Only for women, prefers them, or for their return to work",
+            local=_flagged("women"),
+        ),
+        FilterDef("salary_shown", "bool", "States its pay", local=_flagged("salary_shown")),
+        FilterDef(
+            "closing_days",
+            "int",
+            "The last day to apply is within so many days",
+            local=_closing,
+            read=_within(0, 366),
+        ),
     )
 )
 
@@ -338,11 +460,19 @@ JOBS = LocalType(
         Facet("category"),
         Facet("job_type"),
         Facet("work_mode"),
+        Facet("level"),
+        Facet("industry"),
+        Facet("degree"),
+        Facet("branch", many=True),
+        Facet("grad_year", many=True),
+        Facet("shift"),
+        Facet("benefits", many=True),
+        *(Facet(name) for name in ("travel", "relocation", "walk_in", "women", "salary_shown")),
     ),
     spread="company",
     tags="skill",
-    groups=("exp_min", "exp_max", "fresher"),
-    ranked=("pay_top",),
+    groups=("exp_min", "exp_max", "fresher", "cgpa_min"),
+    ranked=("pay_top", "closes"),
     sorts={"salary": "pay"},
 )
 
@@ -356,6 +486,12 @@ def _closeness(a: Mapping[str, Any], b: Mapping[str, Any]) -> float:
     return near
 
 
+def _shown(name: str, value: Any) -> Any:
+    if name in _LISTS:
+        return json.loads(value or "[]")
+    return bool(value) if name in _FLAGS and value is not None else value
+
+
 def get_job(index: LocalIndex, job_id: str) -> dict[str, Any]:
     """A posting in full. Every posting of a merged job finds that job."""
     with index.use() as view:
@@ -364,13 +500,13 @@ def get_job(index: LocalIndex, job_id: str) -> dict[str, Any]:
         if doc is None or not found:
             raise NotFound("job not found")
         job = found[0]
-        level, body, education = view.con.execute(
-            "SELECT r.level, t.body, t.education FROM records r"
+        level, body, *details = view.con.execute(
+            f"SELECT r.level, t.body, {', '.join(f't.{name}' for name in _DETAILS)} FROM records r"
             " LEFT JOIN texts t ON t.hash = r.text_hash WHERE r.id = ?",
             (job["id"],),
         ).fetchone()
         job["description"] = zlib.decompress(body).decode() if body else None
-        job["education"] = education
+        job |= {name: _shown(name, v) for name, v in zip(_DETAILS, details, strict=True)}
         job["experience_level"] = level
         job["similar"] = similar(view, doc, closeness=_closeness)
         return job

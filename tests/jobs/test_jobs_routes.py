@@ -43,7 +43,7 @@ ITEM = {
     *("id", "title", "company", "location", "job_type", "salary_text", "salary_min", "salary_max"),
     *("salary_currency", "salary_period", "posted_at", "remote", "country", "url"),
     *("first_seen_at", "is_active", "site", "cities", "work_mode", "category", "experience_min"),
-    *("experience_max", "skills", "summary", "fresher", "openings"),
+    *("experience_max", "skills", "summary", "fresher", "openings", "closes_on", "industry"),
 }
 
 
@@ -155,6 +155,8 @@ async def test_one_job(filled: Database, tmp_path: Path) -> None:
     async with serve(app_of(filled, tmp_path)) as client:
         found = (await client.get("/jobs/a")).json()
         more = {"description", "education", "experience_level", "changes", "similar"}
+        more |= {"degree", "branches", "benefits", "shift", "travel", "relocation", "cgpa_min"}
+        more |= {"marks_min", "grad_years", "walk_in", "women", "key_duties", "key_needs"}
         assert set(found) == ITEM | more
         assert (found["description"], found["education"]) == ("## Role\n\nWork.", "B.Tech")
         assert [c["kind"] for c in found["changes"]] == ["added"]

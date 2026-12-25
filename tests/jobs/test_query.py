@@ -5,14 +5,15 @@ from __future__ import annotations
 import itertools
 from collections.abc import Iterator
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 from index_example import NOW, build, find, job
 
+from jobs.query import INDIA, WORDS, get_job, stats
 from jobs.query import JOBS as LOCAL
-from jobs.query import WORDS, get_job, stats
 from lynxlib.core.clock import SystemClock
 from lynxlib.core.errors import NotFound, ServiceUnavailable, ValidationFailed
 from lynxlib.search.local import FACET_SIZE, LocalIndex, LocalPage, suggest
@@ -417,7 +418,7 @@ def test_an_item_has_the_whole_contract(index: LocalIndex) -> None:
         "id", "title", "company", "location", "job_type", "salary_text", "salary_min",
         "salary_max", "salary_currency", "salary_period", "posted_at", "remote", "country", "url",
         "first_seen_at", "is_active", "site", "cities", "work_mode", "category", "experience_min",
-        "experience_max", "skills", "summary", "fresher", "openings",
+        "experience_max", "skills", "summary", "fresher", "openings", "closes_on", "industry",
     ]  # fmt: skip
     assert item["cities"] == ["Bengaluru"]
     assert item["site"] == "infosys"
@@ -500,3 +501,86 @@ def test_tokens() -> None:
         "sr", "cplusplus", "csharp", "asp", "dotnet", "nodejs", "frontend", "cafe", "rnd",
         "company", "net",
     ]  # fmt: skip
+
+
+# --- the facts of a text ---------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def facts(tmp_path_factory: pytest.TempPathFactory) -> LocalIndex:
+    today = NOW.astimezone(INDIA).date()
+    return build(
+        tmp_path_factory.mktemp("facts") / "jobs.sqlite",
+        [
+            job(
+                "a", "Senior Analyst", "Acme", degree="bachelors", branches=["Civil", "Chemical"],
+                benefits=["Bonus", "Meals"], shift="night", travel=True, relocation=True,
+                cgpa_min=Decimal("7.50"), marks_min=Decimal("60.0"), grad_years=[2026, 2027],
+                walk_in=True, women=True, closes_on=today + timedelta(days=3),
+                industry="Healthcare", said_pay=(500000, None, "INR", "year"),
+            ),
+            job("b", "Clerk", "Acme", degree="diploma", benefits=["Bonus"], travel=False,
+                closes_on=today - timedelta(days=1), industry="Healthcare"),
+            job("c", "Driver", "Acme", industry="Education"),
+            job("d", "Cook", "Bistro", industry="Education"),
+            job("e", "Waiter", "Bistro", industry="Healthcare", closes_on=today),
+            job("f", "Porter", "Cargo", raw=True),
+        ],
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("sent", "ids"),
+    [
+        ({"level": "senior"}, "a"),
+        ({"degree": ["bachelors", "diploma"]}, "ab"),
+        ({"branch": "Chemical"}, "a"),
+        ({"grad_year": 2027}, "a"),
+        ({"shift": "night"}, "a"),
+        ({"benefits": "bonus"}, "ab"),
+        ({"benefits": ["Bonus", "Meals"]}, "a"),
+        ({"benefits": "Cars"}, ""),
+        ({"travel": "true"}, "a"),
+        ({"travel": "false"}, "b"),
+        ({"relocation": "true"}, "a"),
+        ({"walk_in": "true"}, "a"),
+        ({"women": "true"}, "a"),
+        ({"salary_shown": "true"}, "a"),
+        ({"cgpa": "7.5"}, "abcdef"),
+        ({"cgpa": "7"}, "bcdef"),
+        ({"closing_days": 0}, "e"),
+        ({"closing_days": 2}, "e"),
+        ({"closing_days": 3}, "ae"),
+    ],
+)
+def test_filters_on_facts(facts: LocalIndex, sent: dict[str, Any], ids: str) -> None:
+    assert sorted(i["id"] for i in find(facts, **sent).items) == list(ids)
+
+
+@pytest.mark.parametrize("sent", [{"cgpa": "11"}, {"cgpa": "nan"}, {"cgpa": "high"},
+                                  {"degree": "wizard"}, {"closing_days": -1}])  # fmt: skip
+def test_bad_values_of_facts_are_refused(facts: LocalIndex, sent: dict[str, Any]) -> None:
+    with pytest.raises(ValidationFailed):
+        find(facts, **sent)
+
+
+def test_an_industry_is_the_employers_and_only_when_its_texts_agree(facts: LocalIndex) -> None:
+    # two of Acme's three texts say healthcare; Bistro's two disagree
+    assert {i["id"] for i in find(facts, industry="Healthcare").items} == set("abc")
+    assert find(facts, industry="Education").total == 0
+
+
+def test_a_job_shows_its_facts_and_what_is_not_known(facts: LocalIndex) -> None:
+    full, bare = get_job(facts, "a"), get_job(facts, "f")
+    assert (full["degree"], full["branches"]) == ("bachelors", ["Civil", "Chemical"])
+    assert (full["cgpa_min"], full["marks_min"], full["grad_years"]) == (7.5, 60, [2026, 2027])
+    assert full["travel"] is True
+    assert get_job(facts, "b")["travel"] is False
+    assert (bare["travel"], bare["branches"], bare["closes_on"]) == (None, [], None)
+
+
+def test_facets_of_facts(facts: LocalIndex) -> None:
+    counted = find(facts).facets
+    assert counted is not None
+    assert counted["travel"] == [("false", 1), ("true", 1)]
+    assert dict(counted["benefits"]) == {"Bonus": 2, "Meals": 1}

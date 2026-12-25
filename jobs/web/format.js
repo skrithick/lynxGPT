@@ -6,6 +6,8 @@ const LABELS = {
   full_time: "Full-time", part_time: "Part-time", contract: "Contract",
   internship: "Internship", temporary: "Temporary",
   onsite: "On-site", hybrid: "Hybrid", remote: "Remote",
+  school: "10th or 12th", diploma: "Diploma or ITI", bachelors: "Bachelor's", masters: "Master's",
+  phd: "PhD", day: "Day", evening: "Evening", night: "Night", rotating: "Rotating",
 };
 
 export const label = (value) => LABELS[value] ?? String(value);
@@ -57,6 +59,9 @@ export function experience(job) {
   }
   return min !== null ? `${min}+ yrs` : `Up to ${max} ${years(max)}`;
 }
+
+/** "2027-01-20" as "20 Jan 2027". It is a day, not a moment, so no time zone may move it. */
+export const day = (iso) => new Date(iso).toLocaleDateString("en-IN", { dateStyle: "medium", timeZone: "UTC" });
 
 export const posted = (job) =>
   job.posted_at ? `Posted ${ago(job.posted_at)}` : job.first_seen_at ? `Found ${ago(job.first_seen_at)}` : "";

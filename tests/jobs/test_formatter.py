@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import insert, select, text
+from sqlalchemy import insert, select, text, update
 
 from jobs import formatter
 from jobs.formatter import format_pending
@@ -95,6 +95,36 @@ async def run(db: Database, llm: Model, limit: int | None = None, **over: Any) -
     )
 
 
+async def test_every_fact_is_stored_and_of_the_raw_text_only_its_hash(db: Database) -> None:
+    raw = "\n".join([
+        "Bake bread for our hospital", "- Diploma in Mechanical Engineering, 60% marks, CGPA 6.5",
+        "- 2026 batch, women candidates preferred", "- Night shift, travel needed, 2 years",
+        "- Meals, bonus and relocation support", "- Walk-in interview, apply by 20 January 2027",
+        "- Rs. 20,000 per month",
+    ])  # fmt: skip
+    await add(db, "a")
+    async with db.session() as s, s.begin():
+        await s.execute(update(JobText).values(body=raw))
+    given = {
+"degree": "diploma", "branches": ["Mechanical"], "benefits": ["Meals", "Bonus"],
+        "shift": "night", "travel": True, "relocation": True, "cgpa": 6.5, "marks": 60,
+        "batch": [2026], "walk_in_interview": True, "for_women": True, "apply_by": "2027-01-20",
+        "industry": {"quote": "our hospital", "name": "Healthcare"}, "s": "1 role,2-7 needs",
+    }  # fmt: skip
+
+    def edit(titles: list[str], entries: Entries) -> None:
+        entries["a"].update(given)
+
+    assert (await run(db, Model(edit))).done == 1
+    row = (await texts(db))["a"]
+    assert (row.degree, row.branches, row.shift) == ("diploma", ["Mechanical"], "night")
+    assert (row.benefits, row.industry) == (["Bonus", "Meals"], "Healthcare")
+    assert (row.travel, row.relocation, row.walk_in, row.women) == (True, True, True, True)
+    assert (row.cgpa_min, row.marks_min, row.grad_years) == (6.5, 60, [2026])
+    assert row.closes_on == date(2027, 1, 20)
+    assert raw not in row.body
+
+
 def one_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(formatter, "CALLS_PER_SLOT", 1)
 
@@ -124,7 +154,7 @@ async def test_a_text_is_formatted_once_and_its_jobs_are_marked(db: Database) ->
     assert (row.experience_min, row.salary_min, row.salary_period) == (2, 20000, "month")
     assert await updated(db) == {"a", "a2", "b"}
     (call,) = llm.calls
-    assert (call.purpose, call.max_output_tokens) == (Purpose.AGENT, 16_000)
+    assert (call.purpose, call.max_output_tokens) == (Purpose.AGENT, 30_000)
     assert call.json_schema is not None
     assert (await run(db, llm)).calls == 0
 

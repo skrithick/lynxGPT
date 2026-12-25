@@ -51,6 +51,8 @@ class Job(BaseModel):
     summary: str | None
     fresher: bool
     openings: int
+    closes_on: str | None  # the last day to apply
+    industry: str | None
 
 
 class JobPage(BaseModel):
@@ -74,6 +76,19 @@ class JobChange(BaseModel):
 class JobDetail(Job):
     description: str | None  # Markdown
     education: str | None
+    degree: str | None
+    branches: list[str]
+    benefits: list[str]
+    shift: str | None
+    travel: bool | None
+    relocation: bool | None
+    cgpa_min: float | None
+    marks_min: float | None
+    grad_years: list[int]
+    walk_in: bool | None
+    women: bool | None
+    key_duties: list[str]  # the short version of the description; may be empty
+    key_needs: list[str]
     experience_level: str | None
     changes: list[JobChange]
     similar: list[Job]

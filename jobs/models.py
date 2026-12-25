@@ -8,13 +8,14 @@ replaced by the formatted one. Search indexes live in the local index, not here.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -28,6 +29,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from jobs.facts import DEGREES, SHIFTS
 from lynxlib.db import Base
 from lynxlib.records.mixins import ChangeMixin, RecordMixin
 from lynxlib.records.record import RecordType, RecordTypeError
@@ -74,6 +76,8 @@ class JobText(Base):
     __table_args__ = (
         _check("job_texts", "state", TEXT_STATES),
         _check("job_texts", "quality", QUALITIES),
+        _check("job_texts", "degree", DEGREES),
+        _check("job_texts", "shift", SHIFTS),
         Index("ix_job_texts_pending", "created_at", postgresql_where=text("state = 'pending'")),
         Index(
             "ix_job_texts_formatted",
@@ -102,6 +106,23 @@ class JobText(Base):
     salary_currency: Mapped[str | None] = mapped_column(Text)
     salary_period: Mapped[str | None] = mapped_column(Text)
     quality: Mapped[str | None] = mapped_column(Text)
+    # Null: the text does not say. See `facts`.
+    degree: Mapped[str | None] = mapped_column(Text)  # the lowest that is enough
+    branches: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    benefits: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    shift: Mapped[str | None] = mapped_column(Text)
+    travel: Mapped[bool | None] = mapped_column(Boolean)
+    relocation: Mapped[bool | None] = mapped_column(Boolean)  # whether the employer helps
+    cgpa_min: Mapped[Decimal | None] = mapped_column(Numeric(4, 2))  # out of ten
+    marks_min: Mapped[Decimal | None] = mapped_column(Numeric(4, 1))  # per cent
+    grad_years: Mapped[list[int] | None] = mapped_column(ARRAY(SmallInteger))
+    walk_in: Mapped[bool | None] = mapped_column(Boolean)
+    women: Mapped[bool | None] = mapped_column(Boolean)  # only for women, or prefers them
+    closes_on: Mapped[date | None] = mapped_column(Date)
+    industry: Mapped[str | None] = mapped_column(Text)  # the employer's
+    # the short version of `body`, shown first
+    key_duties: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    key_needs: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
 
 
 class Job(RecordMixin, Base):
