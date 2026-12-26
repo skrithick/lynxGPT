@@ -62,7 +62,9 @@ uv run python server.py             # http://127.0.0.1:8000
   What worked for a board is remembered. A site that blocks us is not worked around, nor sent to Claude.
 - **Claude works through GitHub, so the server holds no Claude sign-in.** The worker opens an issue in a
   private repository, a cloud task answers with a pull request, and the script is checked, tried in the
-  script runner and saved. One second try, 24 hours to answer, three open requests at most.
+  script runner and saved. 24 hours to answer, three open requests at most. With auto-accept on, the worker
+  tests every commit of the pull request on the real site and writes back a report, so Claude corrects its
+  script until it works (8 tries, 6 hours); the worker must be running. Without it, one second try.
   - `JOBS_CLAUDE_AUTO_SEND`: `false` (default) waits for an admin, who sends one, several or all sites.
   - `JOBS_CLAUDE_AUTO_ACCEPT`: `false` (default) puts a script live when a person merged it, `true` as soon as
     it passes the checks. With both `true`, code nobody read runs on the server. It runs in a process of

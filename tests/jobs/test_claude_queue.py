@@ -121,19 +121,62 @@ async def test_in_review_only_a_merged_scraper_goes_live(db: Database, hub: Fake
     assert (await tick(db, hub, auto=False)).written == ["a"]
 
 
-async def test_a_bad_scraper_is_sent_back_once_with_what_is_wrong(
+async def test_claude_tests_each_commit_on_the_real_site_until_it_works(
     db: Database, hub: FakeGitHub
 ) -> None:
     await sites(db, "a", state="approved")
     await tick(db, hub)
+    [request] = hub.files.values()
+    assert "results/ISSUE/SHA.md" in request
+    assert "you can't run the script." not in request
+    pull = hub.pull(1, "scrapers/a.py", script({**JOB, "location": "Berlin, Germany"}))
+    assert await tick(db, hub) == queue.ClaudeSummary()
+    report = hub.files[f"results/1/c{pull}.md"]
+    assert report.startswith("NOT YET")
+    for part in ("no job in India", "Berlin, Germany", "of 1: title 1", "posted_date 0"):
+        assert part in report
+    stored = dict(hub.files)
+    assert await tick(db, hub) == queue.ClaudeSummary()  # the same commit is not run again
+    assert hub.files == stored
+    assert (hub.issues[1]["state"], hub.pulls[pull]["state"]) == ("open", "open")
+    empty = hub.push(pull, "scrapers/a.py", script({**JOB, "description": ""}))
+    await tick(db, hub)
+    assert "has a description" in hub.files[f"results/1/{empty}.md"]
+    good = hub.push(pull, "scrapers/a.py", script(JOB))
+    assert (await tick(db, hub)).written == ["a"]
+    assert hub.files[f"results/1/{good}.md"].startswith("WORKS")
+    assert (hub.issues[1]["state"], bool(hub.pulls[pull]["merged_at"])) == ("closed", True)
+
+
+async def test_testing_ends(db: Database, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(queue, "MAX_TRIES", 2)
+    await sites(db, "a", "b", state="approved")
+    await tick(db, hub)
+    bad = script({**JOB, "location": "Berlin, Germany"})
+    first, second = (hub.pull(n, f"scrapers/{s}.py", bad) for n, s in ((1, "a"), (2, "b")))
+    assert await tick(db, hub) == queue.ClaudeSummary()
+    hub.push(first, "scrapers/a.py", bad)
+    assert "no job in India" in (await tick(db, hub)).failed["a"]
+    late = await tick(db, hub, clock=FixedClock(NOW + timedelta(hours=6)))
+    assert "after 1 tries" in late.failed["b"]
+    assert [hub.pulls[n]["state"] for n in (first, second)] == ["closed", "closed"]
+
+
+async def test_a_bad_merged_scraper_is_sent_back_once_with_what_is_wrong(
+    db: Database, hub: FakeGitHub
+) -> None:
+    await sites(db, "a", state="approved")
+    await tick(db, hub, auto=False)
     bad = script({**JOB, "location": "Berlin, Germany"})
     first = hub.pull(1, "scrapers/a.py", bad)
-    assert await tick(db, hub) == queue.ClaudeSummary()
+    hub.merge(first)
+    assert await tick(db, hub, auto=False) == queue.ClaudeSummary()
     assert (hub.issues[1]["state"], hub.pulls[first]["state"]) == ("closed", "closed")
     assert "no job in India" in hub.comments[1][0]
     assert "no job in India" in list(hub.files.values())[-1]
     second = hub.pull(3, "scrapers/a.py", bad)
-    assert "no job in India" in (await tick(db, hub)).failed["a"]
+    hub.merge(second)
+    assert "no job in India" in (await tick(db, hub, auto=False)).failed["a"]
     assert (hub.issues[3]["state"], hub.pulls[second]["state"]) == ("closed", "closed")
     [failed] = (await queue.list_sites(db, "failed"))["items"]
     assert (failed["slug"], failed["reason"]) == ("a", "html: x")

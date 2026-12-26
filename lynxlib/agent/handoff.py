@@ -18,6 +18,7 @@ from lynxlib.fetch import AsyncFetcher, FetchError, Response, read_json
 
 API = "https://api.github.com"
 MAX_SCRIPT_BYTES = 200_000
+REPORTS = "results"  # the folder of `report`: results/<issue>/<commit>.md
 _BODY = """\
 Read `{request}` and do what it says.
 
@@ -156,6 +157,18 @@ class ScriptRepo:
             return Answer("refused", title, asked_at, note=note, pull=pull)
         source = found.content.decode("utf-8", errors="replace")
         return Answer("ready", title, asked_at, source=source, pull=pull)
+
+    async def reports(self, issue: int) -> set[str]:
+        """The commits of a request's pull request that have a report."""
+        found = await self._call("GET", f"contents/{REPORTS}/{issue}", allow=(404,))
+        return {f["name"].removesuffix(".md") for f in read_json(found)} if found else set()
+
+    async def report(self, issue: int, pull: Pull, text: str) -> None:
+        """Say how the script at the pull request's last commit did, in a file on the default
+        branch: an agent that has only git can wait for it, and push a better script."""
+        content = base64.b64encode(text.encode()).decode()
+        stored = {"message": f"Report on #{issue}", "content": content}
+        await self._call("PUT", f"contents/{REPORTS}/{issue}/{pull.head}.md", body=stored)
 
     async def finish(self, issue: int, pull: Pull | None, said: str, *, accept: bool) -> None:
         """Say how it ended and close the issue; merge its pull request, or close that too."""

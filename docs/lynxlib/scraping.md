@@ -140,11 +140,16 @@ What `Crawler` does with a site, and which module to look in:
 - `oneshot.request_text` is for a site already seen in a browser and a model that works on its own: it
   puts the `PageSource`, why simpler ways failed and the script contract in one text. `try_script`
   guards, runs and checks the script that comes back; `Tried.problem` says what is wrong with it.
+  A request says that the model can't run the script. If it has a way to get it run, say so in
+  `testing`, and in `deliver` how.
 - `handoff.ScriptRepo` carries such requests through a private GitHub repository that a coding agent
   watches: `ask` files one as an issue, `answer` says what came of it, and `finish` closes it. Store the
   issue's number. The token needs read and write access to that repository's contents, issues and
   pull requests only. Its `AsyncFetcher` must not retry. A script counts at once, or with
   `merged_only` once a person merged it. It reads the newest 100 pull requests.
+  To let the agent correct a script in place, run each commit of its open pull request and `report`
+  how it did: the text goes to `results/<issue>/<commit>.md` on the default branch, where the agent
+  can wait for it with git alone. `reports` says which commits have one, so none is run twice.
 - What a page says never decides what is safe. The tools refuse sign-in, apply, upload and posting
   forms, whatever the model asks for.
 

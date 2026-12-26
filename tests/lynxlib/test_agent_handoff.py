@@ -74,6 +74,19 @@ async def test_why_there_is_no_script() -> None:
     assert [w in n for w, n in zip(("without", "no usable", "closed"), notes[1:], strict=True)]
 
 
+async def test_each_commit_gets_a_report() -> None:
+    hub, repo = opened()
+    number = await ask(hub, repo)
+    pull = hub.pull(number, PATH, "x")
+    assert await repo.reports(number) == set()
+    for said in ("bad", "good"):
+        await repo.report(number, (await repo.pulls())[0], said)
+        hub.push(pull, PATH, "y")
+    assert await repo.reports(number) == {f"c{pull}", f"c{pull}x"}
+    assert hub.files[f"results/{number}/c{pull}.md"] == "bad"
+    assert await repo.reports(number * 10) == set()
+
+
 @pytest.mark.parametrize(
     ("accept", "draft", "state", "merged"),
     [

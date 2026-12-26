@@ -93,8 +93,15 @@ Claude answers with a pull request.
 - With `JOBS_CLAUDE_AUTO_ACCEPT=true` a script goes live as soon as the guard passes it, it runs and
   its jobs look real; its pull request is then merged. With `false`, the default, that happens once
   a person merged it. Nothing is tried before the merge.
-- A script that fails is sent back once with a report. After that, or after 24 hours without an
-  answer, the site is listed as failed. Three requests at most are without an answer at a time.
+- With `true`, Claude tests its script before it is done. The worker runs each commit of the pull
+  request on the real site, on our machine, so a site that refuses Anthropic's cloud can be tested
+  too. It writes to `results/<issue>/<commit>.md` in that repository what came out, how often each
+  field is filled and the script's log. Claude waits for that, corrects the script and pushes
+  again. After 8 tries, or 6 hours, the site is listed as failed. **The worker must be running
+  meanwhile**: Claude waits an hour for a report.
+- With `false`, a merged script that fails is sent back once with a report. In both cases a site is
+  listed as failed after 24 hours without an answer. A script whose jobs all lack a description does
+  not pass. Three requests at most are open at a time.
 - `JOBS_CLAUDE_AUTO_SEND=true` skips the admin's yes. Each request uses up some of the plan.
 
 To set it up, once:

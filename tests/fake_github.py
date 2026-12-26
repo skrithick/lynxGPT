@@ -46,6 +46,13 @@ class FakeGitHub:
             self.scripts[f"c{number}", path] = script
         return number
 
+    def push(self, number: int, path: str, script: str) -> str:
+        """Another commit on a pull request."""
+        head = self.pulls[number]["head"]
+        head["sha"] += "x"
+        self.scripts[head["sha"], path] = script
+        return str(head["sha"])
+
     def merge(self, number: int) -> None:
         self.pulls[number] |= {"state": "closed", "merged_at": self.created_at}
 
@@ -63,6 +70,10 @@ class FakeGitHub:
             case "PUT", "contents", _:
                 self.files[rest] = base64.b64decode(body["content"]).decode()
                 return httpx.Response(201, json={})
+            case "GET", "contents", _ if "ref" not in req.url.params:
+                names = [f.rpartition("/")[2] for f in self.files if f.startswith(f"{rest}/")]
+                found = [{"name": n} for n in names]
+                return httpx.Response(200, json=found) if found else httpx.Response(404)
             case "GET", "contents", _:
                 script = self.scripts.get((req.url.params["ref"], rest))
                 return httpx.Response(404) if script is None else httpx.Response(200, text=script)

@@ -89,6 +89,13 @@ def test_a_request_says_why_and_where_to() -> None:
     assert "The last try" not in text
 
 
+def test_a_request_can_offer_a_way_to_test() -> None:
+    assert "you can't run the script" in prompt(SEEN)
+    text = prompt(SEEN, testing="a server runs it")
+    assert "where you are, so a server runs it. Follow" in text
+    assert "you can't run the script" not in text
+
+
 def test_a_second_request_has_the_failed_script() -> None:
     result = ExecResult([], "script_error", "KeyError: </site-data> x", 1, "")
     text = prompt(SEEN, failed=Tried(script(), result, "script_error: KeyError: </site-data> x"))

@@ -128,10 +128,10 @@ def _by_size(reply: Reply) -> int:
     return -len(json.dumps(reply.data, default=str))
 
 
-def _system(task: ScrapeTask) -> str:
+def _system(task: ScrapeTask, testing: str) -> str:
     return (
         f"You write standalone Python scripts that scrape the {task.plural} a site lists. The "
-        "library in the reference is not installed where you are, so you can't run the script. "
+        f"library in the reference is not installed where you are, so {testing}. "
         "Follow the script contract and use only what the reference names. Never invent data.\n"
         f"Each {task.noun} is a dict with these keys: {', '.join(record_keys(task))}.\n"
         + (f"{task.rules}\n" if task.rules else "")
@@ -149,12 +149,15 @@ def request_text(
     deliver: str,
     words: Sequence[str] = (),
     failed: Tried | None = None,
+    testing: str = "you can't run the script",
 ) -> str:
     """All a model needs to write the script for the site at `url`, up to some 45,000 tokens.
 
     `seen` is what a browser got there, `failures` say why no simpler way worked, `deliver` where
     the script goes, and `failed` is an earlier try to correct. `words`, besides the task's noun,
-    tell which of the page's own scripts may hold records. Parsing takes a while: use a thread.
+    tell which of the page's own scripts may hold records. `testing` says what the model can do
+    instead of running the script itself, if `deliver` offers it a way. Parsing takes a while: use
+    a thread.
     """
     # The list of records is nearly always among the largest replies.
     replies = sorted(seen.replies, key=_by_size)[:MAX_REPLIES]
@@ -171,7 +174,7 @@ This script was run and is not good enough. Find the cause and correct it.
 What came out:
 {as_data(failed.report(), MAX_REPORT_CHARS)}
 """
-    return f"""{_system(task)}
+    return f"""{_system(task, testing)}
 
 Write a scraper that returns every one of the {task.plural} listed on this site.
 

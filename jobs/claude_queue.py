@@ -2,8 +2,9 @@
 
 Claude works elsewhere: it watches a private GitHub repository, where we file a request and it
 opens a pull request. What it writes goes live only if the guard passes it, it runs and its jobs
-look real, and, unless `JOBS_CLAUDE_AUTO_ACCEPT` is on, only once a person merged it. It then runs
-without Claude. Only if it stops working does the site come back to the list.
+look real, and, unless `JOBS_CLAUDE_AUTO_ACCEPT` is on, only once a person merged it. With it on,
+each commit is tried on the real site and Claude is told how it did, until the script works. It then
+runs without Claude. Only if it stops working does the site come back to the list.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from sqlalchemy import Select, case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from jobs.browser import BrowserPool
-from jobs.claude import request_for
+from jobs.claude import MAX_TRIES, TASK, WORKS, request_for
 from jobs.executor import MAX_RESULT_BYTES, ScriptError, read_result, script_settings
 from jobs.http import open_http
 from jobs.models import JobSite
@@ -28,8 +29,9 @@ from jobs.pipeline import REASON_CHARS, Tools, clean_listing, problem_with, why
 from jobs.registry import DISMISSED, load_boards
 from jobs.settings import JobSettings
 from jobs.store import NO_SCRIPT, BoardResult, BoardState, save_results
+from lynxlib.agent.generate import as_data
 from lynxlib.agent.handoff import HandoffError, Pull, ScriptRepo
-from lynxlib.agent.oneshot import Tried, try_script
+from lynxlib.agent.oneshot import MAX_REPORT_CHARS, Tried, try_script
 from lynxlib.core.clock import Clock
 from lynxlib.core.log import get_logger
 from lynxlib.db import Database
@@ -47,6 +49,7 @@ log = get_logger("jobs.claude_queue")
 # Requests without an answer. Each starts a session on the Claude account, whose plan has limits.
 OPEN_AT_ONCE = 3
 ANSWER_WITHIN = timedelta(hours=24)
+WORK_WITHIN = timedelta(hours=6)  # once a script was tried: nobody corrects it any more
 SECOND_TRY = " (second try)"
 
 STATES = ("waiting", "approved", "failed", "done")
@@ -220,7 +223,13 @@ async def _ask(
         evidence = PageSource(url=board.url, html="")
         reason = f"{reason}; evidence: {why(exc)}"
     text = await asyncio.to_thread(
-        request_for, board.company, board.url, evidence, [reason], site.script, failed
+        partial(request_for, tested=tools.settings.jobs_claude_auto_accept),
+        board.company,
+        board.url,
+        evidence,
+        [reason],
+        site.script,
+        failed,
     )
     title = f"Scraper for {board.slug}{SECOND_TRY if failed else ''}"
     request = f"requests/{board.slug}-{tools.clock.now():%Y%m%d%H%M%S}.md"
@@ -245,12 +254,18 @@ async def _collect(
     answer = await repo.answer(issue, pulls, site.script, merged_only=merged_only)
     if answer.state == "proposed":
         return False
+    # One that is still open is corrected in place: Claude waits for a report on each commit.
+    testing = answer.pull if answer.pull and not answer.pull.closed else None
     if answer.state == "waiting":
         if answer.asked_at is None or now - answer.asked_at < ANSWER_WITHIN:
             return True
         note = f"no answer to issue #{issue} in {ANSWER_WITHIN.total_seconds() / 3600:g} hours"
     elif answer.state == "refused":
         note = answer.note
+    elif testing and testing.head in (reports := await repo.reports(issue)):
+        if answer.asked_at is None or now - answer.asked_at < WORK_WITHIN:
+            return True
+        note = f"no script that works after {len(reports)} tries: see results/{issue}"
     else:
         tried = None
         try:
@@ -264,10 +279,16 @@ async def _collect(
                 summary.written.append(board.slug)
                 log.info("claude.written", "Claude wrote a scraper", board=board.slug)
                 said = f"It works: {board.last_good_count} jobs. It runs from now on."
+                if testing:
+                    await repo.report(issue, testing, _report(tried))
                 await repo.finish(issue, answer.pull, said, accept=True)
                 return False
             note = tried.problem
-            if not answer.title.endswith(SECOND_TRY):
+            if testing:
+                await repo.report(issue, testing, _report(tried))
+                if len(await repo.reports(issue)) < MAX_TRIES:
+                    return True
+            elif not answer.title.endswith(SECOND_TRY):
                 said = f"The script was run and is not good enough:\n\n{tried.report()}"
                 await _ask(db, repo, site, tools, tried)
                 await repo.finish(issue, answer.pull, said, accept=False)
@@ -280,6 +301,20 @@ async def _collect(
         await open_reviews(s, [(board.id, NO_SCRIPT, note)], now)
     await repo.finish(issue, answer.pull, f"No scraper: {note}", accept=False)
     return False
+
+
+def _report(tried: Tried) -> str:
+    """How a script did, for Claude: what came out, how often each field is filled, and its log."""
+    records = tried.result.records
+    keys = [*TASK.title_keys, *TASK.url_keys, *(f.name for f in TASK.fields)]
+    filled = ", ".join(f"{k} {sum(bool(r.get(k)) for r in records)}" for k in keys)
+    log_tail = as_data(tried.result.stderr_tail, MAX_REPORT_CHARS)
+    return (
+        f"{WORKS if tried.problem is None else 'NOT YET'}\n\n"
+        f"Records with each field, of {len(records)}: {filled}\n\n"
+        f"What came out:\n{as_data(tried.report().removeprefix('None'), MAX_REPORT_CHARS)}\n\n"
+        f"The end of its log:\n{log_tail}\n"
+    )
 
 
 async def _set_claude_state(
@@ -302,6 +337,8 @@ async def _try(source: str, board: BoardState, tools: Tools) -> Tried:
         if not cleaned.jobs:
             left_out = Counter(cleaned.rejected).most_common(3)
             return f"no job in India came out; records left out: {left_out}"
+        if not any(job.body for job in cleaned.jobs):
+            return f"none of the {len(cleaned.jobs)} jobs has a description"
         return problem_with(listing, cleaned, board, tools.settings)
 
     return await try_script(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from lynxlib.agent.handoff import REPORTS
 from lynxlib.agent.oneshot import Tried, request_text
 from lynxlib.agent.task import Field, ScrapeTask
 from lynxlib.listing.source import PageSource
@@ -52,6 +53,27 @@ finished, not as a draft, and say in its description how the script works and wh
 it. If the site can't be scraped, or lists no jobs in India, write no script: comment on the issue
 why, and close it."""
 
+# How often a script is run for Claude while it works on it. Each run reads the whole site.
+MAX_TRIES = 8
+WORKS = "WORKS"
+
+DELIVER_TESTED = f"""\
+Write the whole script to `{{script}}`; change nothing else. My server tests it on the real site,
+from the machine and with the library it will run with later. You are not done before it works:
+1. Commit the script and open the pull request, not as a draft. That starts the test, so open it
+   as soon as the script is written, and don't wait until you are sure of it.
+2. Wait for the report. ISSUE is the issue's number, SHA the full id of the commit you pushed. Run
+   this with a timeout of 10 minutes, and again until there is a report, for up to an hour:
+   for i in $(seq 55); do git fetch -q origin HEAD; git show FETCH_HEAD:{REPORTS}/ISSUE/SHA.md \
+     2>/dev/null && break; sleep 10; done
+3. If it starts with {WORKS}, the script is live, my server merges the pull request and you are
+   done. If not, find the cause, correct the script, push to the same branch and go back to 2. Do
+   not stop there and do not open another pull request. At most {MAX_TRIES} commits are tested.
+A test is also a way to look at a site that refuses your machine: what the script passes to ctx.log,
+or raises as an error, is in the report. If no report comes within an hour, say so in a comment on
+the pull request and leave it open. Only if the reports show that the site can't be scraped, or it
+lists no jobs in India, comment on the issue why, and close it and the pull request."""
+
 
 def request_for(
     company: str,
@@ -60,9 +82,24 @@ def request_for(
     failures: list[str],
     script: str,
     failed: Tried | None = None,
+    *,
+    tested: bool = False,
 ) -> str:
-    """The whole request. `script` is the path the scraper goes to, `failed` an earlier try."""
-    deliver = DELIVER.format(script=script)
+    """The whole request. `script` is the path the scraper goes to, `failed` an earlier try. With
+    `tested`, each commit is tried and reported on before the scraper is taken in."""
+    if not tested:
+        deliver = DELIVER.format(script=script)
+        return request_text(
+            TASK, company, url, seen, failures, deliver=deliver, words=WORDS, failed=failed
+        )
     return request_text(
-        TASK, company, url, seen, failures, deliver=deliver, words=WORDS, failed=failed
+        TASK,
+        company,
+        url,
+        seen,
+        failures,
+        deliver=DELIVER_TESTED.format(script=script),
+        words=WORDS,
+        failed=failed,
+        testing="you can't run the script yourself, but my server runs it for you, as told below",
     )
