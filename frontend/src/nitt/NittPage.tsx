@@ -116,7 +116,8 @@ export default function NittPage() {
         </div>
         {roomy && beside && (
           <aside className="board" aria-labelledby="board-title">
-            <h2 id="board-title" className="board-title">Notices</h2>
+            {/* The button above it names it for the eye. */}
+            <h2 id="board-title" className="sr">Notices</h2>
             <Notices notices={notices} onAsk={askAbout} />
           </aside>
         )}

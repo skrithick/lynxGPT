@@ -66,8 +66,7 @@ button.copy { margin: 8px 0 0 -8px; }
 .composer button.round { flex: none; width: max(36px, var(--control)); min-height: max(36px, var(--control)); padding: 0; }
 
 /* ---------- Notices ---------- */
-.board { display: flex; flex-direction: column; flex: none; width: 320px; min-height: 0; border-left: 1px solid var(--line); }
-.board-title { display: flex; flex: none; align-items: center; height: 48px; padding: 0 16px; font-size: 14.5px; }
+.board { display: flex; flex-direction: column; flex: none; width: 320px; min-height: 0; padding-top: 42px; /* below the panel's corner, whatever it holds */ border-left: 1px solid var(--line); }
 .board-find { padding: 10px 10px 6px; }
 .board-find input { width: 100%; }
 .board-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px 12px; }
