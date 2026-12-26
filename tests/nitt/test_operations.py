@@ -627,3 +627,28 @@ async def test_a_database_error_after_stored_batches_still_rebuilds_the_index(
         await operations.reembed(nitt)
 
     assert rebuilt == ["index"]
+
+
+# --- monitoring ---------------------------------------------------------------------------
+
+
+async def test_each_update_is_reported_with_its_numbers(
+    world: World, crawls: Crawls, caplog: pytest.LogCaptureFixture
+) -> None:
+    nitt = await fill(world)
+    caplog.set_level("INFO", logger="lynx")
+    await operations.refresh(nitt)
+    crawls.fail = RuntimeError("secret")
+    with pytest.raises(RuntimeError):
+        await operations.crawl(nitt)
+    runs = [(e, f) for _, e, f in (r.lynx for r in caplog.records) if e.startswith("run.")]
+    assert [(event, fields["run"]) for event, fields in runs] == [
+        ("run.done", "nitt.crawl"),
+        ("run.done", "nitt.pages"),
+        ("run.done", "nitt.notices"),
+        ("run.failed", "nitt.crawl"),
+    ]
+    assert (runs[0][1]["pages_found"], runs[2][1]["unchanged"]) == (1, 1)
+    assert "secret" not in str(runs)
+    sizes = await operations.sizes(nitt)
+    assert (sizes["notice"], sizes["sitepage"]) == (1, 1) and sizes["database_mb"] > 0

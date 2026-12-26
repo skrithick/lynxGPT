@@ -94,6 +94,15 @@ comma-separated. Durations end in `_S` and are in seconds.
 | `TRUST_PROXY_HEADERS` | `false` | true only behind a proxy you control |
 | `ADMIN_TOKEN` | empty | empty: those routes are off. Secret |
 
+## Telemetry
+
+| Variable | Default | |
+| --- | --- | --- |
+| `LOGFIRE_TOKEN` | empty | A write token. Empty: nothing is sent. Needs the extra `monitoring` |
+| `TELEMETRY_SERVICE` | `lynx` | The name of the process, such as `lynx-server` or `lynx-worker` |
+| `TELEMETRY_ENVIRONMENT` | empty | Such as `production` or `local` |
+| `TELEMETRY_EVERY_S` | `300` | How often sizes and health are read; 0: never |
+
 ## Fetch
 
 | Variable | Default | |

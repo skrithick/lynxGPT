@@ -1,0 +1,1325 @@
+{
+  "kind": "Dashboard",
+  "metadata": {
+    "name": "jobs",
+    "project": "lynx"
+  },
+  "spec": {
+    "display": {
+      "name": "Jobs",
+      "description": "Sites, jobs, formatting, search and emails of the Jobs app"
+    },
+    "panels": {
+      "in_the_search": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "In the search"
+          },
+          "plugin": {
+            "kind": "Values",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT (attributes->>'jobs')::numeric AS \"Jobs\",\n  (attributes->>'companies')::numeric AS \"Companies\",\n  (attributes->>'added_today')::numeric AS \"Added in 24 hours\"\nFROM records WHERE span_name = 'gauge.read' AND attributes->>'gauge' = 'jobs.search'\nORDER BY start_timestamp DESC LIMIT 1"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "freshness_and_queue": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Freshness and queue"
+          },
+          "plugin": {
+            "kind": "Values",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT\n  (SELECT (attributes->>'index_age_s')::numeric / 60 FROM records WHERE span_name = 'gauge.read' AND attributes->>'gauge' = 'jobs.search' ORDER BY start_timestamp DESC LIMIT 1) AS \"Minutes since the search was updated\",\n  (SELECT (attributes->>'waiting_texts')::numeric FROM records WHERE span_name = 'gauge.read' AND attributes->>'gauge' = 'jobs.backlog' ORDER BY start_timestamp DESC LIMIT 1) AS \"Texts waiting for the model\""
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "jobs_over_time": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Jobs over time"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "line",
+                "connectNulls": true
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x, max((attributes->>'jobs')::numeric) AS \"Jobs\", max((attributes->>'companies')::numeric) AS \"Companies\"\nFROM records WHERE span_name = 'gauge.read' AND attributes->>'gauge' = 'jobs.search' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "added_changed_and_removed": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Added, changed and removed"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "bar",
+                "connectNulls": false
+              },
+              "seriesColors": {
+                "Added": "#1BA796",
+                "Changed": "#8A9399",
+                "Removed": "#D64545"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x,\n  sum((attributes->>'added')::numeric) AS \"Added\", sum((attributes->>'updated')::numeric) AS \"Changed\", sum((attributes->>'removed')::numeric) AS \"Removed\"\nFROM records WHERE span_name = 'source.read' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "database_size_in_mb": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Database size in MB",
+            "description": "Supabase's free plan turns read-only at 500 MB."
+          },
+          "plugin": {
+            "kind": "GaugeChart",
+            "spec": {
+              "calculation": "last-number",
+              "max": 500,
+              "thresholds": {
+                "mode": "absolute",
+                "defaultColor": "#1BA796",
+                "steps": [
+                  {
+                    "value": 400,
+                    "color": "#E0A030"
+                  },
+                  {
+                    "value": 460,
+                    "color": "#D64545"
+                  }
+                ]
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT start_timestamp AS x, (attributes->>'database_mb')::numeric AS \"MB\"\nFROM records WHERE span_name = 'gauge.read' AND attributes->>'gauge' = 'jobs.backlog'\nORDER BY x DESC LIMIT 1"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "sites_read": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Sites read"
+          },
+          "plugin": {
+            "kind": "Values",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT count(1) AS \"Read\",\n  count(1) FILTER (WHERE attributes->>'ok' = 'true') AS \"Worked\",\n  count(1) FILTER (WHERE attributes->>'ok' = 'false') AS \"Failed\",\n  count(1) FILTER (WHERE attributes->>'dropped' = 'true') AS \"Lost most of their jobs\"\nFROM records WHERE span_name = 'source.read'"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "results": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Results",
+            "description": "Forfeited: no scraper could read it, so it waits for Claude."
+          },
+          "plugin": {
+            "kind": "PieChart",
+            "spec": {
+              "legend": {
+                "position": "right"
+              },
+              "calculation": "sum",
+              "seriesColors": {
+                "ok": "#1BA796",
+                "failed": "#D64545",
+                "blocked": "#E0A030",
+                "forfeited": "#8A9399"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT max(start_timestamp) AS x, attributes->>'status' AS status, count(1) AS \"Sites\"\nFROM records WHERE span_name = 'source.read' GROUP BY status"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "sites_over_time": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Sites over time"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "bar",
+                "connectNulls": false,
+                "stack": "all"
+              },
+              "seriesColors": {
+                "Worked": "#1BA796",
+                "Failed": "#D64545"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x,\n  count(1) FILTER (WHERE attributes->>'ok' = 'true') AS \"Worked\",\n  count(1) FILTER (WHERE attributes->>'ok' = 'false') AS \"Failed\"\nFROM records WHERE span_name = 'source.read' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "how_sites_were_read": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "How sites were read"
+          },
+          "plugin": {
+            "kind": "BarChart",
+            "spec": {
+              "orientation": "horizontal",
+              "showValues": true
+            }
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT attributes->>'method' AS \"Method\", count(1) AS \"Sites\"\nFROM records WHERE span_name = 'source.read' AND attributes->>'ok' = 'true' GROUP BY 1 ORDER BY 2 DESC"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "failing_sites": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Failing sites"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT attributes->>'source' AS \"Site\", attributes->>'platform' AS \"Platform\",\n  max((attributes->>'fail_streak')::numeric) AS \"Failures in a row\", max((attributes->>'before')::numeric) AS \"Jobs before\",\n  max(attributes->>'problem') AS \"Why\", max(start_timestamp) AS \"Last try\"\nFROM records WHERE span_name = 'source.read' AND attributes->>'ok' = 'false' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 100"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "sudden_drops": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Sudden drops",
+            "description": "A drop is doubted at first, and believed when it is seen again."
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT start_timestamp AS \"Time\", attributes->>'source' AS \"Site\", (attributes->>'before')::numeric AS \"Jobs before\", (attributes->>'found')::numeric AS \"Jobs now\", attributes->>'problem' AS \"Doubted because\"\nFROM records WHERE span_name = 'source.read' AND (attributes->>'dropped' = 'true' OR attributes->>'problem' LIKE '%jobs, % before%')\nORDER BY start_timestamp DESC LIMIT 50"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "slowest_sites": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Slowest sites"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT attributes->>'source' AS \"Site\", attributes->>'platform' AS \"Platform\", max((attributes->>'seconds')::numeric) AS \"Seconds\", max((attributes->>'found')::numeric) AS \"Jobs\"\nFROM records WHERE span_name = 'source.read' GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 25"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "texts_waiting_for_the_model": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Texts waiting for the model"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "line",
+                "connectNulls": true
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x, max((attributes->>'waiting_texts')::numeric) AS \"Waiting\"\nFROM records WHERE span_name = 'gauge.read' AND attributes->>'gauge' = 'jobs.backlog' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "texts_formatted": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Texts formatted"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "bar",
+                "connectNulls": false
+              },
+              "seriesColors": {
+                "Done": "#1BA796",
+                "Failed": "#D64545"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x, sum((attributes->>'done')::numeric) AS \"Done\", sum((attributes->>'failed')::numeric) AS \"Failed\"\nFROM records WHERE span_name = 'run.done' AND attributes->>'run' = 'jobs.format' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "why_work_stopped_early": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Why work stopped early"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT start_timestamp AS \"Time\", attributes->>'run' AS \"Work\", coalesce(attributes->>'stopped_by', attributes->>'held') AS \"Because\"\nFROM records WHERE span_name = 'run.done' AND attributes->>'app' = 'jobs' AND coalesce(attributes->>'stopped_by', attributes->>'held') IS NOT NULL\nORDER BY start_timestamp DESC LIMIT 20"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "last_time_each_ran_well": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Last time each ran well",
+            "description": "Within the time chosen at the top: choose 30 days to see old ones."
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT attributes->>'run' AS \"Work\", max(start_timestamp) AS \"Last\"\nFROM records WHERE span_name = 'run.done' AND attributes->>'app' = 'jobs' GROUP BY 1 ORDER BY 2"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "scrapers_written_by_claude": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Scrapers written by Claude"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT start_timestamp AS \"Time\", (attributes->>'asked')::numeric AS \"Asked for\", (attributes->>'written')::numeric AS \"Written\", (attributes->>'failed')::numeric AS \"Failed\"\nFROM records WHERE span_name = 'run.done' AND attributes->>'run' = 'jobs.claude' ORDER BY start_timestamp DESC LIMIT 20"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "latest_runs": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Latest runs"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT start_timestamp AS \"Ended\", attributes->>'run' AS \"Work\",\n  replace(span_name, 'run.', '') AS \"Result\", (attributes->>'seconds')::numeric AS \"Seconds\",\n  (attributes->>'found')::numeric AS \"Found\",\n  (attributes->>'added')::numeric AS \"Added\",\n  (attributes->>'removed')::numeric AS \"Removed\",\n  (attributes->>'done')::numeric AS \"Done\",\n  (attributes->>'failed')::numeric AS \"Failed\",\n  attributes->>'error' AS \"Error\"\nFROM records WHERE span_name IN ('run.done', 'run.failed', 'run.stopped') AND attributes->>'app' = 'jobs'\nORDER BY start_timestamp DESC LIMIT 50"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "ai_use": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "AI use",
+            "description": "The cost is what the provider reports with each answer. Embeddings report none."
+          },
+          "plugin": {
+            "kind": "Values",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT count(1) AS \"Calls\",\n  count(1) FILTER (WHERE attributes->>'ok' = 'false') AS \"Failed calls\",\n  sum((attributes->>'input_tokens')::numeric) AS \"Tokens in\",\n  sum((attributes->>'output_tokens')::numeric) AS \"Tokens out\",\n  sum((attributes->>'cost')::numeric) AS \"Cost in dollars\"\nFROM records WHERE span_name = 'llm.usage' AND attributes->>'app' = 'jobs'"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "tokens_over_time": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Tokens over time"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "bar",
+                "connectNulls": false,
+                "stack": "all"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x,\n  sum((attributes->>'input_tokens')::numeric) AS \"Tokens in\",\n  sum((attributes->>'output_tokens')::numeric) AS \"Tokens out\"\nFROM records WHERE span_name = 'llm.usage' AND attributes->>'app' = 'jobs' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "seconds_per_call": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Seconds per call"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "line",
+                "connectNulls": true
+              },
+              "yAxis": {
+                "format": {
+                  "unit": "seconds"
+                }
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x,\n  avg((attributes->>'seconds')::numeric) AS \"Average\",\n  max((attributes->>'seconds')::numeric) AS \"Slowest\"\nFROM records WHERE span_name = 'llm.usage' AND attributes->>'app' = 'jobs' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "by_model_and_purpose": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "By model and purpose"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT attributes->>'model' AS \"Model\", attributes->>'purpose' AS \"Purpose\",\n  count(1) AS \"Calls\",\n  count(1) FILTER (WHERE attributes->>'ok' = 'false') AS \"Failed\",\n  sum((attributes->>'input_tokens')::numeric) AS \"Tokens in\",\n  sum((attributes->>'output_tokens')::numeric) AS \"Tokens out\",\n  sum((attributes->>'cost')::numeric) AS \"Dollars\"\nFROM records WHERE span_name = 'llm.usage' AND attributes->>'app' = 'jobs' GROUP BY 1, 2 ORDER BY 3 DESC"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "use": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Use",
+            "description": "Counts only: what was searched for is not sent."
+          },
+          "plugin": {
+            "kind": "Values",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT count(1) FILTER (WHERE span_name = 'jobs.searched' AND (attributes->>'offset')::numeric = 0) AS \"Searches\",\n  count(1) FILTER (WHERE span_name = 'jobs.searched' AND (attributes->>'results')::numeric = 0) AS \"Found nothing\",\n  count(1) FILTER (WHERE attributes->>'route' = '/api/jobs/{job_id}' AND (attributes->>'status')::numeric < 400) AS \"Jobs opened\",\n  count(1) FILTER (WHERE attributes->>'route' = '/api/jobs/trackers' AND attributes->>'method' = 'POST' AND (attributes->>'status')::numeric < 300) AS \"Trackers created\"\nFROM records WHERE span_name IN ('jobs.searched', 'web.request')"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "searches": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Searches"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "bar",
+                "connectNulls": false
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x, count(1) AS \"Searches\", count(1) FILTER (WHERE (attributes->>'results')::numeric = 0) AS \"Found nothing\"\nFROM records WHERE span_name = 'jobs.searched' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "speed_of_a_search": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Speed of a search"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "line",
+                "connectNulls": true
+              },
+              "yAxis": {
+                "format": {
+                  "unit": "milliseconds"
+                }
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x, avg((attributes->>'took_ms')::numeric) AS \"Average\", max((attributes->>'took_ms')::numeric) AS \"Slowest\"\nFROM records WHERE span_name = 'jobs.searched' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "tracker_emails": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Tracker emails"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "bar",
+                "connectNulls": false
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x, sum((attributes->>'sent')::numeric) AS \"Sent\", sum((attributes->>'failed')::numeric) AS \"Failed\"\nFROM records WHERE span_name = 'digest.done' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "requests_by_result": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Requests by result"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "bar",
+                "connectNulls": false,
+                "stack": "all"
+              },
+              "seriesColors": {
+                "Fine": "#1BA796",
+                "Refused": "#E0A030",
+                "Broken": "#D64545"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x,\n  count(1) FILTER (WHERE (attributes->>'status')::numeric < 400) AS \"Fine\",\n  count(1) FILTER (WHERE (attributes->>'status')::numeric BETWEEN 400 AND 499) AS \"Refused\",\n  count(1) FILTER (WHERE (attributes->>'status')::numeric >= 500) AS \"Broken\"\nFROM records WHERE span_name = 'web.request' AND attributes->>'app' = 'jobs' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "speed_by_route": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Speed by route"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT attributes->>'method' || ' ' || attributes->>'route' AS \"Route\",\n  count(1) AS \"Requests\",\n  round(avg((attributes->>'seconds')::numeric), 3) AS \"Average s\",\n  max((attributes->>'seconds')::numeric) AS \"Slowest s\",\n  count(1) FILTER (WHERE (attributes->>'status')::numeric >= 500) AS \"Broken\"\nFROM records WHERE span_name = 'web.request' AND attributes->>'app' = 'jobs' GROUP BY 1 ORDER BY 2 DESC LIMIT 30"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "problems_by_kind": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Problems by kind"
+          },
+          "plugin": {
+            "kind": "BarChart",
+            "spec": {
+              "orientation": "horizontal",
+              "showValues": true
+            }
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT attributes->>'error_kind' AS \"Kind\", count(1) AS \"Times\"\nFROM records WHERE attributes->>'app' = 'jobs' AND level >= 'warn' GROUP BY 1 ORDER BY 2 DESC LIMIT 10"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "problems_by_place": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Problems by place"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT attributes->>'component' AS \"Where\", span_name AS \"What\", message AS \"Message\",\n  count(1) AS \"Times\", max(start_timestamp) AS \"Last\"\nFROM records WHERE attributes->>'app' = 'jobs' AND level >= 'warn' GROUP BY 1, 2, 3 ORDER BY 4 DESC LIMIT 30"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "latest_logs": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Latest logs"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT start_timestamp AS \"Time\", level_name(level) AS \"Level\", attributes->>'component' AS \"Where\",\n  span_name AS \"What\", message AS \"Message\", attributes->>'error' AS \"Error\", trace_id\nFROM records WHERE attributes->>'app' = 'jobs' ORDER BY start_timestamp DESC LIMIT 100"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "layouts": [
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Now",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 12,
+              "height": 4,
+              "content": {
+                "$ref": "#/spec/panels/in_the_search"
+              }
+            },
+            {
+              "x": 12,
+              "y": 0,
+              "width": 12,
+              "height": 4,
+              "content": {
+                "$ref": "#/spec/panels/freshness_and_queue"
+              }
+            },
+            {
+              "x": 0,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/jobs_over_time"
+              }
+            },
+            {
+              "x": 8,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/added_changed_and_removed"
+              }
+            },
+            {
+              "x": 16,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/database_size_in_mb"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Sites",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 24,
+              "height": 4,
+              "content": {
+                "$ref": "#/spec/panels/sites_read"
+              }
+            },
+            {
+              "x": 0,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/results"
+              }
+            },
+            {
+              "x": 8,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/sites_over_time"
+              }
+            },
+            {
+              "x": 16,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/how_sites_were_read"
+              }
+            },
+            {
+              "x": 0,
+              "y": 11,
+              "width": 24,
+              "height": 9,
+              "content": {
+                "$ref": "#/spec/panels/failing_sites"
+              }
+            },
+            {
+              "x": 0,
+              "y": 20,
+              "width": 12,
+              "height": 8,
+              "content": {
+                "$ref": "#/spec/panels/sudden_drops"
+              }
+            },
+            {
+              "x": 12,
+              "y": 20,
+              "width": 12,
+              "height": 8,
+              "content": {
+                "$ref": "#/spec/panels/slowest_sites"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Formatting and other work",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/texts_waiting_for_the_model"
+              }
+            },
+            {
+              "x": 8,
+              "y": 0,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/texts_formatted"
+              }
+            },
+            {
+              "x": 16,
+              "y": 0,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/why_work_stopped_early"
+              }
+            },
+            {
+              "x": 0,
+              "y": 7,
+              "width": 8,
+              "height": 8,
+              "content": {
+                "$ref": "#/spec/panels/last_time_each_ran_well"
+              }
+            },
+            {
+              "x": 8,
+              "y": 7,
+              "width": 16,
+              "height": 8,
+              "content": {
+                "$ref": "#/spec/panels/scrapers_written_by_claude"
+              }
+            },
+            {
+              "x": 0,
+              "y": 15,
+              "width": 24,
+              "height": 8,
+              "content": {
+                "$ref": "#/spec/panels/latest_runs"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "AI model",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 24,
+              "height": 4,
+              "content": {
+                "$ref": "#/spec/panels/ai_use"
+              }
+            },
+            {
+              "x": 0,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/tokens_over_time"
+              }
+            },
+            {
+              "x": 8,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/seconds_per_call"
+              }
+            },
+            {
+              "x": 16,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/by_model_and_purpose"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "What students do",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 24,
+              "height": 4,
+              "content": {
+                "$ref": "#/spec/panels/use"
+              }
+            },
+            {
+              "x": 0,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/searches"
+              }
+            },
+            {
+              "x": 8,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/speed_of_a_search"
+              }
+            },
+            {
+              "x": 16,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/tracker_emails"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Website",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/requests_by_result"
+              }
+            },
+            {
+              "x": 8,
+              "y": 0,
+              "width": 16,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/speed_by_route"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Errors and logs",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/problems_by_kind"
+              }
+            },
+            {
+              "x": 8,
+              "y": 0,
+              "width": 16,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/problems_by_place"
+              }
+            },
+            {
+              "x": 0,
+              "y": 7,
+              "width": 24,
+              "height": 10,
+              "content": {
+                "$ref": "#/spec/panels/latest_logs"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "variables": [],
+    "duration": "24h",
+    "refreshInterval": "60s",
+    "datasources": {}
+  }
+}

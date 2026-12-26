@@ -1,0 +1,979 @@
+{
+  "kind": "Dashboard",
+  "metadata": {
+    "name": "nitt",
+    "project": "lynx"
+  },
+  "spec": {
+    "display": {
+      "name": "NITT",
+      "description": "Questions, answers, updates and health of the NITT app"
+    },
+    "panels": {
+      "questions_so_far": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Questions so far"
+          },
+          "plugin": {
+            "kind": "Values",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT count(1) AS \"Questions\",\n  count(1) FILTER (WHERE attributes->>'outcome' IN ('answered', 'cached')) AS \"Answered\",\n  count(1) FILTER (WHERE attributes->>'outcome' IN ('nothing_found')) AS \"Nothing found\",\n  count(1) FILTER (WHERE attributes->>'outcome' IN ('failed')) AS \"Failed\"\nFROM records WHERE span_name = 'retrieval.timing' AND attributes->>'corpus' = 'nitt'"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "turned_away": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Turned away"
+          },
+          "plugin": {
+            "kind": "Values",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT count(1) AS \"Over the limit\"\nFROM records WHERE span_name = 'web.request' AND attributes->>'route' LIKE '/api/nitt/query%' AND (attributes->>'status')::numeric = 429"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "questions_over_time": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Questions over time"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "bar",
+                "connectNulls": false,
+                "stack": "all"
+              },
+              "seriesColors": {
+                "Answered": "#1BA796",
+                "From the cache": "#8A9399",
+                "Nothing found": "#E0A030",
+                "Failed": "#D64545"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x,\n  count(1) FILTER (WHERE attributes->>'outcome' IN ('answered')) AS \"Answered\",\n  count(1) FILTER (WHERE attributes->>'outcome' IN ('cached')) AS \"From the cache\",\n  count(1) FILTER (WHERE attributes->>'outcome' IN ('nothing_found')) AS \"Nothing found\",\n  count(1) FILTER (WHERE attributes->>'outcome' IN ('failed')) AS \"Failed\"\nFROM records WHERE span_name = 'retrieval.timing' AND attributes->>'corpus' = 'nitt' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "first_and_follow_up_questions": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "First and follow-up questions"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "line",
+                "connectNulls": true
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x,\n  count(1) FILTER (WHERE span_name = 'retrieval.timing') AS \"All\",\n  count(1) FILTER (WHERE span_name = 'retrieval.follow_up') AS \"Follow-ups\"\nFROM records WHERE span_name IN ('retrieval.timing', 'retrieval.follow_up') AND attributes->>'corpus' = 'nitt' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "wait_for_an_answer": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Wait for an answer"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "line",
+                "connectNulls": true
+              },
+              "yAxis": {
+                "format": {
+                  "unit": "seconds"
+                }
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x,\n  avg((attributes->>'total_ms')::numeric - (attributes->>'model_ms')::numeric + (attributes->>'first_ms')::numeric) / 1000 AS \"First word\",\n  avg((attributes->>'total_ms')::numeric) / 1000 AS \"Whole answer\",\n  approx_percentile_cont(0.95) WITHIN GROUP (ORDER BY (attributes->>'total_ms')::numeric::float) / 1000 AS \"Slowest 5% take over\"\nFROM records WHERE span_name = 'retrieval.timing' AND attributes->>'corpus' = 'nitt' AND attributes->>'outcome' = 'answered' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "where_the_time_goes": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Where the time goes"
+          },
+          "plugin": {
+            "kind": "BarChart",
+            "spec": {
+              "orientation": "horizontal",
+              "showValues": true,
+              "format": {
+                "unit": "seconds"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT 'Cache' AS \"Step\", avg((attributes->>'cache_ms')::numeric) / 1000 AS \"Seconds\" FROM records WHERE span_name = 'retrieval.timing' AND attributes->>'corpus' = 'nitt' AND attributes->>'outcome' = 'answered'\nUNION ALL\nSELECT 'Rewriting a follow-up' AS \"Step\", avg((attributes->>'rewrite_ms')::numeric) / 1000 AS \"Seconds\" FROM records WHERE span_name = 'retrieval.timing' AND attributes->>'corpus' = 'nitt' AND attributes->>'outcome' = 'answered'\nUNION ALL\nSELECT 'Embedding' AS \"Step\", avg((attributes->>'embed_ms')::numeric) / 1000 AS \"Seconds\" FROM records WHERE span_name = 'retrieval.timing' AND attributes->>'corpus' = 'nitt' AND attributes->>'outcome' = 'answered'\nUNION ALL\nSELECT 'Search' AS \"Step\", avg((attributes->>'search_ms')::numeric) / 1000 AS \"Seconds\" FROM records WHERE span_name = 'retrieval.timing' AND attributes->>'corpus' = 'nitt' AND attributes->>'outcome' = 'answered'\nUNION ALL\nSELECT 'Extra passages' AS \"Step\", avg((attributes->>'extra_ms')::numeric) / 1000 AS \"Seconds\" FROM records WHERE span_name = 'retrieval.timing' AND attributes->>'corpus' = 'nitt' AND attributes->>'outcome' = 'answered'\nUNION ALL\nSELECT 'Writing the answer' AS \"Step\", avg((attributes->>'model_ms')::numeric) / 1000 AS \"Seconds\" FROM records WHERE span_name = 'retrieval.timing' AND attributes->>'corpus' = 'nitt' AND attributes->>'outcome' = 'answered'"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "ai_use": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "AI use",
+            "description": "The cost is what the provider reports with each answer. Embeddings report none."
+          },
+          "plugin": {
+            "kind": "Values",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT count(1) AS \"Calls\",\n  count(1) FILTER (WHERE attributes->>'ok' = 'false') AS \"Failed calls\",\n  sum((attributes->>'input_tokens')::numeric) AS \"Tokens in\",\n  sum((attributes->>'output_tokens')::numeric) AS \"Tokens out\",\n  sum((attributes->>'cost')::numeric) AS \"Cost in dollars\"\nFROM records WHERE span_name = 'llm.usage' AND attributes->>'app' = 'nitt'"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "tokens_over_time": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Tokens over time"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "bar",
+                "connectNulls": false,
+                "stack": "all"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x,\n  sum((attributes->>'input_tokens')::numeric) AS \"Tokens in\",\n  sum((attributes->>'output_tokens')::numeric) AS \"Tokens out\"\nFROM records WHERE span_name = 'llm.usage' AND attributes->>'app' = 'nitt' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "seconds_per_call": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Seconds per call"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "line",
+                "connectNulls": true
+              },
+              "yAxis": {
+                "format": {
+                  "unit": "seconds"
+                }
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x,\n  avg((attributes->>'seconds')::numeric) AS \"Average\",\n  max((attributes->>'seconds')::numeric) AS \"Slowest\"\nFROM records WHERE span_name = 'llm.usage' AND attributes->>'app' = 'nitt' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "by_model_and_purpose": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "By model and purpose"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT attributes->>'model' AS \"Model\", attributes->>'purpose' AS \"Purpose\",\n  count(1) AS \"Calls\",\n  count(1) FILTER (WHERE attributes->>'ok' = 'false') AS \"Failed\",\n  sum((attributes->>'input_tokens')::numeric) AS \"Tokens in\",\n  sum((attributes->>'output_tokens')::numeric) AS \"Tokens out\",\n  sum((attributes->>'cost')::numeric) AS \"Dollars\"\nFROM records WHERE span_name = 'llm.usage' AND attributes->>'app' = 'nitt' GROUP BY 1, 2 ORDER BY 3 DESC"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "stored": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Stored"
+          },
+          "plugin": {
+            "kind": "Values",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT (attributes->>'sitepage')::numeric AS \"Pages\",\n  (attributes->>'notice')::numeric AS \"Notices\",\n  (attributes->>'noticeversion')::numeric AS \"Notice versions\",\n  (attributes->>'chunk')::numeric AS \"Passages\"\nFROM records WHERE span_name = 'gauge.read' AND attributes->>'gauge' = 'nitt.content'\nORDER BY start_timestamp DESC LIMIT 1"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "database_size_in_mb": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Database size in MB",
+            "description": "Supabase's free plan turns read-only at 500 MB."
+          },
+          "plugin": {
+            "kind": "GaugeChart",
+            "spec": {
+              "calculation": "last-number",
+              "max": 500,
+              "thresholds": {
+                "mode": "absolute",
+                "defaultColor": "#1BA796",
+                "steps": [
+                  {
+                    "value": 400,
+                    "color": "#E0A030"
+                  },
+                  {
+                    "value": 460,
+                    "color": "#D64545"
+                  }
+                ]
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT start_timestamp AS x, (attributes->>'database_mb')::numeric AS \"MB\"\nFROM records WHERE span_name = 'gauge.read' AND attributes->>'gauge' = 'nitt.content'\nORDER BY x DESC LIMIT 1"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "latest_runs": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Latest runs"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT start_timestamp AS \"Ended\", attributes->>'run' AS \"Work\",\n  replace(span_name, 'run.', '') AS \"Result\", (attributes->>'seconds')::numeric AS \"Seconds\",\n  (attributes->>'pages_found')::numeric AS \"Pages known\",\n  (attributes->>'new')::numeric AS \"New\",\n  (attributes->>'changed')::numeric AS \"Changed\",\n  (attributes->>'scraped')::numeric AS \"Read\",\n  (attributes->>'unchanged')::numeric AS \"Unchanged\",\n  (attributes->>'failed')::numeric AS \"Failed\",\n  attributes->>'error' AS \"Error\"\nFROM records WHERE span_name IN ('run.done', 'run.failed', 'run.stopped') AND attributes->>'app' = 'nitt'\nORDER BY start_timestamp DESC LIMIT 50"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "last_time_each_ran_well": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Last time each ran well",
+            "description": "Within the time chosen at the top: choose 30 days to see old ones."
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT attributes->>'run' AS \"Work\", max(start_timestamp) AS \"Last\"\nFROM records WHERE span_name = 'run.done' AND attributes->>'app' = 'nitt' GROUP BY 1 ORDER BY 2"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "what_failed": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "What failed"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT start_timestamp AS \"Time\", span_name AS \"What\", attributes->>'item' AS \"Item\", attributes->>'url' AS \"Document\",\n  attributes->>'error_kind' AS \"Kind\", attributes->>'error' AS \"Error\"\nFROM records WHERE attributes->>'app' = 'nitt' AND level >= 'warn' AND (span_name LIKE 'ingest.%' OR span_name LIKE 'convert.%' OR span_name LIKE 'crawl.%')\nORDER BY start_timestamp DESC LIMIT 50"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "requests_by_result": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Requests by result"
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "bar",
+                "connectNulls": false,
+                "stack": "all"
+              },
+              "seriesColors": {
+                "Fine": "#1BA796",
+                "Refused": "#E0A030",
+                "Broken": "#D64545"
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x,\n  count(1) FILTER (WHERE (attributes->>'status')::numeric < 400) AS \"Fine\",\n  count(1) FILTER (WHERE (attributes->>'status')::numeric BETWEEN 400 AND 499) AS \"Refused\",\n  count(1) FILTER (WHERE (attributes->>'status')::numeric >= 500) AS \"Broken\"\nFROM records WHERE span_name = 'web.request' AND attributes->>'app' = 'nitt' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "speed_by_route": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Speed by route"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT attributes->>'method' || ' ' || attributes->>'route' AS \"Route\",\n  count(1) AS \"Requests\",\n  round(avg((attributes->>'seconds')::numeric), 3) AS \"Average s\",\n  max((attributes->>'seconds')::numeric) AS \"Slowest s\",\n  count(1) FILTER (WHERE (attributes->>'status')::numeric >= 500) AS \"Broken\"\nFROM records WHERE span_name = 'web.request' AND attributes->>'app' = 'nitt' GROUP BY 1 ORDER BY 2 DESC LIMIT 30"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "accounts": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Accounts",
+            "description": "Counts only, for all of Lynx: no names or emails are sent."
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "bar",
+                "connectNulls": false
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x,\n  count(1) FILTER (WHERE attributes->>'route' LIKE '%/register' AND (attributes->>'status')::numeric < 300) AS \"New accounts\",\n  count(1) FILTER (WHERE attributes->>'route' LIKE '%/login' AND (attributes->>'status')::numeric < 300) AS \"Signed in\",\n  count(1) FILTER (WHERE attributes->>'route' LIKE '%/login' AND (attributes->>'status')::numeric >= 400) AS \"Refused\"\nFROM records WHERE span_name = 'web.request' AND attributes->>'app' = 'auth' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "databases_answering": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Databases answering",
+            "description": "1: it answers, 0: it does not."
+          },
+          "plugin": {
+            "kind": "TimeSeriesChart",
+            "spec": {
+              "legend": {
+                "position": "bottom"
+              },
+              "visual": {
+                "display": "line",
+                "connectNulls": true
+              }
+            }
+          },
+          "queries": [
+            {
+              "kind": "TimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT time_bucket($resolution, start_timestamp) AS x,\n  min((attributes->>'db_nitt')::numeric) AS \"NITT\",\n  min((attributes->>'db_main')::numeric) AS \"Jobs and accounts\"\nFROM records WHERE span_name = 'gauge.read' AND attributes->>'gauge' = 'server.health' GROUP BY x"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "problems_by_kind": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Problems by kind"
+          },
+          "plugin": {
+            "kind": "BarChart",
+            "spec": {
+              "orientation": "horizontal",
+              "showValues": true
+            }
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT attributes->>'error_kind' AS \"Kind\", count(1) AS \"Times\"\nFROM records WHERE attributes->>'app' = 'nitt' AND level >= 'warn' GROUP BY 1 ORDER BY 2 DESC LIMIT 10"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "problems_by_place": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Problems by place"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT attributes->>'component' AS \"Where\", span_name AS \"What\", message AS \"Message\",\n  count(1) AS \"Times\", max(start_timestamp) AS \"Last\"\nFROM records WHERE attributes->>'app' = 'nitt' AND level >= 'warn' GROUP BY 1, 2, 3 ORDER BY 4 DESC LIMIT 30"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      "latest_logs": {
+        "kind": "Panel",
+        "spec": {
+          "display": {
+            "name": "Latest logs"
+          },
+          "plugin": {
+            "kind": "Table",
+            "spec": {}
+          },
+          "queries": [
+            {
+              "kind": "NonTimeSeriesQuery",
+              "spec": {
+                "plugin": {
+                  "kind": "LogfireNonTimeSeriesQuery",
+                  "spec": {
+                    "query": "SELECT start_timestamp AS \"Time\", level_name(level) AS \"Level\", attributes->>'component' AS \"Where\",\n  span_name AS \"What\", message AS \"Message\", attributes->>'error' AS \"Error\", trace_id\nFROM records WHERE attributes->>'app' = 'nitt' ORDER BY start_timestamp DESC LIMIT 100"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "layouts": [
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Questions",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 16,
+              "height": 4,
+              "content": {
+                "$ref": "#/spec/panels/questions_so_far"
+              }
+            },
+            {
+              "x": 16,
+              "y": 0,
+              "width": 8,
+              "height": 4,
+              "content": {
+                "$ref": "#/spec/panels/turned_away"
+              }
+            },
+            {
+              "x": 0,
+              "y": 4,
+              "width": 16,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/questions_over_time"
+              }
+            },
+            {
+              "x": 16,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/first_and_follow_up_questions"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Speed of answers",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 16,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/wait_for_an_answer"
+              }
+            },
+            {
+              "x": 16,
+              "y": 0,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/where_the_time_goes"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "AI model",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 24,
+              "height": 4,
+              "content": {
+                "$ref": "#/spec/panels/ai_use"
+              }
+            },
+            {
+              "x": 0,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/tokens_over_time"
+              }
+            },
+            {
+              "x": 8,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/seconds_per_call"
+              }
+            },
+            {
+              "x": 16,
+              "y": 4,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/by_model_and_purpose"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Updates of the data",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 16,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/stored"
+              }
+            },
+            {
+              "x": 16,
+              "y": 0,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/database_size_in_mb"
+              }
+            },
+            {
+              "x": 0,
+              "y": 7,
+              "width": 24,
+              "height": 8,
+              "content": {
+                "$ref": "#/spec/panels/latest_runs"
+              }
+            },
+            {
+              "x": 0,
+              "y": 15,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/last_time_each_ran_well"
+              }
+            },
+            {
+              "x": 8,
+              "y": 15,
+              "width": 16,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/what_failed"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Website",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/requests_by_result"
+              }
+            },
+            {
+              "x": 8,
+              "y": 0,
+              "width": 16,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/speed_by_route"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Accounts and health",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/accounts"
+              }
+            },
+            {
+              "x": 8,
+              "y": 0,
+              "width": 16,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/databases_answering"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "Grid",
+        "spec": {
+          "display": {
+            "title": "Errors and logs",
+            "collapse": {
+              "open": true
+            }
+          },
+          "items": [
+            {
+              "x": 0,
+              "y": 0,
+              "width": 8,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/problems_by_kind"
+              }
+            },
+            {
+              "x": 8,
+              "y": 0,
+              "width": 16,
+              "height": 7,
+              "content": {
+                "$ref": "#/spec/panels/problems_by_place"
+              }
+            },
+            {
+              "x": 0,
+              "y": 7,
+              "width": 24,
+              "height": 10,
+              "content": {
+                "$ref": "#/spec/panels/latest_logs"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "variables": [],
+    "duration": "24h",
+    "refreshInterval": "60s",
+    "datasources": {}
+  }
+}

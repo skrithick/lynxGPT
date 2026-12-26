@@ -13,6 +13,7 @@ page of `docs/lynxlib/` that covers what you are working on.
 | [NITT app](docs/nitt.md) | working on the NITT app, or running it |
 | [Jobs app](docs/jobs.md) | working on the Jobs app, or running it |
 | [Jobs API](docs/jobs-api.md) | working on the Jobs app's routes |
+| [Monitoring](docs/monitoring.md) | setting up Logfire, changing a dashboard or alert, or logging something new |
 | [Pages](docs/jobs-design.md) | changing the look of `jobs/web/`, `nitt/web/` or `lynxlib/web/ui/` |
 
 ## State of the repository
@@ -64,6 +65,7 @@ page of `docs/lynxlib/` that covers what you are working on.
 | query Postgres, define tables, migrate | `lynxlib.db` | foundations |
 | cache a value, rate-limit, count | `lynxlib.cache` | foundations |
 | serve HTTP, guard a route, return errors | `lynxlib.web` | foundations |
+| report a run, a source or a size to monitoring | `lynxlib.telemetry` | foundations |
 | add a `lynx` command | `lynxlib.cli` | foundations |
 | call a model, stream, embed, offer tools, fake a model | `lynxlib.llm` | [llm](docs/lynxlib/llm.md) |
 | fetch a page or an API politely, from one site or thousands | `lynxlib.fetch` | [content](docs/lynxlib/content.md) |
@@ -133,5 +135,5 @@ uv run lynx db upgrade                   # writes to DATABASE_URL; works from th
 Tests cover the library and both apps, but with fakes and local servers. The NITT app has run for real:
 crawl, OCR, bucket, embeddings and answers. So have the Jobs app's scraping and formatting. Never run
 against the real thing so far: SMTP, the agent on a live site, scripts asked for through GitHub, the
-Docker image, and the React app on the real Jobs database. Expect to adjust when they first are. Known limits
+Docker image, monitoring with Logfire, and the React app on the real Jobs database. Expect to adjust when they first are. Known limits
 are listed at the end of each page. [handoff.md](handoff.md) says what changed last, and what is open.

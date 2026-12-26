@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import math
+import time
 import weakref
 from collections.abc import AsyncGenerator, Sequence
 from typing import Any
@@ -93,7 +94,14 @@ class GatedLLM:
             )
 
     async def _report(
-        self, purpose: Purpose, estimate: int, budget: int, usage: Usage, model: str, ok: bool
+        self,
+        purpose: Purpose,
+        estimate: int,
+        budget: int,
+        usage: Usage,
+        model: str,
+        ok: bool,
+        started: float,
     ) -> None:
         if usage.input_tokens > budget:
             log.warning(
@@ -113,6 +121,8 @@ class GatedLLM:
                 budget=budget,
                 ok=ok,
                 at=self.clock.now(),
+                cost=usage.cost,
+                seconds=time.monotonic() - started,
             )
         )
 
@@ -130,6 +140,7 @@ class GatedLLM:
         cap = budget if budget is not None else self.settings.budget_for(purpose)
         est = estimate_messages(messages, self.settings.llm_chars_per_token, tools, json_schema)
         self._gate(purpose, est, cap)
+        started = time.monotonic()
         try:
             resp = await self._generate(
                 messages,
@@ -141,9 +152,9 @@ class GatedLLM:
                 estimate=est,
             )
         except Exception:
-            await self._report(purpose, est, cap, Usage(), "", ok=False)
+            await self._report(purpose, est, cap, Usage(), "", ok=False, started=started)
             raise
-        await self._report(purpose, est, cap, resp.usage, resp.model, ok=True)
+        await self._report(purpose, est, cap, resp.usage, resp.model, ok=True, started=started)
         return resp
 
     async def stream(
@@ -159,6 +170,7 @@ class GatedLLM:
         cap = budget if budget is not None else self.settings.budget_for(purpose)
         est = estimate_messages(messages, self.settings.llm_chars_per_token, tools)
         self._gate(purpose, est, cap)
+        started = time.monotonic()
         final: LLMResponse | None = None
         given = {} if temperature is None else {"temperature": temperature}
         try:
@@ -179,9 +191,11 @@ class GatedLLM:
                     yield chunk
         finally:
             if final is None:
-                await self._report(purpose, est, cap, Usage(), "", ok=False)
+                await self._report(purpose, est, cap, Usage(), "", ok=False, started=started)
             else:
-                await self._report(purpose, est, cap, final.usage, final.model, ok=True)
+                await self._report(
+                    purpose, est, cap, final.usage, final.model, ok=True, started=started
+                )
 
     async def embed(self, texts: Sequence[str], *, task: EmbedTask) -> list[list[float]]:
         """Batched, concurrent within pacing, every vector L2-normalized."""
@@ -230,12 +244,17 @@ class GatedLLM:
                 # A failed batch frees its slot before the group cancels the rest: yield, so a
                 # batch that was waiting is cancelled here instead of starting its call.
                 await asyncio.sleep(0)
+                started = time.monotonic()
                 try:
                     vecs, usage = await self._embed_batch(batch, task)
                 except Exception:
-                    await self._report(Purpose.EMBEDDING, est, cap, Usage(), model, ok=False)
+                    await self._report(
+                        Purpose.EMBEDDING, est, cap, Usage(), model, ok=False, started=started
+                    )
                     raise
-                await self._report(Purpose.EMBEDDING, est, cap, usage, model, ok=True)
+                await self._report(
+                    Purpose.EMBEDDING, est, cap, usage, model, ok=True, started=started
+                )
                 return [l2_normalize(v) for v in vecs]
 
         try:

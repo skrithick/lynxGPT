@@ -3,7 +3,17 @@
 State on 2026-12-26. It covers everything that the branch `jobs-app` added to `main`, and the fix after it. How things
 work is in `docs/`; this file says what changed, why, and what is still open.
 
-## Newest: one website, one sign-in, two databases (2026-12-26, evening)
+## Newest: monitoring for both apps (2026-12-26, night)
+
+- **NITT and Jobs can be watched on Logfire**, once its token is in `.env`: [set-up](docs/monitoring.md). Without
+  it nothing is sent and nothing changes.
+- The shared part is the new block `lynxlib.telemetry`. In the Jobs app only reporting was added: a line for each
+  site read (`pipeline.py`), decorators on the long-running functions, a line for each search, and two functions
+  that read sizes (`operations.py`). What it reads, writes and answers is as before, and there is no
+  migration.
+- Still open: importing the dashboards and creating the alerts, which needs the Logfire account.
+
+## Before that: one website, one sign-in, two databases (2026-12-26, evening)
 
 **In short:** `frontend/` is the new website for NITT and Jobs. It talks to the real backend, and one
 account opens both. NITT works on its real data. Jobs works too, but needs its own database connected:

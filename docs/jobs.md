@@ -232,6 +232,11 @@ things or to watch usage. Stop the worker first: it does every step by itself.
 | `held: database_size`, or status warns of the size | lower `JOBS_REMOVED_KEEP_DAYS` or `JOBS_MAX_AGE_DAYS`, or drop boards |
 | odd search results | `lynx jobs index --rebuild` |
 
+## Monitoring
+
+Sites, jobs, formatting, searches and emails can be seen on a dashboard, with alerts: [monitoring](monitoring.md).
+Give the worker's `.env` the token too: scraping and formatting happen there.
+
 ## Changing it
 
 - **A company:** add `slug,company,url,,` to `jobs/boards/boards.csv`, then `import` and

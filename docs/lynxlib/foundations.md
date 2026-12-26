@@ -1,4 +1,4 @@
-# Foundations: core, db, cache, web, cli, deps
+# Foundations: core, db, cache, web, telemetry, cli, deps
 
 ## Wiring: `lynxlib.deps`
 
@@ -213,6 +213,51 @@ def main() -> None:
 - uvicorn needs `proxy_headers=False`, or a caller can choose its own IP address and escape the
   limits, and `log_config=None`, or it replaces the JSON logs. Behind a proxy set
   `TRUST_PROXY_HEADERS=true`.
+
+- `create_app(..., gauges={"myapp.stock": read})` reports sizes to monitoring: see below.
+- While monitoring is on, each request to `/api` logs `web.request` with the route's pattern, status and
+  time, and what it logs on its way has the same `request_id` and, as `app`, the prefix it is mounted under.
+
+## `lynxlib.telemetry`
+
+How an app tells monitoring what it does. The functions only write log lines, of the same events in every app,
+so that one kind of dashboard reads them all. With `LOGFIRE_TOKEN`, `build_deps` starts sending every log
+line to Logfire, in the background; an unreachable service holds nothing up. An app never sees Logfire.
+
+```python
+from lynxlib.telemetry import report_source, track_run, tracked
+
+
+@tracked("shop.import")  # run.done, run.failed or run.stopped, with the time and the numbers
+async def import_items(limit: int) -> dict[str, int]:
+    return {"added": 3, "failed": 0}
+
+
+def tidy() -> None:
+    with track_run("shop.tidy") as run:  # the same for a block of code
+        run["removed"] = 2
+
+
+def read_shop() -> None:
+    report_source("acme", ok=True, status="ok", found=40, before=300)  # one of many sources
+```
+
+- Name a run or gauge `<app>.<work>`: what is before the dot is sent as `app`. Every line logged inside a
+  run carries its `run` and `run_id`.
+- `tracked` takes the numbers from what the function returns: a number, a mapping, a dataclass or a model.
+  Of a list it sends the length. `quiet=True` is for work that a loop looks for all the time: a run
+  whose numbers are all zero is not reported.
+- `report_source` marks a source `dropped` when it has less than half of the records of the time before.
+- `create_app(..., gauges={"shop.stock": read})` calls `read`, an async function that returns numbers, every
+  `TELEMETRY_EVERY_S`. A process without a server runs `measure(gauges, every_s)` as a task.
+- **Private by default.** Numbers are sent, but not `..._id`. A text is sent only if its field is
+  listed in `telemetry/send.py`; an error becomes its class and an `error_kind`. So log a new field as usual,
+  and list it only if a person can never have written what is in it. Never put a person's words into the
+  message of a log line, which is sent up to its first colon.
+- For tests: `start_telemetry(TelemetrySettings(logfire_token="test"), send_to_logfire=False,
+  additional_span_processors=[...])` with Logfire's `TestExporter`, as `tests/lynxlib/test_telemetry.py` does.
+
+What the apps report, the dashboards and the alerts: [monitoring](../monitoring.md).
 
 ## `lynxlib.cli`
 

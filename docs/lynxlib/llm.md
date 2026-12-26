@@ -151,5 +151,6 @@ similar texts get near vectors.
 
 ## Usage
 
-`DbUsageSink` writes one row per call to `llm_usage` (purpose, model, tokens, ok). Look there first
+`DbUsageSink` writes one row per call to `llm_usage` (purpose, model, tokens, ok). The log line `llm.usage` also
+has the seconds, and the cost in dollars if the provider reports it. Look there first
 when asked what something costs.

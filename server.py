@@ -7,6 +7,7 @@ from pathlib import Path
 import uvicorn
 from fastapi.responses import RedirectResponse
 
+from jobs import operations as jobs_operations
 from jobs.app import Jobs
 from jobs.routes import router as jobs_router
 from jobs.trackers import new_jobs
@@ -15,6 +16,7 @@ from lynxlib.alerts.routes import router as inbox_router
 from lynxlib.deps import Settings, build_deps
 from lynxlib.web.app import create_app
 from lynxlib.web.pages import SHARED, Pages
+from nitt import operations as nitt_operations
 from nitt.app import build_nitt
 from nitt.inbox import new_notices
 from nitt.routes import router as nitt_router
@@ -32,6 +34,10 @@ app = create_app(
         ("notifications", inbox_router({"nitt": new_notices(nitt), "jobs": new_jobs(jobs)})),
     ],
     databases={} if nitt.deps.db is deps.db else {"nitt": nitt.deps.db},
+    gauges={
+        "jobs.search": lambda: jobs_operations.sizes(jobs),
+        "nitt.content": lambda: nitt_operations.sizes(nitt),
+    },
 )
 HERE = Path(__file__).parent
 app.mount("/ui", Pages(SHARED))

@@ -38,6 +38,9 @@ nitt = "nitt.cli:register"
 browser = [
     "playwright>=1.50,<2",
 ]
+monitoring = [
+    "logfire>=6.3,<7",
+]
 
 [dependency-groups]
 dev = [
@@ -48,6 +51,7 @@ dev = [
     "fakeredis>=2.26",
     "pixeltable-pgserver>=0.7",
     "types-pyyaml>=6",
+    "logfire>=6.3,<7",
     "playwright>=1.50,<2",
 ]
 

@@ -33,6 +33,7 @@ from lynxlib.documents import canonical_city
 from lynxlib.documents.text import squash, storable
 from lynxlib.llm import LLMClient, Message, Purpose
 from lynxlib.llm.partial import complete_items
+from lynxlib.telemetry import tracked
 
 log = get_logger("jobs.labels")
 
@@ -232,6 +233,7 @@ def read_reply(
     return found
 
 
+@tracked("jobs.label", quiet=True)
 async def label_new(
     db: Database, llm: LLMClient, clock: Clock, *, parallel: int, kinds: Sequence[Kind] = KINDS
 ) -> LabelResult:

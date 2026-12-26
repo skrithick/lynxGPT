@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -341,3 +341,28 @@ async def test_the_worker_formats_in_rounds(monkeypatch: pytest.MonkeyPatch) -> 
     assert order == ["labels", worker.FORMAT_ROUND] * 2
     assert not await steps["format"]()
     assert not rounds
+
+
+async def test_each_board_is_reported_for_monitoring(
+    tiers: dict[str, Tier], db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger="lynx")
+    tiers["api"] = lambda: listing(12)
+    await sync_boards(db, [BoardRow("a", "A", "https://a.com", "lever")])
+    later = [FixedClock(NOW + timedelta(days=10 * n)) for n in range(4)]
+    await scrape(db, SETTINGS, later[0])
+    tiers["api"] = lambda: listing(5)  # doubted twice, then believed
+    for clock in later[1:]:
+        await scrape(db, SETTINGS, clock)
+    logged = [r.lynx for r in caplog.records if hasattr(r, "lynx")]
+    lines = [fields for _, event, fields in logged if event == "source.read"]
+    assert [(f["source"], f["status"], f["found"], f["before"]) for f in lines] == [
+        ("a", "ok", 12, None),
+        ("a", "failed", 0, 12),
+        ("a", "failed", 0, 12),
+        ("a", "ok", 5, 12),
+    ]
+    assert [f["dropped"] for f in lines] == [False, False, False, True]
+    assert (lines[0]["added"], lines[0]["platform"], lines[1]["fail_streak"]) == (12, "lever", 1)
+    runs = [fields for _, event, fields in logged if event == "run.done"]
+    assert (runs[0]["run"], runs[0]["boards_ok"], runs[0]["added"]) == ("jobs.scrape", 1, 12)

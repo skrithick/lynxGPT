@@ -54,6 +54,7 @@ from lynxlib.fetch import (
 from lynxlib.llm import Purpose
 from lynxlib.retrieval import EmbeddedChunk
 from lynxlib.storage import ObjectTooLargeError, StorageError
+from lynxlib.telemetry import tracked
 from nitt.app import Nitt
 from nitt.models import Notice, NoticeVersion, SitePage
 from nitt.parse import attachment_links, notice_heading, notice_links
@@ -438,6 +439,7 @@ async def _running(
             log.info("ingest.done", "Ingested", table=model.__tablename__, **run.counts)
 
 
+@tracked("nitt.notices")
 async def ingest_notices(nitt: Nitt, *, redo_scans: bool = False) -> IngestSummary:
     """Fetch the notice list and every notice on it, then the recent ones of the previous list
     that are not stored whole yet. `redo_scans` also reads unchanged notices
@@ -573,6 +575,7 @@ def _one_spelling(urls: list[str], known: Container[str]) -> list[str]:
     return [url for url in urls if chosen[_page_key(url)] == url]
 
 
+@tracked("nitt.pages")
 async def ingest_site(
     nitt: Nitt, *, max_new: int | None = None, redo_scans: bool = False
 ) -> SiteIngestSummary:

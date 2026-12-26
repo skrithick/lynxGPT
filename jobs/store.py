@@ -24,6 +24,7 @@ from lynxlib.registry.batch import SiteOutcome, finish_sites
 from lynxlib.review.models import ReviewItem
 from lynxlib.review.service import open_reviews, resolve_reviews
 from lynxlib.scripts.models import ScrapeRun
+from lynxlib.telemetry import tracked
 
 RUNS_KEEP_DAYS = 30  # also for the log of changes
 MAX_BACKOFF_DAYS = 14
@@ -247,6 +248,7 @@ async def _ask_for_claude(
         await open_reviews(s, [(i, UNREADABLE, lost[i].reason) for i in new], now)
 
 
+@tracked("jobs.prune")
 async def prune(db: Database, settings: JobSettings, now: datetime) -> dict[str, int]:
     """Delete long-removed jobs, texts no job uses, old runs and old changes, to stay inside
     500 MB."""

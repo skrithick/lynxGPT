@@ -8,14 +8,16 @@ import asyncio
 from jobs.claude_queue import ask_and_collect
 from jobs.formatter import format_pending
 from jobs.labels import label_new
+from jobs.operations import backlog
 from jobs.pipeline import scrape
 from jobs.settings import JobSettings
 from jobs.store import prune
 from jobs.trackers import run_digests
 from lynxlib.core.errors import Conflict
-from lynxlib.core.log import get_logger
+from lynxlib.core.log import bind, get_logger
 from lynxlib.core.repeat import repeat
 from lynxlib.deps import Deps
+from lynxlib.telemetry import measure
 
 log = get_logger("jobs.worker")
 
@@ -71,6 +73,10 @@ async def work(deps: Deps, settings: JobSettings) -> None:
         steps.append(repeat("format", FORMAT_EVERY_S, format_new, rest_s=REST_S))
     else:
         log.warning("worker.no_llm", "LLM_ENABLED is off: descriptions are not formatted")
+    if deps.settings.logfire_token:
+        gauges = {"jobs.backlog": lambda: backlog(deps.db)}
+        steps.append(measure(gauges, deps.settings.telemetry_every_s))
     if deps.settings.email_enabled:
         steps.append(run_digests(deps, settings))
-    await asyncio.gather(*steps)
+    with bind(app="jobs"):  # for monitoring
+        await asyncio.gather(*steps)

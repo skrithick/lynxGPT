@@ -7,7 +7,7 @@ with `Conflict` before it does anything. One that stops partway leaves whole ite
 from __future__ import annotations
 
 from pydantic import BaseModel
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from lynxlib.core.errors import ConfigError, LynxError, UsageError
@@ -16,6 +16,7 @@ from lynxlib.crawl import crawl_site, write_sitemap
 from lynxlib.llm import Purpose
 from lynxlib.retrieval.models import Chunk
 from lynxlib.storage import StorageError
+from lynxlib.telemetry import tracked
 from nitt.app import Nitt
 from nitt.ingest import IngestSummary, SiteIngestSummary, ingest_notices, ingest_site
 from nitt.models import Notice, NoticeVersion, SitePage
@@ -24,6 +25,7 @@ from nitt.rules import RULES
 log = get_logger("nitt.operations")
 
 LOCK = "NITT update"
+SIZE_LIMIT_MB = 500  # Supabase's free plan turns read-only above this
 TABLES = (Chunk, NoticeVersion, Notice, SitePage)  # children before parents
 # Not converted/: those conversions were paid for, and go by their content.
 FLUSHED_PREFIXES = ("notices/", "pages/")
@@ -52,6 +54,7 @@ def _check_limit(name: str, limit: int | None) -> None:
         raise UsageError(f"{name} must be at least 1")
 
 
+@tracked("nitt.crawl")
 async def _crawl(nitt: Nitt, max_pages: int | None) -> CrawlSummary:
     result = await crawl_site(
         RULES,
@@ -98,6 +101,14 @@ async def refresh(
     return RefreshSummary(crawl=found, pages=pages, notices=notices)
 
 
+async def sizes(nitt: Nitt) -> dict[str, int]:
+    """How much is stored, for monitoring."""
+    counts = await stored_counts(nitt)
+    async with nitt.deps.db.read() as s:
+        size = await s.scalar(text("SELECT pg_database_size(current_database()) / 1048576"))
+    return {**counts, "database_mb": size or 0, "database_limit_mb": SIZE_LIMIT_MB}
+
+
 async def stored_counts(nitt: Nitt) -> dict[str, int]:
     """The rows that a flush would delete, by table."""
     async with nitt.deps.db.read() as s:
@@ -110,6 +121,7 @@ async def stored_counts(nitt: Nitt) -> dict[str, int]:
     return counts
 
 
+@tracked("nitt.flush")
 async def flush(nitt: Nitt) -> FlushSummary:
     """Delete the notices, pages, chunks and their stored files, and empty the sitemap.
 
@@ -162,6 +174,7 @@ async def _delete_files(nitt: Nitt) -> tuple[int | None, str | None]:
     return len(keys), None
 
 
+@tracked("nitt.reembed")
 async def reembed(nitt: Nitt) -> int:
     """Embed again what another model embedded; return how many chunks. A run that stops keeps
     what it did, and the next one goes on from there."""

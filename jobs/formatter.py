@@ -26,6 +26,7 @@ from lynxlib.core.log import get_logger
 from lynxlib.db import Database
 from lynxlib.llm import LLMClient, LLMResponse, LLMSettings, Purpose
 from lynxlib.llm.budget import estimate_text
+from lynxlib.telemetry import tracked
 
 log = get_logger("jobs.format")
 
@@ -342,6 +343,7 @@ async def count_waiting(db: Database) -> int:
         return await s.scalar(_COUNT) or 0
 
 
+@tracked("jobs.format", quiet=True)
 async def format_pending(
     db: Database,
     llm: LLMClient,

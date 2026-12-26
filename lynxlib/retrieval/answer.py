@@ -268,6 +268,10 @@ class Answerer:
             answer_chars=self._history_answer_chars,
             summary=summary,
         )
+        if earlier:
+            log.info(
+                "retrieval.follow_up", "It goes on from earlier ones", corpus=self._corpus.name
+            )
         # Both read once: an answer built while the content or the day changes is stored under
         # what it started from, and so is not served for the newer one.
         with watch.step("cache"):

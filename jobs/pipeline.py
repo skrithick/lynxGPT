@@ -37,6 +37,7 @@ from lynxlib.db.batch import BatchWriter
 from lynxlib.fetch import AsyncFetcher, BlockedError
 from lynxlib.records.record import InvalidRecord
 from lynxlib.scripts.runtime import error_text
+from lynxlib.telemetry import report_source, tracked
 
 log = get_logger("jobs.pipeline")
 
@@ -245,6 +246,7 @@ async def why_held(
     return (None, room) if room > 0 else ("waiting_texts", 0)
 
 
+@tracked("jobs.scrape", quiet=True)
 async def scrape(
     db: Database,
     settings: JobSettings,
@@ -261,10 +263,27 @@ async def scrape(
     they are fewer. A database that is too large always ends it. Named boards are read regardless.
     """
     summary = RunSummary()
+    before: dict[str, int | None] = {}  # how many jobs each board had, for monitoring
     new: set[str] = set()  # boards being read for the first time, whose texts are not counted yet
 
     def saved(r: BoardResult) -> None:
         summary.count(r)
+        report_source(
+            r.board.slug,
+            ok=r.status == "ok",
+            status=r.status,
+            found=len(r.jobs),
+            before=before.pop(r.board.slug, None),
+            seconds=(r.finished_at - r.started_at).total_seconds(),
+            problem=r.reason,
+            method=r.method,
+            platform=r.board.platform,
+            added=r.added,
+            updated=r.updated,
+            removed=r.removed,
+            complete=r.complete,
+            fail_streak=r.board.fail_streak,
+        )
         new.discard(r.board.slug)
         if on_saved:
             on_saved(r)
@@ -315,6 +334,7 @@ async def scrape(
                 break
             known = await load_known(db, [b.id for b in boards], now, settings)
             new.update(b.slug for b in boards if b.last_good_count is None)
+            before.update((b.slug, b.last_good_count) for b in boards)
             for board in boards:
                 cluster = servers.note(board.platform, board.config, board.url)
                 lanes.put(

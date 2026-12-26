@@ -27,6 +27,7 @@ from lynxlib.registry.settings import RegistrySettings
 from lynxlib.retrieval.settings import RetrievalSettings
 from lynxlib.search.settings import SearchSettings
 from lynxlib.storage.settings import StorageSettings
+from lynxlib.telemetry import Telemetry, TelemetrySettings, start_telemetry
 from lynxlib.web.settings import WebSettings
 
 log = get_logger("deps")
@@ -49,6 +50,7 @@ class Settings(
     SearchSettings,
     RecordSettings,
     AlertSettings,
+    TelemetrySettings,
 ):
     """Every block's settings; an app adds its own by subclassing."""
 
@@ -69,15 +71,19 @@ class Deps:
     cache: Cache
     llm: LLMClient
     clock: Clock
+    telemetry: Telemetry | None = None  # what sends the log to monitoring, if anything does
 
     async def aclose(self) -> None:
         """Close what is held open; one failure does not leave the rest open."""
         # The LLM goes first and the database before the cache: nothing closed is needed again.
-        for part, close in (
+        parts = [
             ("llm", self.llm.aclose),
             ("db", self.db.dispose),
             ("cache", self.cache.close),
-        ):
+        ]
+        if self.telemetry is not None:  # last, to send what the others say
+            parts.append(("telemetry", self.telemetry.aclose))
+        for part, close in parts:
             try:
                 await close()
             except Exception as exc:
@@ -97,6 +103,7 @@ def build_deps(settings: Settings, *, database_optional: bool = False) -> Deps:
     `DATABASE_URL` it raises, unless `database_optional`: then each use of the database does.
     """
     configure_logging(settings.log_level)
+    telemetry = start_telemetry(settings)
     if database_optional and not settings.database_url:
         log.warning("db.unconfigured", "DATABASE_URL is not set; nothing can be read or stored")
         db = Database.unconfigured()
@@ -105,4 +112,4 @@ def build_deps(settings: Settings, *, database_optional: bool = False) -> Deps:
     cache = Cache.from_settings(settings)
     clock = SystemClock()
     llm = build_llm(settings, sink=DbUsageSink(db), clock=clock, cache=cache)
-    return Deps(settings=settings, db=db, cache=cache, llm=llm, clock=clock)
+    return Deps(settings=settings, db=db, cache=cache, llm=llm, clock=clock, telemetry=telemetry)

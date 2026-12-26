@@ -222,6 +222,18 @@ async def test_the_pacer_is_taken_once_per_attempt(harness: Harness) -> None:
 # --- requests and replies -------------------------------------------------------------------
 
 
+async def test_the_cost_and_time_of_a_call_are_recorded(harness: Harness) -> None:
+    client = harness.client()
+    priced = completion()
+    assert isinstance(priced.payload, dict)
+    priced.payload["usage"]["cost"] = 0.0004  # not every provider says
+    harness.server.push(priced, completion())
+    for _ in range(2):
+        await client.generate(MSG, purpose=Purpose.CHAT)
+    assert [record.cost for record in _records(client)] == [0.0004, None]
+    assert all(0 < record.seconds < 30 for record in _records(client))
+
+
 async def test_chat_request_and_reply(harness: Harness) -> None:
     client = harness.client(llm_temperature=0.2)
     harness.server.push(completion("hi"))

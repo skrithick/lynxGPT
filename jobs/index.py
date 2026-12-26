@@ -33,6 +33,7 @@ from lynxlib.search.local_sync import (
     micros,
     sync_local,
 )
+from lynxlib.telemetry import tracked
 
 TEXTS_PAGE = 500
 QUALITY = {"good": 1.0, "raw": 0.95, "thin": 0.78}
@@ -241,6 +242,7 @@ def max_age(settings: JobSettings) -> timedelta:
     return timedelta(days=max(settings.jobs_removed_keep_days, 1)) / 2
 
 
+@tracked("jobs.index")
 async def sync_index(
     db: Database, settings: JobSettings, clock: Clock, *, rebuild: bool = False
 ) -> LocalSync:

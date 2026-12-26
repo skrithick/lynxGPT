@@ -262,6 +262,10 @@ answers always come from `LLM_MODEL` and never wait for `LLM_KEY_RPM` or `LLM_KE
 Each question logs a `retrieval.timing` line with its steps in milliseconds; see
 [content](lynxlib/content.md).
 
+### Monitoring
+
+Questions, answer times, tokens, updates and errors can be seen on a dashboard: [monitoring](monitoring.md).
+
 ## Data
 
 `NITT_DATABASE_URL` puts this app's tables in a database of their own; empty, they are in

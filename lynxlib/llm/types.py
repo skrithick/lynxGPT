@@ -49,6 +49,7 @@ class Message:
 class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
+    cost: float | None = None  # in dollars, from a provider that says so
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +79,8 @@ class UsageRecord:
     budget: int
     ok: bool
     at: datetime
+    cost: float | None = None
+    seconds: float = 0.0
 
 
 class UsageSink(Protocol):

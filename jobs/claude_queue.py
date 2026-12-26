@@ -43,6 +43,7 @@ from lynxlib.review.service import open_reviews, resolve_reviews
 from lynxlib.scripts.executor import ExecResult, run_source
 from lynxlib.scripts.guard import read_meta
 from lynxlib.scripts.versions import activate_version, add_version
+from lynxlib.telemetry import tracked
 
 log = get_logger("jobs.claude_queue")
 
@@ -172,6 +173,7 @@ async def _approved(db: Database) -> list[_Sent]:
     return [_Sent(boards[site.id], note or "", issue) for site, note, issue in rows]
 
 
+@tracked("jobs.claude", quiet=True)
 async def ask_and_collect(
     db: Database, settings: JobSettings, clock: Clock, *, http: AsyncFetcher | None = None
 ) -> ClaudeSummary:

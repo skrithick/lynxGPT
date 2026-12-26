@@ -24,6 +24,8 @@ class LogUsageSink:
             output_tokens=rec.output_tokens,
             estimated_input_tokens=rec.estimated_input_tokens,
             ok=rec.ok,
+            **({"cost": rec.cost} if rec.cost is not None else {}),
+            **({"seconds": round(rec.seconds, 3)} if rec.seconds else {}),
         )
 
 

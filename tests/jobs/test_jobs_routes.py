@@ -308,3 +308,25 @@ async def test_the_server_has_the_pages_beside_the_api() -> None:
     finally:
         await server.app.state.deps.aclose()
         sys.modules.pop("server", None)
+
+
+async def test_monitoring_hears_of_searches_but_not_what_for(
+    filled: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    app = app_of(filled, tmp_path)
+    async with serve(app) as client:
+        caplog.set_level("INFO", logger="lynx")
+        await client.get("/jobs", params={"q": "java developer", "city": "Pune"})
+        lines = [r.lynx[2] for r in caplog.records if r.lynx[1] == "jobs.searched"]
+        assert [(f["results"], f["words"], f["filters"]) for f in lines] == [(1, True, 1)]
+        assert "java" not in str(lines).lower()
+
+
+async def test_the_sizes_for_monitoring(filled: Database, tmp_path: Path) -> None:
+    jobs = app_of(filled, tmp_path)
+    await sync_index(filled, jobs.settings, jobs.deps.clock)
+    jobs.index.refresh()
+    sizes = await operations.sizes(jobs)
+    assert (sizes["jobs"], sizes["companies"]) == (31, 1)
+    waiting = await operations.backlog(filled)
+    assert waiting["waiting_texts"] == 0 and (waiting["database_mb"] or 0) > 0

@@ -578,7 +578,9 @@ def _floats(encoded: str) -> list[float]:
 
 def _usage(reported: Any, estimate: int) -> Usage:
     """The provider's token counts; the input estimate stands in when it sends none."""
+    cost = getattr(reported, "cost", None)
     return Usage(
         getattr(reported, "prompt_tokens", None) or estimate,
         getattr(reported, "completion_tokens", None) or 0,
+        float(cost) if isinstance(cost, (int, float)) else None,
     )

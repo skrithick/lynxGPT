@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from jobs import claude_queue, query
 from jobs.app import Jobs
 from jobs.discover import Found, discover, read_urls
+from jobs.formatter import count_waiting
 from jobs.http import open_http
 from jobs.index import max_age
 from jobs.models import JOBS, Job
@@ -61,7 +62,41 @@ def search(
     jobs: Jobs, q: str, filters: Mapping[str, Any], *, sort: str, limit: int | None, offset: int
 ) -> local.LocalPage:
     size = min(limit or jobs.settings.jobs_page_size, jobs.settings.jobs_max_page_size)
-    return local.search(jobs.index, q, filters, sort=sort, limit=size, offset=offset)
+    page = local.search(jobs.index, q, filters, sort=sort, limit=size, offset=offset)
+    log.info(  # not what was searched for: that is nobody's business
+        "jobs.searched",
+        "Searched",
+        results=page.total,
+        words=bool(q.strip()),
+        filters=sum(value not in (None, "", [], ()) for value in filters.values()),
+        offset=offset,
+        took_ms=page.took_ms,
+    )
+    return page
+
+
+async def sizes(jobs: Jobs) -> dict[str, float | None]:
+    """What the search shows, for monitoring: from the index alone, not the database."""
+    found = await asyncio.to_thread(query.stats, jobs.index)
+    synced = found["synced_at"]
+    age = jobs.deps.clock.now() - datetime.fromisoformat(synced) if synced else None
+    return {
+        "jobs": found["jobs"],
+        "companies": found["companies"],
+        "added_today": found["added_today"],
+        "index_age_s": None if age is None else round(age.total_seconds()),
+    }
+
+
+async def backlog(db: Database) -> dict[str, float | None]:
+    """The worker's queue and the size of the database, for monitoring."""
+    async with db.read() as s:
+        size = await s.scalar(text("SELECT pg_database_size(current_database()) / 1048576"))
+    return {
+        "waiting_texts": await count_waiting(db),
+        "database_mb": size,
+        "database_limit_mb": SIZE_LIMIT_MB,
+    }
 
 
 async def get_job(jobs: Jobs, job_id: str) -> dict[str, Any]:
