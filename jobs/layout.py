@@ -122,9 +122,10 @@ rotate ("2 rotational weekly offs").
 GIVE ONLY WHAT IS STATED
 People filter jobs by the fields below, so a wrong one is worse than a missing one. For every \
 posting go through all of them: give each that its title, a block or its site: fields state \
-about this job, and leave the key out for the rest. Only y0, y1, jt, w, travel, branches, \
+about this job, and leave the key out for the rest. Only y0, y1, jt, w, p, travel, branches, \
 benefits and industry are \
-always there: -1, -1, "none", "none", "none", [], [] and the name "none" when nothing is stated. \
+always there: -1, -1, "none", "none", an empty quote, "none", [], [] and the name "none" when \
+nothing is stated. \
 Do not conclude anything from the employer's name, from the place or from what is usual. \
 Leave a field out, too, when the wording is unsure ("may", "if required", "not specified") or \
 can be read in two ways.
@@ -150,8 +151,16 @@ none, when the blocks name it ("work from office", "onsite presence", or behind 
 hybrid; an office in the location is not enough. It is where the person hired works: "No work from \
 home" is onsite, and remote support, remote sites or a remote team say nothing. Work that must be \
 done on the spot (cleaning, cooking, a plant) is not remote, whatever the site says.
-p: pay offered, in a block or a site: field: quote (its exact words), lo and hi in full units \
-(4.5 LPA is 450000), cur (INR), per.
+p: the pay of this job, wherever a block or a site: field states an amount (salary, CTC, stipend, \
+compensation, pay range or rate; often in the last blocks): quote (its exact words, amounts \
+included), lo and hi in full units (4.5 LPA is 450000), cur (INR for ₹, Rs, lakh or LPA), per (the \
+period those amounts are for: never convert them, 90,000 per month is 90000 and month). \
+A single amount is both lo and hi; "up to 6 LPA" has only hi, "from 15k" only lo. \
+{{"quote":""}} when no amount is stated ("competitive salary", "best in industry"), when the money \
+is something else (the company's revenue or funding, a budget or sales target, insurance cover, an \
+allowance, reimbursement, gift or bonus), for a filler such as "₹1.00 - ₹1.00", and when the pay \
+is for another job than this one: a full-time role that may follow this internship, or the same \
+work in another country than this job's location.
 branches: the subjects named for the education asked for, each by the nearest of these names, \
 spelled exactly so: {"; ".join(BRANCHES)}. Information Technology and Cyber Security are Computer \
 Science & IT, Telecommunication is Electronics & Communication. \
@@ -199,7 +208,7 @@ EXAMPLE
 7 - Excellent communication skills in Marathi or Hindi
 8 - Shift: 1 PM to 10 PM
 9 - May have to travel
-10 We offer mediclaim and PF. Women are encouraged to apply.
+10 CTC: 3.2 - 4.5 LPA, with mediclaim and PF. Women are encouraged to apply.
 11 Last date: 05/02/2027
 {{"jobs":[{{"j":1,"h":"Branch Officer","f":false,\
 "s":"1-2 company,3-4 role,5-7 needs,8-9 terms,10 offer,11 apply",\
@@ -208,6 +217,7 @@ EXAMPLE
 "need":["Graduate in any discipline, 60% throughout","MBA (preferred)","Marathi or Hindi"],\
 "t":"Banking & Insurance","k":["Account opening","Loans","Customer service"],\
 "q":"good","degree":"bachelors","y0":-1,"y1":-1,"jt":"none","w":"none",\
+"p":{{"quote":"CTC: 3.2 - 4.5 LPA","lo":320000,"hi":450000,"cur":"INR","per":"year"}},\
 "travel":"none",\
 "branches":[],\
 "shift":"evening","c":"Sahyadri","e":"Graduate in any discipline, 60% throughout","marks":60,\
@@ -236,7 +246,7 @@ SCHEMA = _object(
     jobs={
         "type": "array",
         "items": _object(
-            "j h f s m do need t k q degree shift y0 y1 jt w travel branches benefits industry",
+            "j h f s m do need t k q degree shift y0 y1 jt w p travel branches benefits industry",
             j={"type": "integer"},
             h=_TEXT,
             f=_YES_OR_NO,
@@ -470,8 +480,8 @@ def build_messages(batch: Sequence[Posting]) -> list[Message]:
     n = len(batch)
     end = (
         f"END OF THE POSTINGS. Return all {n} entries, j 1 to {n}. Before you close one, look "
-        "at its site: field for jt, and through its last blocks again for jt, w, shift, travel, "
-        "benefits and apply_by."
+        "at its site: field for jt and p, and through its last blocks again for jt, w, p, shift, "
+        "travel, benefits and apply_by."
     )
     return [Message("system", SYSTEM), Message("user", f"{postings}\n\n{end}")]
 
@@ -799,8 +809,10 @@ def _salary(pay: object, source: _Source) -> dict[str, Any]:
     units = [1.0, *(size for pattern, size in _UNITS if pattern.search(_FIGURE.sub(" ", quote)))]
     known = [n * unit for n in _figures(quote) for unit in units]
     low, high = _figure(pay.get("lo")), _figure(pay.get("hi"))
+    low, high = (v if v and v > 0 else None for v in (low, high))  # -1: not stated
     given = [v for v in (low, high) if v is not None]
-    if not given or not all(any(math.isclose(v, k) for k in known) for v in given):
+    # a millionth off is an amount rounded to whole rupees
+    if not given or not all(any(math.isclose(v, k, rel_tol=1e-6) for k in known) for v in given):
         return {}
     parsed = parse_salary(quote, indian=True)
     currency = (parsed and parsed.currency) or _string(pay.get("cur"), 3) or "INR"

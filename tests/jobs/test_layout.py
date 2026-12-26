@@ -130,6 +130,10 @@ def test_the_schema_is_what_the_provider_takes() -> None:
     assert not re.search(r'"(?:minItems|maxItems|pattern|\$ref)"', text)
 
 
+def test_pay_is_asked_for_each_time() -> None:
+    assert "p" in SCHEMA["properties"]["jobs"]["items"]["required"]
+
+
 # --- assembling ------------------------------------------------------------------------------
 
 
@@ -413,6 +417,9 @@ def test_experience(
         ("stipend of 15k", {"lo": 15000, "per": "month"}, (15000, None, "INR")),
         ("$50 per hour", {"lo": 50, "hi": 50, "cur": "USD", "per": "hour"}, (50, 50, "USD")),
         ("Pay: two lakh a year", {"lo": 200000, "per": "year"}, (200000, None, "INR")),
+        ("up to 9 LPA", {"lo": -1, "hi": 900000, "per": "year"}, (None, 900000, "INR")),
+        ("₹4,111,195.75 a year", {"lo": 4111196, "per": "year"}, (4111196, None, "INR")),
+        ("₹1.00 - ₹1.00", {"lo": 1, "hi": 1, "per": "year"}, (None, None, None)),
         ("6 LPA", {"lo": 6, "per": "year"}, (None, None, None)),
         ("6 LPA", {"lo": 700000, "per": "year"}, (None, None, None)),
         ("a team of 5000", {"lo": 5000, "per": "month"}, (None, None, None)),
@@ -427,6 +434,7 @@ def test_salary(
 
 def test_a_salary_quote_must_be_in_the_text() -> None:
     assert read(p={"quote": "Rs 6 LPA", "lo": 600000}).salary_min is None
+    assert read(p={"quote": ""}) == read()  # the answer for "states no pay"
 
 
 @pytest.mark.parametrize(
