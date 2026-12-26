@@ -93,33 +93,39 @@ Space Grotesk for titles, Inter for reading and labels, no monospace anywhere.
 
 ## The React app (`frontend/`)
 It has its own design since 2026-12-26, by the owner's wish: only the dark teal `#00695F` and Space Grotesk
-are shared with the pages above. The layout takes its cues from T3 Chat and T3 Code, not their identity.
-All values are in `frontend/src/styles/tokens.css`; these are the main ones.
+are shared with the pages above. NITT follows the layout of T3 Chat and the job list that of T3 Code, without
+their names, colours or artwork. All values are in `frontend/src/styles/tokens.css`; these are the main ones.
 
 | Role | Light | Dark |
 |---|---|---|
-| Ground (sidebar, top bar) | `#EEF1F1` | `#0C0F0F` |
-| Surface (the panel, sheets) | `#FFFFFF` | `#141817` |
-| Subtle (the job list, table heads) | `#F4F6F6` | `#1A1F1E` |
-| Selected | `#DDE8E6` | `#24302E` |
-| Hairline, field and box edge | `#E1E6E5`, `#7F8987` | `#262D2C`, `#66716F` |
-| Ink, secondary ink | `#17201F`, `#53605E` | `#E3E9E8`, `#9BA7A5` |
-| Primary (filled actions, with white text) | `#00695F` | `#00695F`, edge `#2B897E` |
+| Ground (sidebar, corner, top bar), its foot | `#DCEDEA`, `#C9E2DD` | `#0A1514`, `#050B0A` |
+| Surface (the panel, sheets) | `#F5FBFA` | `#12201E` |
+| Subtle (a question) | `#E6F2F0` | `#182927` |
+| Hairline, field and box edge | `#CFE3DF`, `#6D8B86` | `#21332F`, `#627D78` |
+| Ink, secondary ink | `#12403A`, `#40645E` | `#E4F1EE`, `#A0B8B3` |
+| Primary (filled actions, with white text) | `#00695F` | `#00695F`, edge `#1F8478` |
 | Accent (links, focus, small text) | `#00695F` | `#66C9BB` |
-| Accent container (set filters, citations, a question), its text | `#E3F0EE`, `#004D45` | `#17312E`, `#A3DED4` |
-| Error, its tint | `#B3261E`, `#FCEDEB` | `#F59A8C`, `#2F1D1B` |
+| Accent container (set filters, citations), its text | `#D3EAE6`, `#004D45` | `#173935`, `#A3DED4` |
+| Error, its tint | `#A8231B`, `#FBE9E6` | `#F59A8C`, `#2F1F1B` |
 
-- **Type**: Space Grotesk for the wordmark, the greeting and the titles of a page, job or notice; Inter elsewhere.
+- **Grain**: every surface has a cast of the teal and a visible grain: `grain.svg` on the ground, the softer
+  `grain-soft.svg` on the panel, where there is text to read.
+- **Type**: Space Grotesk for the wordmark, the greeting and the titles of a page, job or notice; Figtree
+  elsewhere, 16 px for what is read.
 - **Shell**: a sidebar with the page's main action (New chat, New search), the sections, the page's own list
-  or tools, sign out and theme. It narrows to icons. The panel beside it has a rounded corner. Under 1001 px
-  there is a top bar, and the sidebar is a drawer.
-- **NITT**: a centred column. A question is a bubble at the right, its answer plain text with numbered
-  citations, the sources as one list under it, and Copy answer. The question box floats at the foot; its
-  button stops an answer being written. Recent chats of the tab are in the sidebar. Notices are a pane at
-  the right from 1200 px and a sheet below; a notice opens as a sheet, from which it can be asked about.
-- **Jobs**: one search box, the filters in a row under it, then the list and the open job side by side. A
-  job's facts are a table of two columns where there is room. Under 1001 px a job opens as a sheet.
+  or tools, and sign out. Beside it a panel with a rounded corner, whose top right is cut out along a curve
+  for the theme and, on NITT, Notices. Under 1001 px there is a top bar, and the sidebar is a drawer.
+- **The narrow sidebar**: icons stay where they were and their words fade. The letters of the wordmark swing
+  down, turn over once and stand under each other (`.letter` in `base.css`). Nothing moves for those who
+  ask for less motion.
+- **NITT**: a centred column: a greeting, topics as pills and four questions for the chosen one. A question
+  is a bubble at the right, its answer plain text with numbered citations, its sources as lines under it.
+  The question box stands on the lower edge with a band around it. Recent chats of the tab are in the
+  sidebar and can be searched. Notices open as a pane at the right from 1200 px and as a sheet below.
+- **Jobs**: one search box, the filters as pills, then the list and the open job side by side. A row has the
+  company and the time, the title, then pay, place, experience and work mode, without boxes. Under 1001 px
+  a job opens as a sheet.
 - **Signing in**: one column: the promise, the form, what the site does. **Admin**: the states as tabs with
   their counts, over one list.
-- Controls are 32 px high, 42 px on phones and touch screens, with 8 px corners.
-- The theme follows the system until one is chosen in the sidebar; that choice is kept in the browser.
+- Controls are 34 px high, 42 px on phones and touch screens; buttons have 9 px corners, filters are pills.
+- The theme follows the system until one is chosen; that choice is kept in the browser.

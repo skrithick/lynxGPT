@@ -8,7 +8,7 @@ import { Icon, type IconName } from "./Icon.tsx";
 const THEMES: [Theme, string][] = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
 const COLLAPSED = "lynx-sidebar"; // set when the sidebar was last left narrow
 
-function ThemeMenu() {
+function ThemeMenu({ side }: { side: "top" | "bottom" }) {
   const theme = useTheme();
   return (
     <DropdownMenu.Root modal={false}>
@@ -17,7 +17,7 @@ function ThemeMenu() {
         <span className="word">Theme</span>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content className="menu" side="top" sideOffset={6} align="start" collisionPadding={8}>
+        <DropdownMenu.Content className="menu" side={side} sideOffset={6} align={side === "top" ? "start" : "end"} collisionPadding={8}>
           <DropdownMenu.RadioGroup value={theme} onValueChange={(v) => setTheme(v as Theme)}>
             {THEMES.map(([value, text]) => (
               <DropdownMenu.RadioItem key={value} value={value} className="menu-item">
@@ -55,10 +55,18 @@ interface Props {
   group?: ReactNode;
   /** Buttons that stand above the theme. */
   foot?: ReactNode;
-  /** Buttons of the bar that small screens have instead of the sidebar. */
+  /** Buttons at the top right: in the panel's corner, and in the bar of small screens. */
   bar?: ReactNode;
   children: ReactNode;
 }
+
+/** The wordmark as letters that can move on their own: see `.letter` in base.css. */
+const STANDING = (
+  <Link className="brand standing" href="/jobs/" aria-label="Lynx">
+    {[..."Lynx"].map((letter) => <span key={letter} className="letter" aria-hidden="true"><span>{letter}</span></span>)}
+    <i className="place" />
+  </Link>
+);
 
 /** The sidebar and the panel beside it; on small screens a bar, and the sidebar as a drawer. */
 export function Shell({ action, tools, group, foot, bar, children }: Props) {
@@ -99,7 +107,7 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
       <div className="group">{!collapsed && group}</div>
       <div className="tools">
         {foot}
-        <ThemeMenu />
+        {!wide && <ThemeMenu side="top" />}
       </div>
     </>
   );
@@ -109,7 +117,6 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
       {wide ? (
         <header className="sidebar">
           <div className="sidebar-head">
-            {brand}
             <button
               type="button"
               className="ghost icon-only"
@@ -119,6 +126,7 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
             >
               <Icon name="sidebar" />
             </button>
+            {STANDING}
           </div>
           {inside}
         </header>
@@ -151,7 +159,16 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
           <div className="bar-end">{bar}</div>
         </header>
       )}
-      <div className="panel">{children}</div>
+      <div className="stage">
+        <div className="panel">{children}</div>
+        {wide && (
+          <div className="corner">
+            <svg className="curve" aria-hidden="true"><path d="M0 10.5C14 10.5 17 18 21 29S28 47.5 44 47.5" /></svg>
+            {bar}
+            <ThemeMenu side="bottom" />
+          </div>
+        )}
+      </div>
     </div>
   );
 }

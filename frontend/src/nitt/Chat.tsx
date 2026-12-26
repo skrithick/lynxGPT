@@ -1,18 +1,38 @@
 import { type KeyboardEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { copy } from "../lib/clipboard.ts";
 import { Markdown } from "../lib/markdown.tsx";
-import { address, count, webUrl } from "../lib/text.ts";
+import { address, webUrl } from "../lib/text.ts";
 import type { Answer, Source } from "../lib/types.ts";
-import { Icon } from "../ui/Icon.tsx";
+import { Icon, type IconName } from "../ui/Icon.tsx";
 import { Tip } from "../ui/Tip.tsx";
 import { type Asked, STOPPED } from "./history.ts";
 import type { useChats } from "./useChats.ts";
 
-const STARTERS = [
-  "What are the latest notices?",
-  "When do the next exams start?",
-  "What are the hostel fees?",
-  "Which scholarships can I apply for?",
+const STARTERS: [name: string, icon: IconName, questions: string[]][] = [
+  ["Latest", "bell", [
+    "What are the latest notices?",
+    "When do the next exams start?",
+    "When does the January session begin?",
+    "Which scholarships can I apply for?",
+  ]],
+  ["Academics", "book", [
+    "How much attendance do I need to write the exams?",
+    "What happens if I miss an assessment because I was ill?",
+    "How many backlog credits can I have before the fifth semester?",
+    "What do I need for a B.Tech. Honours degree?",
+  ]],
+  ["Fees", "wallet", [
+    "What are the hostel fees?",
+    "What is the B.Tech. fee for this year?",
+    "Who gets part of the tuition fee waived?",
+    "How do I pay the mess fee?",
+  ]],
+  ["Campus", "home", [
+    "How many books can I borrow from the library?",
+    "By what time must first years be back in the hostel?",
+    "Who can stand in the students' council election?",
+    "How do I reach the institute hospital?",
+  ]],
 ];
 
 interface Props {
@@ -24,6 +44,7 @@ interface Props {
 
 export function Chat({ chats, draft, setDraft, box }: Props) {
   const { turns, asking, submit, stop } = chats;
+  const [topic, setTopic] = useState(0);
 
   function send(question: string) {
     if (!question || asking) return;
@@ -43,10 +64,17 @@ export function Chat({ chats, draft, setDraft, box }: Props) {
       <div className="thread">
         {turns.length === 0 ? (
           <div className="hello">
-            <h1>Ask about NIT Trichy</h1>
-            <p className="lead">Answers come from the institute's notices and website, and link to where they were found.</p>
+            <h1>What do you want to know about NITT?</h1>
+            <div className="topics" role="group" aria-label="Topics">
+              {STARTERS.map(([name, icon], i) => (
+                <button key={name} type="button" aria-pressed={i === topic} onClick={() => setTopic(i)}>
+                  <Icon name={icon} />
+                  {name}
+                </button>
+              ))}
+            </div>
             <ul className="starters" aria-label="Questions to start with">
-              {STARTERS.map((text) => (
+              {STARTERS[topic]![2].map((text) => (
                 <li key={text}>
                   <button type="button" onClick={() => send(text)}>{text}</button>
                 </li>
@@ -68,6 +96,7 @@ export function Chat({ chats, draft, setDraft, box }: Props) {
               send(draft.trim());
             }}
           >
+            <div className="composer-box">
             <label className="sr" htmlFor="question">Your question</label>
             <textarea
               ref={box}
@@ -102,6 +131,7 @@ export function Chat({ chats, draft, setDraft, box }: Props) {
                   <Icon name="send" />
                 </button>
               )}
+            </div>
             </div>
           </form>
         </div>
@@ -152,7 +182,6 @@ function Finished({ reply: { answer, sources } }: { reply: Answer }) {
         <div className="cited">
           <div className="cited-head">
             <h3>Sources</h3>
-            <p className="stats">{count(sources.length)} cited {sources.length === 1 ? "source" : "sources"}</p>
           </div>
           <ol className="sources" aria-label="Sources">
             {sources.map((source, i) => <li key={i}><SourceRow n={i + 1} source={source} /></li>)}

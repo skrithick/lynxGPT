@@ -1,49 +1,53 @@
-/* Every colour of the app, once: light first, dark second. Near-neutral greys with a slight green cast. */
+/* Every colour of the app, once: light first, dark second. Every surface has a cast of the teal. */
 :root {
   color-scheme: light dark;
 
-  --ground: light-dark(#eef1f1, #0c0f0f); /* the sidebar, and what lies under the panel */
-  --surface: light-dark(#ffffff, #141817); /* the panel: what is read and worked in */
-  --raised: light-dark(#ffffff, #1b2120); /* menus, the composer, the drawer */
-  --glass: light-dark(rgb(255 255 255 / 0.86), rgb(27 33 32 / 0.86)); /* the composer, over text */
-  --subtle: light-dark(#f4f6f6, #1a1f1e); /* badges, grouped rows, a list beside what is open */
-  --button: light-dark(#eaeeed, #232a29);
-  --button-hover: light-dark(#dfe5e4, #2d3534);
-  --hover: light-dark(#e9eeed, #1f2524);
-  --selected: light-dark(#dde8e6, #24302e);
-  --line: light-dark(#e1e6e5, #262d2c);
-  --line-strong: light-dark(#cbd3d1, #384140); /* menus, filters */
-  --edge: light-dark(#7f8987, #66716f); /* fields, boxes, switches: 3:1 against what is around them */
+  --ground: light-dark(#dcedea, #0a1514); /* the sidebar's top, the corner, what lies under the panel */
+  --ground-2: light-dark(#c9e2dd, #050b0a); /* the sidebar's foot */
+  --surface: light-dark(#f5fbfa, #12201e); /* the panel: what is read and worked in */
+  --raised: light-dark(#fbfefd, #192a28); /* menus, the drawer */
+  --glass: light-dark(rgb(251 254 253 / 0.88), rgb(27 45 43 / 0.82)); /* the question box, over text */
+  --ring: light-dark(rgb(0 105 95 / 0.11), rgb(102 201 187 / 0.08)); /* the band around it */
+  --subtle: light-dark(#e6f2f0, #182927); /* a question, grouped rows */
+  --button: light-dark(#dcecea, #1d312e);
+  --button-hover: light-dark(#cde3df, #263e3a);
+  --hover: light-dark(rgb(0 105 95 / 0.08), rgb(140 220 208 / 0.07));
+  --selected: light-dark(rgb(0 105 95 / 0.15), rgb(140 220 208 / 0.13));
+  --line: light-dark(#cfe3df, #21332f);
+  --line-strong: light-dark(#b3d1cb, #2f4743); /* menus, filters */
+  --edge: light-dark(#6d8b86, #627d78); /* fields, boxes, switches: 3:1 against what is around them */
 
-  --ink: light-dark(#17201f, #e3e9e8);
-  --ink-2: light-dark(#53605e, #9ba7a5);
+  --ink: light-dark(#12403a, #e4f1ee);
+  --ink-2: light-dark(#40645e, #a0b8b3);
 
   --primary: #00695f; /* the dark teal, filled, with white on it in both themes */
-  --primary-hover: light-dark(#00534b, #007a6e);
-  --primary-edge: light-dark(#00695f, #2b897e); /* sets it off from a dark ground */
+  --primary-hover: light-dark(#00574f, #007a6e);
+  --primary-edge: light-dark(#004d45, #1f8478);
   --on-primary: #ffffff;
   --accent: light-dark(#00695f, #66c9bb); /* links, focus, small text and marks */
-  --tint: light-dark(#e3f0ee, #17312e);
+  --tint: light-dark(#d3eae6, #173935);
   --on-tint: light-dark(#004d45, #a3ded4);
 
-  --error: light-dark(#b3261e, #f59a8c);
-  --error-tint: light-dark(#fcedeb, #2f1d1b);
+  --error: light-dark(#a8231b, #f59a8c);
+  --error-tint: light-dark(#fbe9e6, #2f1f1b);
 
   /* The letters that stand in for a company's logo. */
   --letters-0: light-dark(#00695f, #7ccfc2);
-  --letters-1: light-dark(#76591a, #d4b878);
+  --letters-1: light-dark(#6f5212, #d4b878);
   --letters-2: light-dark(#5b4a9a, #b5a8e8);
   --letters-3: light-dark(#9a3b22, #e09c85);
 
-  --veil: light-dark(rgb(9 20 19 / 0.32), rgb(0 0 0 / 0.6));
-  --shadow: 0 8px 28px light-dark(rgb(9 30 27 / 0.12), rgb(0 0 0 / 0.5));
-  --shadow-soft: 0 1px 2px light-dark(rgb(9 30 27 / 0.07), rgb(0 0 0 / 0.4));
+  --veil: light-dark(rgb(9 40 36 / 0.32), rgb(0 0 0 / 0.6));
+  --shadow: 0 8px 28px light-dark(rgb(9 60 52 / 0.14), rgb(0 0 0 / 0.5));
+  --grain: url("/grain.svg"); /* on the ground */
+  --grain-soft: url("/grain-soft.svg"); /* on the panel, under text */
 
   --title: "Space Grotesk", "Segoe UI", system-ui, sans-serif; /* the wordmark, greetings and main titles */
-  --body: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --body: "Figtree", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --ease: cubic-bezier(0.2, 0, 0, 1);
+  --spring: linear(0, 0.14 5%, 0.72 13%, 1.02 18%, 1.14 24%, 1.15 28%, 1.05 39%, 0.98 50%, 0.975 56%, 1 72%, 1);
 
-  --control: 32px; /* the height of buttons and fields */
+  --control: 34px; /* the height of buttons and fields */
   --gutter: 20px;
   --side: 0px; /* the width of the sidebar */
 }
@@ -51,7 +55,7 @@
 :root[data-theme="dark"] { color-scheme: dark; }
 
 @media (min-width: 1001px) {
-  :root { --side: 236px; }
+  :root { --side: 248px; }
   :root:has(.shell.collapsed) { --side: 56px; }
 }
 /* Fingers need more room than a mouse. */
@@ -65,8 +69,16 @@
   font-display: swap;
 }
 @font-face {
-  font-family: "Inter";
-  src: url("/fonts/inter.woff2") format("woff2");
-  font-weight: 400 700;
+  font-family: "Figtree";
+  src: url("/fonts/figtree.woff2") format("woff2");
+  font-weight: 300 900;
   font-display: swap;
+}
+/* Only for what the other file lacks, such as the rupee sign. */
+@font-face {
+  font-family: "Figtree";
+  src: url("/fonts/figtree-ext.woff2") format("woff2");
+  font-weight: 300 900;
+  font-display: swap;
+  unicode-range: U+0100-02FF, U+1E00-1EFF, U+20A0-20C0;
 }

@@ -367,22 +367,16 @@ function Row({ job, p, open, onOpen }: {
   return (
     // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions
     <li className={open ? "job open" : "job"} onClick={click}>
-      <Initials company={job.company} />
-      <div className="job-text">
-        <JobLink job={job} p={p} onOpen={onOpen} current={open} />
-        <p className="company">{job.company}</p>
-        <p className="where">
-          <span>{places(job)}</span>
-          <span className="when">{posted(job)}</span>
-        </p>
-        {(pay || level || mode) && (
-          <p className="meta">
-            {pay && <span className="pay">{pay}</span>}
-            {level && <span className="badge">{level}</span>}
-            {mode && <span className="badge">{mode}</span>}
-          </p>
-        )}
-      </div>
+      <p className="from">
+        <Initials company={job.company} />
+        <span className="company">{job.company}</span>
+        <span className="when">{posted(job)}</span>
+      </p>
+      <JobLink job={job} p={p} onOpen={onOpen} current={open} />
+      <p className="meta">
+        {pay && <span className="pay">{pay}</span>}
+        {[places(job), level, mode].filter(Boolean).map((fact, i) => <span key={i}>{fact}</span>)}
+      </p>
     </li>
   );
 }
@@ -393,8 +387,7 @@ function Placeholder() {
     <ul className="results waiting-rows" aria-hidden="true">
       {[0, 1, 2, 3, 4, 5].map((n) => (
         <li key={n} className="job">
-          <span className="initials" />
-          <div><i /><i /><i /></div>
+          <i /><i /><i />
         </li>
       ))}
     </ul>

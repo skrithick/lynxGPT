@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useMedia, WIDE } from "../lib/hooks.ts";
+import { useMedia } from "../lib/hooks.ts";
 import { count } from "../lib/text.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
@@ -18,9 +18,9 @@ export default function NittPage() {
   }, []);
   const chats = useChats();
   const notices = useNotices();
-  const wide = useMedia(WIDE);
   const roomy = useMedia(ROOMY);
-  const [beside, setBeside] = useState(true);
+  const [beside, setBeside] = useState(false);
+  const [find, setFind] = useState("");
   const [over, setOver] = useState(false);
   const [draft, setDraft] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
@@ -32,6 +32,10 @@ export default function NittPage() {
     area.style.height = "auto";
     area.style.height = `${Math.min(area.scrollHeight, 160)}px`;
   }, [draft]);
+
+  const words = find.trim().toLowerCase();
+  const found = chats.chats.filter(({ turns }) =>
+    turns.some((t) => `${t.question} ${t.reply?.answer ?? t.text}`.toLowerCase().includes(words)));
 
   const shown = roomy ? beside : over;
   const toggle = (
@@ -73,8 +77,19 @@ export default function NittPage() {
               <Icon name="trash" />
             </button>
           </div>
+          <div className="history-find">
+            <Icon name="search" />
+            <input
+              type="search"
+              aria-label="Search your chats"
+              placeholder="Search your chats"
+              autoComplete="off"
+              value={find}
+              onChange={(e) => setFind(e.target.value)}
+            />
+          </div>
           <ul>
-            {chats.chats.map((chat) => (
+            {found.map((chat) => (
               <li key={chat.id}>
                 <button
                   type="button"
@@ -87,18 +102,12 @@ export default function NittPage() {
               </li>
             ))}
           </ul>
-          <p>Kept in this tab only.</p>
+          <p>{found.length ? "Kept in this tab only." : "No chat has these words."}</p>
         </section>
       )}
     >
       <main className="hub">
         <div className="chat-column">
-          {wide && (
-            <div className="panel-head">
-              <p>{chats.turns[0]?.question ?? "New chat"}</p>
-              {toggle}
-            </div>
-          )}
           <Chat chats={chats} draft={draft} setDraft={setDraft} box={box} />
         </div>
         {roomy && beside && (
