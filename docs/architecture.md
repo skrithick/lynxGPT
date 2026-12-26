@@ -55,7 +55,7 @@ from nitt.app import build_nitt
 from nitt.routes import router as nitt_router
 
 # Without a database it still starts, so that /api/health can say what is missing.
-deps = build_deps(Settings(), database_optional=True)
+deps = build_deps(Settings(auth_email_domains=["nitt.edu"]), database_optional=True)
 nitt = build_nitt(deps)  # accounts and jobs are in the database of `deps`
 app = create_app(
     deps,
@@ -86,7 +86,8 @@ It only puts things together: no routes but the way from `/` to the first page, 
 so.
 
 Another app goes beside these: it shares `deps` and adds one entry to `mounts`. The account routes
-serve every app, so they are the library's (`lynxlib.accounts.routes`). NITT's routes ask for no login.
+serve every app, so they are the library's (`lynxlib.accounts.routes`). Only `@nitt.edu` emails have an
+account: `server.py` says so, not `.env`, so that no machine can forget it. NITT's routes ask for no login.
 Its tables may be in a database of their own ([nitt](nitt.md#data)).
 
 ## Inside an app

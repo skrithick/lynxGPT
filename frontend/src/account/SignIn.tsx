@@ -49,10 +49,10 @@ export function SignIn() {
           <h2>{creating ? "Create an account" : "Sign in"}</h2>
           {shown && <p className="alert" role="alert">{shown}</p>}
           <form className="login" onSubmit={submit}>
-            <label htmlFor="email">Email</label>
+            <label htmlFor="email">NITT email</label>
             {/* The page is this form, so the focus starts in it. */}
             {/* oxlint-disable-next-line jsx-a11y/no-autofocus */}
-            <input ref={email} id="email" type="email" required maxLength={254} autoComplete="email" spellCheck={false} autoFocus />
+            <input ref={email} id="email" type="email" required maxLength={254} autoComplete="email" placeholder="you@nitt.edu" spellCheck={false} autoFocus />
             <label htmlFor="password">Password</label>
             <input
               ref={password}

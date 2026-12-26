@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import { readEvents, type ServerEvent } from "./sse.ts";
-import type { SignedIn } from "./types.ts";
+import type { SignedIn, User } from "./types.ts";
 
 const TOKEN = "lynx-token";
 /** Where the NITT page keeps the chats of a tab. They go with the session: computers are shared. */
@@ -23,6 +23,8 @@ export interface Options {
   signal?: AbortSignal;
 }
 
+/** Whose session it is. Kept in memory only, with the token it belongs to. */
+let owner: { token: string; email: string } | null = null;
 /** Why the last session ended, for the sign-in form. */
 let ended = "";
 const watchers = new Set<() => void>();
@@ -36,6 +38,7 @@ function setToken(token: string | null, why = "") {
     localStorage.removeItem(TOKEN);
     sessionStorage.removeItem(CHATS);
   }
+  if (!token) owner = null;
   ended = why;
   changed();
 }
@@ -56,6 +59,8 @@ function subscribe(tell: () => void) {
 }
 
 export const useToken = () => useSyncExternalStore(subscribe, getToken);
+/** The email of the signed-in person, or "" while it is not known. */
+export const useEmail = () => useSyncExternalStore(subscribe, () => (owner && owner.token === getToken() ? owner.email : ""));
 export const useEnded = () => useSyncExternalStore(subscribe, () => ended);
 
 async function send(path: string, { method = "GET", body, signal }: Options = {}): Promise<Response> {
@@ -99,12 +104,27 @@ export async function* events(path: string, options?: Options): AsyncGenerator<S
 }
 
 export async function signIn(email: string, password: string, create: boolean): Promise<void> {
-  const { token } = await request<SignedIn>(`auth/${create ? "register" : "login"}`, {
+  const { token, user } = await request<SignedIn>(`auth/${create ? "register" : "login"}`, {
     method: "POST",
     body: { email, password },
     signal: AbortSignal.timeout(15_000),
   });
+  owner = { token, email: user.email };
   setToken(token);
+}
+
+/** Asks the server whose session this is, unless it is known: the page was loaded with a token. */
+export async function loadEmail(): Promise<void> {
+  const token = getToken();
+  if (!token || owner?.token === token) return;
+  try {
+    const { email } = await request<User>("auth/me", { signal: AbortSignal.timeout(15_000) });
+    if (token !== getToken()) return;
+    owner = { token, email };
+    changed();
+  } catch {
+    // the menu does without it, and asks again when it is opened
+  }
 }
 
 export function signOut(): void {

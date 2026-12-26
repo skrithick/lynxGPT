@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from lynxlib.core.config import BaseConfig
+from pydantic import Field
+
+from lynxlib.core.config import BaseConfig, CsvList
 
 
 class AccountSettings(BaseConfig):
     session_ttl_days: int = 30
+    # Only emails at exactly these domains have an account; empty: any.
+    auth_email_domains: CsvList = Field(default_factory=list)
     scrypt_n: int = 2**14  # password hashing cost, a power of two
     cache_auth_ttl_s: int = 300  # bearer token -> user; 0 = never cache
     # Rate limits: this many per window; 0 turns a limit off.

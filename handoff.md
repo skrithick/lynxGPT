@@ -32,6 +32,9 @@ account opens both. NITT works on its real data. Jobs works too, but needs its o
   `frontend/mock/jobs.ts` in the same commit: nothing else notices that they no longer agree.
 - The routes, tables and Python code of the Jobs app were not touched, and there is no new migration.
 
+- **Only `@nitt.edu` emails have an account** (`server.py`). Older accounts with another email stay in the
+  database, but cannot sign in. Whether the address is the person's own is not checked yet.
+
 ### Connect the Jobs database
 
 Whoever has the Jobs database sends its URL privately, never through git or an issue. Then, in `.env` on the

@@ -114,6 +114,11 @@ body.loading #progress { background: var(--accent); transform-origin: left; anim
 [data-radix-select-viewport] { scrollbar-width: thin; }
 .menu-item { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: max(30px, var(--control) - 2px); padding: 4px 8px; border-radius: 6px; font-size: 13px; line-height: 18px; cursor: pointer; user-select: none; }
 .menu-item:is([data-highlighted], [aria-selected="true"], :hover) { background: var(--selected); outline: none; }
+.account-menu { min-width: 200px; max-width: min(320px, 100vw - 16px); }
+.menu-who { padding: 6px 8px; color: var(--ink-2); font-size: 12px; line-height: 17px; }
+.menu-who strong { display: block; overflow-wrap: anywhere; color: var(--ink); font-size: 13px; font-weight: 600; line-height: 18px; }
+.menu-line { height: 1px; margin: 4px 0; background: var(--line); }
+.menu-item > .icon { width: 16px; height: 16px; color: var(--ink-2); }
 .menu-check { display: flex; color: var(--accent); }
 .menu-check .icon { width: 16px; height: 16px; }
 .tip { z-index: 30; max-width: 280px; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); box-shadow: var(--shadow); font-size: 12px; line-height: 17px; animation: pop 120ms var(--ease); }

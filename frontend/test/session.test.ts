@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ApiError, CHATS, events, request, signIn, signOut, useToken } from "../src/lib/session.ts";
+import { ApiError, CHATS, events, loadEmail, request, signIn, signOut, useEmail, useToken } from "../src/lib/session.ts";
 import { ask } from "../src/nitt/ask.ts";
 
 const TOKEN = "lynx-token";
@@ -20,7 +20,7 @@ afterEach(() => vi.unstubAllGlobals());
 const headers = (call = 0) => fetched.mock.calls[call]![1]!.headers as Record<string, string>;
 
 test("signing in keeps the token, and requests carry it", async () => {
-  fetched.mockResolvedValueOnce(json({ token: "t1", user: {} })).mockResolvedValueOnce(json([]));
+  fetched.mockResolvedValueOnce(json({ token: "t1", user: { email: "a@nitt.edu" } })).mockResolvedValueOnce(json([]));
   await signIn("a@nitt.edu", "secret-word", false);
   expect(fetched.mock.calls[0]![0]).toBe("/api/auth/login");
   expect(headers().Authorization).toBeUndefined();
@@ -106,4 +106,28 @@ test("asking tells the text so far, sends the last six turns, and gives the answ
 test("a stream without its answer is a failure", async () => {
   fetched.mockResolvedValue(stream(["text", { text: "a" }]));
   await expect(ask("q", [], new AbortController().signal, () => {})).rejects.toThrow("broke off");
+});
+
+test("the email comes with signing in, or is asked for once when the page is loaded again", async () => {
+  const seen = document.createElement("div");
+  const root = createRoot(seen);
+  flushSync(() => root.render(createElement(() => useEmail() || "nobody")));
+  const shows = (text: string) => vi.waitFor(() => expect(seen.textContent).toBe(text));
+  fetched.mockResolvedValueOnce(json({ token: "t1", user: { email: "a@nitt.edu" } }));
+  await signIn("a@nitt.edu", "secret-word", false);
+  await shows("a@nitt.edu");
+  await loadEmail();
+  expect(fetched).toHaveBeenCalledTimes(1);
+
+  localStorage.setItem(TOKEN, "t2"); // another session, whose owner this page does not know
+  fetched.mockResolvedValueOnce(json({ email: "b@nitt.edu" }));
+  await loadEmail();
+  await shows("b@nitt.edu");
+  await loadEmail();
+  expect(fetched).toHaveBeenCalledTimes(2);
+
+  fetched.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  signOut();
+  await shows("nobody");
+  flushSync(() => root.unmount());
 });

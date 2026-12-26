@@ -583,6 +583,7 @@ async def test_the_server_imports_without_a_database_or_a_key() -> None:
         deps = server.app.state.deps
         assert deps.settings.database_url == ""
         assert deps.settings.llm_api_keys == []
+        assert deps.settings.auth_email_domains == ["nitt.edu"]
         paths = server.app.openapi()["paths"]
         others = ("/api/auth/", "/api/jobs")
         assert {(p, *methods) for p, methods in paths.items() if not p.startswith(others)} == {

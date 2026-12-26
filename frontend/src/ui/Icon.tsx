@@ -1,5 +1,5 @@
 export type IconName =
-  | "bell" | "book" | "briefcase" | "check" | "chevron" | "close" | "external"
+  | "account" | "bell" | "book" | "briefcase" | "check" | "chevron" | "close" | "external"
   | "copy" | "filter" | "home" | "leave" | "left" | "link" | "menu" | "plus" | "right" | "search" | "send"
   | "settings" | "sidebar" | "stop" | "theme" | "trash" | "wallet";
 
