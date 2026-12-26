@@ -31,10 +31,20 @@ Do not buffer `/api/nitt/query/stream`, which streams. Behind such a proxy the b
 | Path | Holds |
 | --- | --- |
 | `src/lib/` | session and requests, the event stream, addresses, Markdown, theme |
-| `src/ui/` | rail, sheets, menus, boxes: Radix with our classes |
+| `src/ui/` | the shell (sidebar and panel), sheets, menus, boxes: Radix with our classes |
 | `src/jobs/`, `src/admin/`, `src/nitt/` | one page each |
 | `src/styles/tokens.css` | every colour, light and dark |
-| `public/` | fonts, icons, the grain, and the script that sets the theme before the first paint |
+| `public/` | fonts, icons, and the script that sets the theme before the first paint |
+
+## Kept in the browser
+
+| What | Where |
+| --- | --- |
+| the session token of Jobs, the chosen theme, whether the sidebar is narrow | `localStorage` |
+| the admin token; the last 20 NITT chats of the tab (`src/nitt/history.ts`) | `sessionStorage` |
+
+Questions to NITT are private and computers are shared: they are never put in `localStorage` or sent
+anywhere to be kept, and "Clear recent chats" in the sidebar removes them.
 
 Text from the API is data: it is rendered as text or through `src/lib/markdown.tsx`, never as HTML, and
 an address becomes a link only through `webUrl`.

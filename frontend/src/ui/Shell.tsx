@@ -1,0 +1,174 @@
+import { type ReactNode, useState } from "react";
+import { Dialog, DropdownMenu } from "radix-ui";
+import { useMedia, WIDE } from "../lib/hooks.ts";
+import { Link, usePath } from "../lib/router.ts";
+import { setTheme, type Theme, useTheme } from "../lib/theme.ts";
+import { Icon, type IconName } from "./Icon.tsx";
+
+const THEMES: [Theme, string][] = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
+const COLLAPSED = "lynx-sidebar"; // set when the sidebar was last left narrow
+
+function ThemeMenu() {
+  const theme = useTheme();
+  return (
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger className="tool" title="Theme">
+        <Icon name="theme" />
+        <span className="word">Theme</span>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content className="menu" side="top" sideOffset={6} align="start" collisionPadding={8}>
+          <DropdownMenu.RadioGroup value={theme} onValueChange={(v) => setTheme(v as Theme)}>
+            {THEMES.map(([value, text]) => (
+              <DropdownMenu.RadioItem key={value} value={value} className="menu-item">
+                {text}
+                <DropdownMenu.ItemIndicator className="menu-check">
+                  <Icon name="check" />
+                </DropdownMenu.ItemIndicator>
+              </DropdownMenu.RadioItem>
+            ))}
+          </DropdownMenu.RadioGroup>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+const SECTIONS: [href: string, name: string, icon: IconName][] = [
+  ["/jobs/", "Jobs", "briefcase"],
+  ["/nitt/", "NITT", "book"],
+];
+const ADMIN: (typeof SECTIONS)[number] = ["/jobs/admin/", "Admin", "settings"];
+
+interface Action {
+  icon: IconName;
+  label: string;
+  onClick: () => void;
+}
+
+interface Props {
+  /** The page's main way to start over, first in the sidebar. */
+  action?: Action;
+  /** The page's own buttons, under the sections. */
+  tools?: ReactNode;
+  /** A list of the page's own, which the narrow sidebar leaves out. */
+  group?: ReactNode;
+  /** Buttons that stand above the theme. */
+  foot?: ReactNode;
+  /** Buttons of the bar that small screens have instead of the sidebar. */
+  bar?: ReactNode;
+  children: ReactNode;
+}
+
+/** The sidebar and the panel beside it; on small screens a bar, and the sidebar as a drawer. */
+export function Shell({ action, tools, group, foot, bar, children }: Props) {
+  const wide = useMedia(WIDE);
+  const path = usePath();
+  const [drawer, setDrawer] = useState(false);
+  const [narrow, setNarrow] = useState(readCollapsed);
+  const collapsed = wide && narrow;
+
+  function collapse() {
+    try {
+      if (narrow) localStorage.removeItem(COLLAPSED);
+      else localStorage.setItem(COLLAPSED, "1");
+    } catch {
+      // storage is blocked: the choice lasts until the page is left
+    }
+    setNarrow(!narrow);
+  }
+
+  const brand = <Link className="brand" href="/jobs/">Lynx</Link>;
+  const inside = (
+    <>
+      {action && (
+        <button type="button" className="primary action" title={action.label} data-closes onClick={action.onClick}>
+          <Icon name={action.icon} />
+          <span className="word">{action.label}</span>
+        </button>
+      )}
+      <nav aria-label="Sections">
+        {(path === ADMIN[0] ? [...SECTIONS, ADMIN] : SECTIONS).map(([href, name, icon]) => (
+          <Link key={href} href={href} title={name} data-closes aria-current={path === href ? "page" : undefined}>
+            <Icon name={icon} />
+            <span className="word">{name}</span>
+          </Link>
+        ))}
+      </nav>
+      {tools && <div className="tools">{tools}</div>}
+      <div className="group">{!collapsed && group}</div>
+      <div className="tools">
+        {foot}
+        <ThemeMenu />
+      </div>
+    </>
+  );
+
+  return (
+    <div className={collapsed ? "shell collapsed" : "shell"}>
+      {wide ? (
+        <header className="sidebar">
+          <div className="sidebar-head">
+            {brand}
+            <button
+              type="button"
+              className="ghost icon-only"
+              aria-label={narrow ? "Expand sidebar" : "Collapse sidebar"}
+              title={narrow ? "Expand sidebar" : "Collapse sidebar"}
+              onClick={collapse}
+            >
+              <Icon name="sidebar" />
+            </button>
+          </div>
+          {inside}
+        </header>
+      ) : (
+        <header className="topbar">
+          <Dialog.Root open={drawer} onOpenChange={setDrawer}>
+            <Dialog.Trigger id="menu-button" className="ghost icon-only" aria-label="Menu">
+              <Icon name="menu" />
+            </Dialog.Trigger>
+            {brand}
+            <Dialog.Portal>
+              <Dialog.Overlay className="veil" />
+              <Dialog.Content
+                className="drawer sidebar"
+                aria-describedby={undefined}
+                // Anything that does something closes the drawer behind it.
+                onClick={(e) => (e.target as Element).closest("[data-closes]") && setDrawer(false)}
+              >
+                <div className="sidebar-head">
+                  <Dialog.Title className="sr">Menu</Dialog.Title>
+                  {brand}
+                  <Dialog.Close className="ghost icon-only" aria-label="Close menu">
+                    <Icon name="close" />
+                  </Dialog.Close>
+                </div>
+                {inside}
+              </Dialog.Content>
+            </Dialog.Portal>
+          </Dialog.Root>
+          <div className="bar-end">{bar}</div>
+        </header>
+      )}
+      <div className="panel">{children}</div>
+    </div>
+  );
+}
+
+function readCollapsed(): boolean {
+  try {
+    return localStorage.getItem(COLLAPSED) !== null;
+  } catch {
+    return false;
+  }
+}
+
+export function Tool({ icon, onClick, children }: { icon: IconName; onClick: () => void; children: string }) {
+  return (
+    <button type="button" className="tool" title={children} data-closes onClick={onClick}>
+      <Icon name={icon} />
+      <span className="word">{children}</span>
+    </button>
+  );
+}

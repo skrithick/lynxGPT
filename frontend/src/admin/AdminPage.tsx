@@ -5,7 +5,7 @@ import { isTimeout, showBusy } from "../lib/hooks.ts";
 import { ago, count, webUrl } from "../lib/text.ts";
 import type { FailedSite, FailedSites, SiteState } from "../lib/types.ts";
 import { Check } from "../ui/Check.tsx";
-import { Rail, Tool } from "../ui/Rail.tsx";
+import { Shell, Tool } from "../ui/Shell.tsx";
 import { admin, adminToken, forgetToken, keepToken, Refused } from "./api.ts";
 import "../styles/admin.css";
 
@@ -35,8 +35,7 @@ export default function AdminPage() {
   }
 
   return (
-    <>
-      <Rail>{token && <Tool icon="leave" end onClick={() => leave("")}>Forget token</Tool>}</Rail>
+    <Shell foot={token && <Tool icon="leave" onClick={() => leave("")}>Forget token</Tool>}>
       <main className="admin">
         <h1>Sites needing a scraper</h1>
         <p className="lead">
@@ -55,7 +54,7 @@ export default function AdminPage() {
           </>
         )}
       </main>
-    </>
+    </Shell>
   );
 }
 
@@ -67,7 +66,7 @@ function Login({ onToken }: { onToken: (token: string) => void }) {
     if (given) onToken(given);
   };
   return (
-    <form className="card token login" onSubmit={submit}>
+    <form className="framed token login" onSubmit={submit}>
       <h2>Admin sign-in</h2>
       <label htmlFor="token">Admin token</label>
       {/* oxlint-disable-next-line jsx-a11y/no-autofocus */}
@@ -188,9 +187,9 @@ function Board({ onRefused }: { onRefused: () => void }) {
       )}
       <Tabs.List ref={tabs} className="tabs" aria-label="Show sites by state">
         {(Object.keys(STATES) as SiteState[]).map((key) => (
-          <Tabs.Trigger key={key} value={key} className="tile" disabled={sending}>
-            <strong>{count(counts[key])}</strong>
+          <Tabs.Trigger key={key} value={key} className="tab" disabled={sending}>
             {STATES[key][0]}
+            <span className="badge">{count(counts[key])}</span>
           </Tabs.Trigger>
         ))}
       </Tabs.List>
@@ -250,7 +249,7 @@ function Board({ onRefused }: { onRefused: () => void }) {
         )}
         <p className="message" role="status">{message}</p>
         {sites.length > 0 && (
-          <ul className="card sites">
+          <ul className="framed sites">
             {sites.map((site) => (
               <Row
                 key={site.slug}
@@ -271,7 +270,7 @@ function Board({ onRefused }: { onRefused: () => void }) {
             ))}
           </ul>
         )}
-        {loaded && !sites.length && <p className="empty card">{STATES[state][1]}</p>}
+        {loaded && !sites.length && <p className="empty framed">{STATES[state][1]}</p>}
         {loaded && sites.length > 0 && loaded.total > sites.length && (
           <p className="stats rest">Showing {count(sites.length)} of {count(loaded.total)}.</p>
         )}

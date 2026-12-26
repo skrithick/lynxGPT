@@ -33,11 +33,6 @@ export function SignIn() {
       <div className="pitch">
         <h1>Jobs in India, straight from company career pages.</h1>
         <p className="lead">One search over the openings companies publish on their own sites. You apply there, not here.</p>
-        <ul>
-          <li><Icon name="search" />Search by title, company, skill or city</li>
-          <li><Icon name="filter" />Narrow it down by experience, pay and date</li>
-          <li><Icon name="bell" />Save a search as a tracker to hear about new jobs</li>
-        </ul>
       </div>
       <div className="signin">
         <h2>{creating ? "Create an account" : "Sign in"}</h2>
@@ -73,6 +68,11 @@ export function SignIn() {
           </button>
         </form>
       </div>
+      <ul className="points">
+        <li><Icon name="search" />Search by title, company, skill or city</li>
+        <li><Icon name="filter" />Narrow it down by experience, pay and date</li>
+        <li><Icon name="bell" />Save a search as a tracker to hear about new jobs</li>
+      </ul>
     </main>
   );
 }

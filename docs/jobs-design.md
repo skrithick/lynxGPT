@@ -92,23 +92,34 @@ Space Grotesk for titles, Inter for reading and labels, no monospace anywhere.
 | Button to progress | 240 ms, then the fill | label swap |
 
 ## The React app (`frontend/`)
-It keeps the layout, fonts and icons above, but no longer follows the Figma file closely, by the owner's
-decision of 2026-12-26: neutral greys after VS Code's themes, teal only as the accent, tighter spacing.
+It has its own design since 2026-12-26, by the owner's wish: only the dark teal `#00695F` and Space Grotesk
+are shared with the pages above. The layout takes its cues from T3 Chat and T3 Code, not their identity.
 All values are in `frontend/src/styles/tokens.css`; these are the main ones.
 
 | Role | Light | Dark |
 |---|---|---|
-| Canvas (rail, toolbar, lists; with a faint grain) | `#F8F8F8` | `#181818` |
-| Surface (an open job, answers, sheets) | `#FFFFFF` | `#1F1F1F` |
-| Subtle (tags, initials) | `#EBEBEB` | `#2D2D2D` |
-| Button | `#E9E9E9` | `#313131` |
-| Selected row or section | `#E6E6E6` | `#303032` |
-| Hairline, field border | `#E4E4E4`, `#CECECE` | `#2C2C2C`, `#3E3E3E` |
-| Ink, secondary ink | `#262626`, `#5F5F5F` | `#D6D6D6`, `#A0A0A0` |
-| Accent | `#00695F` | `#84D5C8` |
-| Accent container (set filters, citations), its text | `#E1F0ED`, `#00524A` | `#23383A`, `#A5E3D9` |
-| Error, its tint | `#B3261E`, `#FDEEEC` | `#F48771`, `#35221F` |
+| Ground (sidebar, top bar) | `#EEF1F1` | `#0C0F0F` |
+| Surface (the panel, sheets) | `#FFFFFF` | `#141817` |
+| Subtle (the job list, table heads) | `#F4F6F6` | `#1A1F1E` |
+| Selected | `#DDE8E6` | `#24302E` |
+| Hairline, field and box edge | `#E1E6E5`, `#7F8987` | `#262D2C`, `#66716F` |
+| Ink, secondary ink | `#17201F`, `#53605E` | `#E3E9E8`, `#9BA7A5` |
+| Primary (filled actions, with white text) | `#00695F` | `#00695F`, edge `#2B897E` |
+| Accent (links, focus, small text) | `#00695F` | `#66C9BB` |
+| Accent container (set filters, citations, a question), its text | `#E3F0EE`, `#004D45` | `#17312E`, `#A3DED4` |
+| Error, its tint | `#B3261E`, `#FCEDEB` | `#F59A8C`, `#2F1D1B` |
 
-- Space Grotesk only for the wordmark, page titles and the title of an open job or notice; Inter elsewhere.
-- There is no band. Controls are 32 px high, 42 px on phones and touch screens.
-- The theme follows the system until one is chosen in the rail; that choice is kept in the browser.
+- **Type**: Space Grotesk for the wordmark, the greeting and the titles of a page, job or notice; Inter elsewhere.
+- **Shell**: a sidebar with the page's main action (New chat, New search), the sections, the page's own list
+  or tools, sign out and theme. It narrows to icons. The panel beside it has a rounded corner. Under 1001 px
+  there is a top bar, and the sidebar is a drawer.
+- **NITT**: a centred column. A question is a bubble at the right, its answer plain text with numbered
+  citations, the sources as one list under it, and Copy answer. The question box floats at the foot; its
+  button stops an answer being written. Recent chats of the tab are in the sidebar. Notices are a pane at
+  the right from 1200 px and a sheet below; a notice opens as a sheet, from which it can be asked about.
+- **Jobs**: one search box, the filters in a row under it, then the list and the open job side by side. A
+  job's facts are a table of two columns where there is room. Under 1001 px a job opens as a sheet.
+- **Signing in**: one column: the promise, the form, what the site does. **Admin**: the states as tabs with
+  their counts, over one list.
+- Controls are 32 px high, 42 px on phones and touch screens, with 8 px corners.
+- The theme follows the system until one is chosen in the sidebar; that choice is kept in the browser.

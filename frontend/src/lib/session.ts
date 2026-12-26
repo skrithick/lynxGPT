@@ -5,6 +5,8 @@ import { readEvents, type ServerEvent } from "./sse.ts";
 import type { SignedIn } from "./types.ts";
 
 const TOKEN = "lynx-token";
+/** Where the NITT page keeps the chats of a tab. They go with the session: computers are shared. */
+export const CHATS = "lynx-nitt-chats";
 
 /** A refusal by the server; `status` tells it from a network that failed. */
 export class ApiError extends Error {
@@ -30,7 +32,10 @@ const getToken = () => localStorage.getItem(TOKEN);
 
 function setToken(token: string | null, why = "") {
   if (token) localStorage.setItem(TOKEN, token);
-  else localStorage.removeItem(TOKEN);
+  else {
+    localStorage.removeItem(TOKEN);
+    sessionStorage.removeItem(CHATS);
+  }
   ended = why;
   changed();
 }

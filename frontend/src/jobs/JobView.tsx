@@ -1,4 +1,5 @@
 import { type MouseEvent, type RefObject, useState } from "react";
+import { copy } from "../lib/clipboard.ts";
 import { plainClick } from "../lib/router.ts";
 import { count, webUrl } from "../lib/text.ts";
 import type { Job, JobDetail } from "../lib/types.ts";
@@ -150,23 +151,6 @@ export function JobLink({ job, p, onOpen, current }: {
       {job.title || "Untitled role"}
     </a>
   );
-}
-
-async function copy(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    // Plain http has no clipboard API. The box goes beside the button: a dialog keeps the focus.
-    const box = document.createElement("textarea");
-    box.className = "sr";
-    box.value = text;
-    (document.activeElement?.parentElement ?? document.body).append(box);
-    box.select();
-    const done = document.execCommand("copy");
-    box.remove();
-    return done;
-  }
 }
 
 export function JobFoot({ job, onCompany, onSay }: {

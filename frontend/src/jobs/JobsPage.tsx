@@ -6,9 +6,9 @@ import { signOut, useToken } from "../lib/session.ts";
 import { ago, count } from "../lib/text.ts";
 import type { Job, JobPage, Suggestion } from "../lib/types.ts";
 import { Icon } from "../ui/Icon.tsx";
-import { Rail, Tool } from "../ui/Rail.tsx";
 import { Select } from "../ui/Select.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
+import { Shell, Tool } from "../ui/Shell.tsx";
 import { useJob, useJobSearch, useStats } from "./data.ts";
 import { Filters } from "./Filters.tsx";
 import { experience, places, posted, salary, workMode } from "./format.ts";
@@ -29,10 +29,9 @@ export default function JobsPage() {
   }, []);
   // Keyed by the session, so that nothing of one person is left for the next.
   return token ? <Board key={token} /> : (
-    <>
-      <Rail />
+    <Shell>
       <SignIn />
-    </>
+    </Shell>
   );
 }
 
@@ -167,6 +166,15 @@ function Board() {
     });
   }
 
+  /** Every job again: no words, no filters, the usual order. */
+  function newSearch() {
+    typing.current = false;
+    if (location.search) navigate("/jobs/");
+    scrollTo({ top: 0 });
+    if (list.current) list.current.scrollTop = 0;
+    document.getElementById("q")?.focus();
+  }
+
   function turnTo(to: number) {
     flushSync(() =>
       go((next) => set(next, "offset", to > 1 && String((to - 1) * LIMIT)), { keepOffset: true }));
@@ -183,7 +191,7 @@ function Board() {
   const onKey = useLatest((e: KeyboardEvent) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || trackers) return;
     const target = e.target as Element;
-    if (target.closest("input, textarea, [role=combobox], .menu, .sheet.bottom")) return;
+    if (target.closest("input, textarea, [role=combobox], .menu, .sheet.bottom, .drawer")) return;
     const letter = e.key === "j" ? 1 : e.key === "k" ? -1 : 0;
     const arrow = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
     const all = links();
@@ -242,10 +250,11 @@ function Board() {
   return (
     <>
       <button type="button" className="skip" onClick={() => heading.current?.focus()}>Skip to results</button>
-      <Rail>
-        <Tool icon="bell" onClick={() => setTrackers("open")}>Trackers</Tool>
-        <Tool icon="leave" end onClick={signOut}>Sign out</Tool>
-      </Rail>
+      <Shell
+        action={{ icon: "plus", label: "New search", onClick: () => newSearch() }}
+        tools={<Tool icon="bell" onClick={() => setTrackers("open")}>Trackers</Tool>}
+        foot={<Tool icon="leave" onClick={signOut}>Sign out</Tool>}
+      >
       <main className="jobs">
         <div className="toolbar">
           <SearchBox
@@ -307,6 +316,7 @@ function Board() {
           {wide && !none && <section className="detail" aria-label="Job">{openId && pane}</section>}
         </div>
       </main>
+      </Shell>
       <p className="sr" role="status">{status}</p>
       <p className="sr" role="status">{said}</p>
       {!wide && (
@@ -358,7 +368,7 @@ function Row({ job, p, open, onOpen }: {
     // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-element-interactions
     <li className={open ? "job open" : "job"} onClick={click}>
       <Initials company={job.company} />
-      <div>
+      <div className="job-text">
         <JobLink job={job} p={p} onOpen={onOpen} current={open} />
         <p className="company">{job.company}</p>
         <p className="where">
@@ -368,8 +378,8 @@ function Row({ job, p, open, onOpen }: {
         {(pay || level || mode) && (
           <p className="meta">
             {pay && <span className="pay">{pay}</span>}
-            {level && <span className="tag">{level}</span>}
-            {mode && <span className="tag">{mode}</span>}
+            {level && <span className="badge">{level}</span>}
+            {mode && <span className="badge">{mode}</span>}
           </p>
         )}
       </div>

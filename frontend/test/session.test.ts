@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ApiError, events, request, signIn, signOut } from "../src/lib/session.ts";
+import { ApiError, CHATS, events, request, signIn, signOut } from "../src/lib/session.ts";
 import { ask } from "../src/nitt/ask.ts";
 
 const TOKEN = "lynx-token";
@@ -51,8 +51,10 @@ test("a late refusal of the last session leaves the new one alone", async () => 
 test("signing out forgets the token at once, and tells the server", () => {
   localStorage.setItem(TOKEN, "t1");
   fetched.mockRejectedValue(new TypeError("offline"));
+  sessionStorage.setItem(CHATS, "[]");
   signOut();
   expect(localStorage.getItem(TOKEN)).toBeNull();
+  expect(sessionStorage.getItem(CHATS)).toBeNull();
   expect(fetched.mock.calls[0]![0]).toBe("/api/auth/logout");
   expect(headers().Authorization).toBe("Bearer t1");
 });

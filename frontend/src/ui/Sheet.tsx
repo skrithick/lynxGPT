@@ -34,7 +34,11 @@ export function Sheet({ open, onClose, title, quiet, side = "side", focus, onClo
           }}
           onCloseAutoFocus={(e) => {
             e.preventDefault();
-            if (!onClosed?.() && before.current instanceof HTMLElement) before.current.focus();
+            if (onClosed?.()) return;
+            // What opened it may have gone, as a button of the drawer has: then the menu button.
+            const was = before.current;
+            const back = was?.isConnected && was !== document.body ? was : document.getElementById("menu-button");
+            if (back instanceof HTMLElement) back.focus();
           }}
         >
           <div className="sheet-bar">

@@ -119,7 +119,7 @@ function Panel({ p, onRun, top, save }: Pick<Props, "p" | "onRun"> & {
       {problem && <p className="alert" role="alert">{problem}</p>}
       <p className="message" role="status">{message}</p>
       {trackers && trackers.length > 0 && (
-        <ul className="card tracker-list">
+        <ul className="framed tracker-list">
           {trackers.map((tracker) => (
             <Row
               key={tracker.id}

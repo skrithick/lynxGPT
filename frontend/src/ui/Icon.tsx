@@ -1,6 +1,7 @@
 export type IconName =
-  | "arrow" | "bell" | "book" | "briefcase" | "check" | "chevron" | "close" | "external"
-  | "filter" | "leave" | "left" | "link" | "right" | "search" | "send" | "settings" | "theme";
+  | "bell" | "book" | "briefcase" | "check" | "chevron" | "close" | "external"
+  | "copy" | "filter" | "leave" | "left" | "link" | "menu" | "plus" | "right" | "search" | "send"
+  | "settings" | "sidebar" | "stop" | "theme" | "trash";
 
 export function Icon({ name }: { name: IconName }) {
   return (
