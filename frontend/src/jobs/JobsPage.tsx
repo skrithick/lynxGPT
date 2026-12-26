@@ -2,7 +2,6 @@ import { type MouseEvent, type RefObject, useEffect, useMemo, useRef, useState }
 import { flushSync } from "react-dom";
 import { useLatest, useMedia, WIDE } from "../lib/hooks.ts";
 import { navigate, useQuery } from "../lib/router.ts";
-import { signOut, useToken } from "../lib/session.ts";
 import { ago, count } from "../lib/text.ts";
 import type { Job, JobPage, Suggestion } from "../lib/types.ts";
 import { Icon } from "../ui/Icon.tsx";
@@ -15,25 +14,11 @@ import { experience, places, posted, salary, workMode } from "./format.ts";
 import { Initials, JobFoot, JobLink, JobView } from "./JobView.tsx";
 import { apiQuery, type Change, clearFilters, href, isFiltered, jobHref, LIMIT, set, toggle } from "./search.ts";
 import { SearchBox } from "./SearchBox.tsx";
-import { SignIn } from "./SignIn.tsx";
 import { Trackers } from "./Trackers.tsx";
 import "../styles/jobs.css";
 
 const HOME_TITLE = "Lynx Jobs: openings in India";
 const SORTS = [["newest", "Newest"], ["salary", "Highest pay"]] as const;
-
-export default function JobsPage() {
-  const token = useToken();
-  useEffect(() => {
-    document.title = HOME_TITLE;
-  }, []);
-  // Keyed by the session, so that nothing of one person is left for the next.
-  return token ? <Board key={token} /> : (
-    <Shell>
-      <SignIn />
-    </Shell>
-  );
-}
 
 const params = () => new URLSearchParams(location.search);
 const isWide = () => matchMedia(WIDE).matches;
@@ -44,7 +29,7 @@ interface GoOptions {
   fromInput?: boolean;
 }
 
-function Board() {
+export default function JobsPage() {
   const search = useQuery();
   const p = useMemo(() => new URLSearchParams(search), [search]);
   const wide = useMedia(WIDE);
@@ -253,7 +238,6 @@ function Board() {
       <Shell
         action={{ icon: "plus", label: "New search", onClick: () => newSearch() }}
         tools={<Tool icon="bell" onClick={() => setTrackers("open")}>Trackers</Tool>}
-        foot={<Tool icon="leave" onClick={signOut}>Sign out</Tool>}
       >
       <main className="jobs">
         <div className="toolbar">

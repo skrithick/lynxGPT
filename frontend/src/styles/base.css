@@ -130,6 +130,10 @@ body.loading #progress { background: var(--accent); transform-origin: left; anim
 .sidebar nav a[aria-current] { background: var(--selected); color: var(--ink); font-weight: 600; }
 .sidebar button.action { position: relative; flex: none; min-height: max(36px, var(--control)); font-size: 14px; }
 .action .icon { position: absolute; left: 8px; width: 18px; height: 18px; opacity: 0; }
+/* Theme and signing out: only their icons, beside the wordmark. */
+.sidebar .own { display: flex; gap: 0; margin-left: auto; }
+.sidebar .own .tool { justify-content: center; width: max(36px, var(--control)); padding: 0; }
+.own .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .group { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 
 .shell .panel { min-width: 0; background: var(--grain-soft) var(--surface); }
@@ -145,13 +149,12 @@ body.loading #progress { background: var(--accent); transform-origin: left; anim
   .stage { position: relative; min-width: 0; }
   .shell .panel { min-height: calc(100dvh - 10px); margin-top: 10px; border-top: 1px solid var(--line); border-left: 1px solid var(--line); border-radius: 12px 0 0; }
 
-  /* The panel's top right corner is cut out for a few buttons, along a soft curve. */
+  /* The panel's top right corner is cut out for the page's own buttons, along a soft curve. */
   .corner { position: absolute; z-index: 5; top: 0; right: 0; display: flex; align-items: center; gap: 2px; height: 48px; padding: 0 10px 0 2px; border-bottom: 1px solid var(--line); background: var(--grain) var(--ground); }
   .corner::before { content: ""; position: absolute; top: 0; right: 100%; width: 44px; height: 48px; background: var(--grain) var(--ground); clip-path: path("M0 0H44V48C28 48 25 40 21 29S14 10 0 10Z"); }
   .corner .curve { position: absolute; top: 0; right: 100%; width: 44px; height: 48px; fill: none; stroke: var(--line); }
-  .corner :is(.tool, .notices-toggle) { min-height: 34px; padding: 4px 9px; background: none; color: var(--ink-2); }
-  .corner :is(.tool, .notices-toggle):is(:hover, [aria-expanded="true"]) { background: var(--selected); color: var(--ink); }
-  .corner .tool .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .corner .notices-toggle { min-height: 34px; padding: 4px 9px; background: none; color: var(--ink-2); }
+  .corner .notices-toggle:is(:hover, [aria-expanded="true"]) { background: var(--selected); color: var(--ink); }
 
   /* The narrow sidebar: every icon stays where it was, and the words beside them fade. */
   .sidebar .word { white-space: nowrap; transition: opacity 160ms var(--ease); }
@@ -162,20 +165,25 @@ body.loading #progress { background: var(--accent); transform-origin: left; anim
   /* The wordmark lies beside the button. When the sidebar is narrow it stands under it on its side,
      read upwards. Each letter goes across, down and round at its own speed, one after the other. */
   .sidebar > .sidebar-head { flex: none; align-items: flex-start; height: 36px; transition: height 300ms var(--ease); }
-  .collapsed > .sidebar > .sidebar-head { height: 108px; }
+  .collapsed > .sidebar > .sidebar-head { height: 180px; }
   .sidebar > .sidebar-head .icon-only { z-index: 1; width: 36px; min-height: 36px; }
   .standing { z-index: 2; padding: 0; }
-  .standing .place { position: absolute; top: 12px; left: 84px; width: 80px; height: 32px; border-radius: 9px; }
+  .standing .place { position: absolute; top: 12px; left: 66px; width: 80px; height: 32px; border-radius: 9px; }
   .standing:focus-visible { outline: none; }
   .standing:focus-visible .place { outline: 2px solid var(--accent); }
   .letter { position: absolute; z-index: 2; top: 14px; left: 0; translate: var(--x) 0; transition: translate 300ms var(--ease); pointer-events: none; } /* `.place` is what is clicked */
   .letter > span { display: block; transition: translate 760ms var(--spring), rotate 760ms var(--spring); transition-delay: calc((3 - var(--i)) * 40ms); }
-  .letter:nth-of-type(1) { --i: 0; --x: 98.6px; --narrow-x: 20.8px; --down: 71px; }
-  .letter:nth-of-type(2) { --i: 1; --x: 110.1px; --narrow-x: 20px; --down: 58.7px; }
-  .letter:nth-of-type(3) { --i: 2; --x: 123.2px; --narrow-x: 20px; --down: 45.6px; }
-  .letter:nth-of-type(4) { --i: 3; --x: 136.3px; --narrow-x: 20px; --down: 32.5px; }
+  .letter:nth-of-type(1) { --i: 0; --x: 80.6px; --narrow-x: 20.8px; --down: 71px; }
+  .letter:nth-of-type(2) { --i: 1; --x: 92.1px; --narrow-x: 20px; --down: 58.7px; }
+  .letter:nth-of-type(3) { --i: 2; --x: 105.2px; --narrow-x: 20px; --down: 45.6px; }
+  .letter:nth-of-type(4) { --i: 3; --x: 118.3px; --narrow-x: 20px; --down: 32.5px; }
   .collapsed .letter { translate: var(--narrow-x) 0; }
   .collapsed .letter > span { translate: 0 var(--down); rotate: -90deg; transition-delay: calc(var(--i) * 50ms); }
+  /* They go under the wordmark with it. */
+  .sidebar .own .tool { position: absolute; z-index: 1; top: 10px; left: 0; translate: 166px 0; transition: translate 380ms var(--ease), background-color 120ms var(--ease); }
+  .sidebar .own .tool:nth-of-type(2) { translate: 202px 0; }
+  .collapsed .sidebar .own .tool { translate: 10px 104px; }
+  .collapsed .sidebar .own .tool:nth-of-type(2) { translate: 10px 142px; }
   .collapsed .standing .place { top: 48px; left: 10px; width: 36px; height: 62px; }
 }
 

@@ -1,4 +1,4 @@
-/* The jobs page and signing in. */
+/* The jobs page. */
 
 /* ---------- Search and filters ---------- */
 .toolbar { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px var(--gutter) 10px; border-bottom: 1px solid var(--line); }
@@ -112,7 +112,6 @@ button.skill:hover { border-color: var(--accent); background: var(--tint); color
   .split.none { grid-template-columns: minmax(0, 1fr); }
   .list { min-height: 0; overflow-y: auto; border-right: 1px solid var(--line); }
   .split.none .list { border-right: 0; }
-  .toolbar .search { margin-right: 84px; } /* clear of the panel's corner */
   .heading { position: sticky; top: 0; z-index: 2; }
   .job { scroll-margin-top: 48px; }
   .detail { display: flex; flex-direction: column; min-height: 0; }
@@ -138,17 +137,6 @@ button.skill:hover { border-color: var(--accent); background: var(--tint); color
   .fields { grid-template-columns: 1fr 1fr; }
   .fields > :is(h3, .wide) { grid-column: 1 / -1; }
 }
-
-/* ---------- Signing in: one column, the promise, the form, what it offers ---------- */
-.welcome { display: flex; flex-direction: column; justify-content: center; width: 100%; max-width: 440px; min-height: calc(100dvh - 53px); margin: 0 auto; padding: 36px var(--gutter); }
-.pitch h1 { font: 600 clamp(28px, 3.2vw, 36px)/1.14 var(--title); letter-spacing: -0.03em; text-wrap: balance; }
-.pitch .lead { margin-top: 12px; font-size: 15px; line-height: 23px; }
-.signin { margin-top: 28px; padding: 20px 22px 22px; border: 1px solid var(--line-strong); border-radius: 16px; background: var(--raised); }
-.signin .alert { margin-top: 12px; }
-.points { margin-top: 24px; }
-.points li { display: flex; align-items: center; gap: 12px; padding: 7px 4px; font-size: 13px; color: var(--ink-2); }
-.points .icon { color: var(--accent); }
-@media (min-width: 1001px) { .welcome { min-height: calc(100dvh - 11px); } }
 
 @media (max-width: 800px) {
   .quick { flex-wrap: nowrap; overflow-x: auto; margin-inline: calc(-1 * var(--gutter)); padding: 2px var(--gutter); scrollbar-width: none; }

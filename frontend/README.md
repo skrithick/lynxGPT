@@ -32,7 +32,8 @@ Do not buffer `/api/nitt/query/stream`, which streams. Behind such a proxy the b
 | --- | --- |
 | `src/lib/` | session and requests, the event stream, addresses, Markdown, theme |
 | `src/ui/` | the shell (sidebar and panel), sheets, menus, boxes: Radix with our classes |
-| `src/jobs/`, `src/admin/`, `src/nitt/` | one page each |
+| `src/account/` | signing in, which comes before every section: one account for all of Lynx |
+| `src/jobs/`, `src/admin/`, `src/nitt/` | one page each; the admin page has a token of its own |
 | `src/styles/tokens.css` | every colour, light and dark |
 | `public/` | fonts, icons, and the script that sets the theme before the first paint |
 

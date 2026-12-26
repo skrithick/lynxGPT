@@ -1,0 +1,14 @@
+/* Signing in to Lynx: one column, the promise, the form, what there is. */
+body:has(.welcome) { background: var(--grain-soft) var(--surface); }
+.gate-bar { display: flex; align-items: center; gap: 4px; padding: 10px; }
+.gate-bar .tool { width: 36px; min-height: 36px; padding: 0; background: none; color: var(--ink-2); }
+.gate-bar .tool:hover { background: var(--hover); color: var(--ink); }
+.gate-bar .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.welcome { display: flex; flex-direction: column; justify-content: center; width: 100%; max-width: 440px; min-height: calc(100dvh - 56px); margin: 0 auto; padding: 16px var(--gutter) 56px; }
+.pitch h1 { font: 600 clamp(28px, 3.2vw, 36px)/1.14 var(--title); letter-spacing: -0.03em; text-wrap: balance; }
+.pitch .lead { margin-top: 12px; font-size: 15px; line-height: 23px; }
+.signin { margin-top: 28px; padding: 20px 22px 22px; border: 1px solid var(--line-strong); border-radius: 16px; background: var(--raised); }
+.signin .alert { margin-top: 12px; }
+.points { margin-top: 24px; }
+.points li { display: flex; align-items: center; gap: 12px; padding: 7px 4px; font-size: 13px; color: var(--ink-2); }
+.points .icon { color: var(--accent); }

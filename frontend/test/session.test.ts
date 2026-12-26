@@ -1,5 +1,8 @@
+import { createElement } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ApiError, CHATS, events, request, signIn, signOut } from "../src/lib/session.ts";
+import { ApiError, CHATS, events, request, signIn, signOut, useToken } from "../src/lib/session.ts";
 import { ask } from "../src/nitt/ask.ts";
 
 const TOKEN = "lynx-token";
@@ -57,6 +60,18 @@ test("signing out forgets the token at once, and tells the server", () => {
   expect(sessionStorage.getItem(CHATS)).toBeNull();
   expect(fetched.mock.calls[0]![0]).toBe("/api/auth/logout");
   expect(headers().Authorization).toBe("Bearer t1");
+});
+
+test("signing out in another tab makes this one forget its chats", () => {
+  const root = createRoot(document.createElement("div"));
+  const Watch = () => useToken();
+  flushSync(() => root.render(createElement(Watch)));
+  sessionStorage.setItem(CHATS, "[]");
+  dispatchEvent(new StorageEvent("storage", { key: "lynx-theme" }));
+  expect(sessionStorage.getItem(CHATS)).toBe("[]");
+  dispatchEvent(new StorageEvent("storage", { key: TOKEN }));
+  expect(sessionStorage.getItem(CHATS)).toBeNull();
+  flushSync(() => root.unmount());
 });
 
 test("an empty answer is null", async () => {

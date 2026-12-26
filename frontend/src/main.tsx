@@ -1,7 +1,9 @@
 import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { Tooltip } from "radix-ui";
+import { SignIn } from "./account/SignIn.tsx";
 import { usePath } from "./lib/router.ts";
+import { useToken } from "./lib/session.ts";
 import "./styles/tokens.css";
 import "./styles/base.css";
 
@@ -11,8 +13,12 @@ const NittPage = lazy(() => import("./nitt/NittPage.tsx"));
 
 function App() {
   const path = usePath();
+  const token = useToken();
   if (path.startsWith("/jobs/admin")) return <AdminPage />;
-  return path.startsWith("/nitt") ? <NittPage /> : <JobsPage />;
+  // One account for all of Lynx: signing in comes before any section, and leads to the one asked for.
+  if (!token) return <SignIn />;
+  // Keyed by the session, so that nothing of one person is left for the next.
+  return path.startsWith("/nitt") ? <NittPage key={token} /> : <JobsPage key={token} />;
 }
 
 createRoot(document.getElementById("root")!).render(

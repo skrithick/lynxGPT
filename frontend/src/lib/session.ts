@@ -41,8 +41,12 @@ function setToken(token: string | null, why = "") {
 }
 
 function subscribe(tell: () => void) {
-  // Signing out in one tab signs out the others.
-  const stored = (e: StorageEvent) => (e.key === TOKEN || e.key === null) && tell();
+  // Signing out in one tab signs out the others, and each forgets its own chats.
+  const stored = (e: StorageEvent) => {
+    if (e.key !== TOKEN && e.key !== null) return;
+    sessionStorage.removeItem(CHATS);
+    tell();
+  };
   watchers.add(tell);
   addEventListener("storage", stored);
   return () => {

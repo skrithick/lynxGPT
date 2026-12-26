@@ -2,13 +2,14 @@ import { type ReactNode, useState } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { useMedia, WIDE } from "../lib/hooks.ts";
 import { Link, usePath } from "../lib/router.ts";
+import { signOut, useToken } from "../lib/session.ts";
 import { setTheme, type Theme, useTheme } from "../lib/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 
 const THEMES: [Theme, string][] = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
 const COLLAPSED = "lynx-sidebar"; // set when the sidebar was last left narrow
 
-function ThemeMenu({ side }: { side: "top" | "bottom" }) {
+export function ThemeMenu() {
   const theme = useTheme();
   return (
     <DropdownMenu.Root modal={false}>
@@ -17,7 +18,7 @@ function ThemeMenu({ side }: { side: "top" | "bottom" }) {
         <span className="word">Theme</span>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content className="menu" side={side} sideOffset={6} align={side === "top" ? "start" : "end"} collisionPadding={8}>
+        <DropdownMenu.Content className="menu" side="bottom" sideOffset={6} align="start" collisionPadding={8}>
           <DropdownMenu.RadioGroup value={theme} onValueChange={(v) => setTheme(v as Theme)}>
             {THEMES.map(([value, text]) => (
               <DropdownMenu.RadioItem key={value} value={value} className="menu-item">
@@ -53,7 +54,7 @@ interface Props {
   tools?: ReactNode;
   /** A list of the page's own, which the narrow sidebar leaves out. */
   group?: ReactNode;
-  /** Buttons that stand above the theme. */
+  /** Buttons at the foot. */
   foot?: ReactNode;
   /** Buttons at the top right: in the panel's corner, and in the bar of small screens. */
   bar?: ReactNode;
@@ -75,6 +76,14 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
   const [drawer, setDrawer] = useState(false);
   const [narrow, setNarrow] = useState(readCollapsed);
   const collapsed = wide && narrow;
+  const token = useToken();
+  /** At the top left on every page: they are about Lynx, not about a section. */
+  const own = (
+    <div className="own">
+      <ThemeMenu />
+      {token && <Tool icon="leave" onClick={signOut}>Sign out</Tool>}
+    </div>
+  );
 
   function collapse() {
     try {
@@ -105,10 +114,7 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
       </nav>
       {tools && <div className="tools">{tools}</div>}
       <div className="group">{!collapsed && group}</div>
-      <div className="tools">
-        {foot}
-        {!wide && <ThemeMenu side="top" />}
-      </div>
+      {foot && <div className="tools">{foot}</div>}
     </>
   );
 
@@ -127,6 +133,7 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
               <Icon name="sidebar" />
             </button>
             {STANDING}
+            {own}
           </div>
           {inside}
         </header>
@@ -148,6 +155,7 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
                 <div className="sidebar-head">
                   <Dialog.Title className="sr">Menu</Dialog.Title>
                   {brand}
+                  {own}
                   <Dialog.Close className="ghost icon-only" aria-label="Close menu">
                     <Icon name="close" />
                   </Dialog.Close>
@@ -161,11 +169,10 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
       )}
       <div className="stage">
         <div className="panel">{children}</div>
-        {wide && (
+        {wide && bar && (
           <div className="corner">
             <svg className="curve" aria-hidden="true"><path d="M0 10.5C14 10.5 17 18 21 29S28 47.5 44 47.5" /></svg>
             {bar}
-            <ThemeMenu side="bottom" />
           </div>
         )}
       </div>

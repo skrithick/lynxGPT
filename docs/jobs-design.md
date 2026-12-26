@@ -113,8 +113,9 @@ their names, colours or artwork. All values are in `frontend/src/styles/tokens.c
 - **Type**: Space Grotesk for the wordmark, the greeting and the titles of a page, job or notice; Figtree
   elsewhere, 16 px for what is read.
 - **Shell**: a sidebar with the page's main action (New chat, New search), the sections, the page's own list
-  or tools, and sign out. Beside it a panel with a rounded corner, whose top right is cut out along a curve
-  for the theme and, on NITT, Notices. Under 1001 px there is a top bar, and the sidebar is a drawer.
+  or tools; at its top, beside the wordmark, the theme and sign out. Beside it a panel with a rounded
+  corner, on NITT with its top right cut out along a curve for Notices. Under 1001 px there is a top bar,
+  and the sidebar is a drawer.
 - **The narrow sidebar**: icons stay where they were and their words fade. The letters of the wordmark swing
   down one after the other, until the word stands on its side, read upwards (`.letter` in `base.css`). Nothing moves for those who
   ask for less motion.
@@ -125,7 +126,8 @@ their names, colours or artwork. All values are in `frontend/src/styles/tokens.c
 - **Jobs**: one search box, the filters as pills, then the list and the open job side by side. A row has the
   company and the time, the title, then pay, place, experience and work mode, without boxes. Under 1001 px
   a job opens as a sheet.
-- **Signing in**: one column: the promise, the form, what the site does. **Admin**: the states as tabs with
+- **Signing in**: one page before all sections, for the one account of Lynx; it leads to the section asked
+  for. One column: the promise, the form, what there is. **Admin** (by its own token): the states as tabs with
   their counts, over one list.
 - Controls are 34 px high, 42 px on phones and touch screens; buttons have 9 px corners, filters are pills.
 - The theme follows the system until one is chosen; that choice is kept in the browser.
