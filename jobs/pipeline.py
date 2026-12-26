@@ -13,11 +13,14 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 
+from sqlalchemy import text
+
 from jobs.adapters import adapters
 from jobs.adapters._board import DetailBudget, detail_budget
 from jobs.browser import BrowserPool
 from jobs.executor import run_script
 from jobs.extract import FoundPlatform
+from jobs.formatter import count_waiting
 from jobs.generic import read_html
 from jobs.http import Servers, open_http
 from jobs.listing import Listing
@@ -28,13 +31,18 @@ from jobs.store import BoardResult, BoardState, load_known, save_results
 from lynxlib.core.clock import Clock
 from lynxlib.core.errors import LynxError
 from lynxlib.core.lanes import Lanes
+from lynxlib.core.log import get_logger
 from lynxlib.db import Database
 from lynxlib.db.batch import BatchWriter
 from lynxlib.fetch import AsyncFetcher, BlockedError
 from lynxlib.records.record import InvalidRecord
 from lynxlib.scripts.runtime import error_text
 
+log = get_logger("jobs.pipeline")
+
 CLAIM_SIZE = 300
+NEW_BOARD_TEXTS = 50  # what a board read for the first time is expected to bring; 44 on average
+LOOK_AGAIN_S = 10.0  # while there is no room for more boards
 # Boards read at a time from one platform, and from one group of servers (`http.py`). Some 20 such
 # groups have a slow pace each: more boards would only wait in line there, and keep other sites out.
 LANE_SIZE = 24
@@ -76,6 +84,7 @@ class RunSummary:
     updated: int = 0
     removed: int = 0
     lost: list[str] = field(default_factory=list)
+    held: str | None = None  # why boards were left for later: "waiting_texts" or "database_size"
 
     def count(self, r: BoardResult) -> None:
         self.boards[r.status] += 1
@@ -222,6 +231,20 @@ async def _read_api(board: BoardState, known: set[str], tools: Tools) -> Listing
         return await adapters()[board.platform].fetch(board.config, tools.http, known)
 
 
+async def why_held(
+    db: Database, settings: JobSettings, expected: int = 0
+) -> tuple[str | None, int]:
+    """Why no new board may be read now, if so, and for how many texts there is room."""
+    most, max_mb = settings.jobs_waiting_texts, settings.jobs_database_max_mb
+    if max_mb:
+        async with db.read() as s:
+            size = await s.scalar(text("SELECT pg_database_size(current_database()) / 1048576"))
+        if (size or 0) >= max_mb:
+            return "database_size", 0
+    room = most - expected - await count_waiting(db) if most else CLAIM_SIZE * NEW_BOARD_TEXTS
+    return (None, room) if room > 0 else ("waiting_texts", 0)
+
+
 async def scrape(
     db: Database,
     settings: JobSettings,
@@ -230,12 +253,19 @@ async def scrape(
     slugs: Sequence[str] = (),
     limit: int | None = None,
     on_saved: Callable[[BoardResult], None] | None = None,
+    wait: bool = False,
 ) -> RunSummary:
-    """Read every due board, or the named ones, and save the results as they come in."""
+    """Read every due board, or the named ones, and save the results as they come in.
+
+    When too many texts wait for the model the run ends early (`held`), or with `wait` goes on once
+    they are fewer. A database that is too large always ends it. Named boards are read regardless.
+    """
     summary = RunSummary()
+    new: set[str] = set()  # boards being read for the first time, whose texts are not counted yet
 
     def saved(r: BoardResult) -> None:
         summary.count(r)
+        new.discard(r.board.slug)
         if on_saved:
             on_saved(r)
 
@@ -254,16 +284,37 @@ async def scrape(
     )
     lanes = Lanes(read, writer.add, parallel=settings.jobs_boards_parallel)
 
+    async def fitting() -> int:
+        """How many more boards to take; waits while there is no room for one."""
+        held = None
+        while True:
+            unsaved = len(new.difference(writer.lost))
+            why, room = await why_held(db, settings, unsaved * NEW_BOARD_TEXTS)
+            if why is None:
+                return min(CLAIM_SIZE, max(1, room // NEW_BOARD_TEXTS))
+            if not unsaved and not (wait and why == "waiting_texts"):
+                summary.held = why
+                log.warning("scrape.held", "No more boards are read for now", reason=why)
+                return 0
+            if why != held:
+                log.info("scrape.waiting", "Waits before reading more boards", reason=why)
+            held = why
+            await asyncio.sleep(LOOK_AGAIN_S)
+
     async def claim() -> None:
         left = limit
         while left is None or left > 0:
             await lanes.has_room()
+            size = CLAIM_SIZE if slugs else await fitting()
+            if not size:
+                break
             now = clock.now()
-            size = CLAIM_SIZE if left is None else min(CLAIM_SIZE, left)
+            size = size if left is None else min(size, left)
             boards = await claim_boards(db, now, len(slugs) or size, slugs)
             if not boards:
                 break
             known = await load_known(db, [b.id for b in boards], now, settings)
+            new.update(b.slug for b in boards if b.last_good_count is None)
             for board in boards:
                 cluster = servers.note(board.platform, board.config, board.url)
                 lanes.put(

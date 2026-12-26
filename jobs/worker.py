@@ -21,6 +21,7 @@ log = get_logger("jobs.worker")
 
 SCRAPE_EVERY_S = 600.0
 FORMAT_EVERY_S = 120.0
+FORMAT_ROUND = 3000  # texts; new titles and places are read between rounds, some 20 minutes apart
 CLAUDE_EVERY_S = 60.0
 REST_S = 3600.0  # after a usage limit
 
@@ -28,21 +29,32 @@ REST_S = 3600.0  # after a usage limit
 async def work(deps: Deps, settings: JobSettings) -> None:
     """Run every step for ever, each beside the others."""
 
+    # Without the model no text would ever stop waiting.
+    limits = {} if deps.settings.llm_enabled else {"jobs_waiting_texts": 0}
+    scraping = settings.model_copy(update=limits)
+
     async def scrape_due() -> bool:
-        done = await scrape(deps.db, settings, deps.clock)
-        if done.boards:
+        done = await scrape(deps.db, scraping, deps.clock, wait=True)
+        if done.boards or done.held:  # a full database gets smaller only by this
             await prune(deps.db, settings, deps.clock.now())
             log.info("worker.scraped", "Scraped the due boards", **dict(done.boards))
         return False
 
     async def format_new() -> bool:
         parallel = slots(settings, deps.settings)
-        if (await label_new(deps.db, deps.llm, deps.clock, parallel=parallel)).stopped_by:
-            return True
-        done = await format_pending(
-            deps.db, deps.llm, settings, deps.clock, llm_settings=deps.settings
-        )
-        return done.stopped_by is not None
+        while True:
+            if (await label_new(deps.db, deps.llm, deps.clock, parallel=parallel)).stopped_by:
+                return True
+            done = await format_pending(
+                deps.db,
+                deps.llm,
+                settings,
+                deps.clock,
+                limit=FORMAT_ROUND,
+                llm_settings=deps.settings,
+            )
+            if done.stopped_by or not (done.done and done.pending):
+                return done.stopped_by is not None
 
     async def write_scrapers() -> bool:
         try:

@@ -26,7 +26,7 @@ Each is `uv run lynx jobs <command>`.
 | Command | Does |
 | --- | --- |
 | `worker` | everything, for ever: scrapes boards as they come due, formats new texts, asks Claude about the sites an admin sent, mails digests |
-| `scrape [--board SLUG]... [--limit N]` | one pass over the due (or named) boards |
+| `scrape [--board SLUG]... [--limit N]` | one pass over the due (or named) boards; ends early, with `held` saying why, when there is [no room for more](#room-in-the-database) |
 | `format [--limit N]` | has the model read new places, employers, titles and dates (all of them, whatever the limit), then new texts; stops when the day's model quota is used up |
 | `claude-list`, `claude-send`, `claude-run` | see and allow the sites that need a scraper, as on the admin page; ask Claude and take in its answers now |
 | `index [--rebuild]` | updates the search index now; the server does so every minute |
@@ -70,6 +70,19 @@ Each board is read in the cheapest way that works, and what worked is remembered
 - A list has 30 minutes. The texts have 90 minutes more, counted from the first job page.
 - Pages, replies and scripts are not trusted. Scripts run in a process of their own without secrets,
   on a time limit, and reach only their site. That is no OS sandbox: run the worker in its container.
+
+### Room in the database
+
+A raw text is dropped once the model has read it, but Postgres keeps its room for later texts and rarely gives it
+back. So the database gets as large as the most texts that ever waited at once. Two limits keep that small:
+
+- `JOBS_WAITING_TEXTS` (10,000): while that many wait for the model, the worker reads no more boards. It goes on
+  as they are formatted, so a load from nothing takes as long as its formatting. A few large boards at once can go
+  past it. It does not apply while `LLM_ENABLED` is false.
+- `JOBS_DATABASE_MAX_MB` (440): at this size no more boards are read, whatever the cause, and formatting goes on.
+  The free plan turns read-only at 500. This one does not end by itself: see [the table](#running-it-on-a-server) below.
+
+0 switches either off. Boards named with `--board` are always read. `lynx jobs status` says when scraping is held.
 
 ### Claude
 
@@ -209,7 +222,7 @@ things or to watch usage. Stop the worker first: it does every step by itself.
 | `stopped_by: handoff` | GitHub refused: the log says how. The token may have expired, or lack an access |
 | `no answer to issue ... in 24 hours` | look at the task's history on claude.ai: a used-up plan, or a trigger that is off. Then send the site again |
 | a board fails every day | `lynx jobs scrape --board SLUG` prints why |
-| the database nears 500 MB | lower `JOBS_REMOVED_KEEP_DAYS` or `JOBS_MAX_AGE_DAYS`, or drop boards |
+| `held: database_size`, or status warns of the size | lower `JOBS_REMOVED_KEEP_DAYS` or `JOBS_MAX_AGE_DAYS`, or drop boards |
 | odd search results | `lynx jobs index --rebuild` |
 
 ## Changing it

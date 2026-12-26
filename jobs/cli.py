@@ -126,6 +126,7 @@ async def _index(jobs: Jobs, args: argparse.Namespace) -> int:
 
 async def _status(jobs: Jobs, _: argparse.Namespace) -> int:
     from jobs import operations
+    from jobs.pipeline import why_held
 
     totals, last_day = await operations.status(jobs)
     for name, value in totals.items():
@@ -133,10 +134,14 @@ async def _status(jobs: Jobs, _: argparse.Namespace) -> int:
     print("last 24 hours:")
     for r in last_day:
         print(f"  {r['status']} {r['method']}: {r['boards']} boards, {r['found']} jobs")
-    if totals["database_mb"] >= operations.SIZE_WARN_MB:
+    held, _room = await why_held(jobs.deps.db, jobs.settings)
+    if held == "waiting_texts":
+        print("scraping waits: enough texts to format; it goes on as they are formatted")
+    elif held:
         print(
-            f"warning: the free Supabase plan ends at {operations.SIZE_LIMIT_MB} MB. Lower"
-            " JOBS_REMOVED_KEEP_DAYS or JOBS_MAX_AGE_DAYS, or upgrade.",
+            f"warning: scraping stopped at {jobs.settings.jobs_database_max_mb} MB"
+            f" (JOBS_DATABASE_MAX_MB); the free Supabase plan ends at {operations.SIZE_LIMIT_MB}."
+            " Lower JOBS_REMOVED_KEEP_DAYS or JOBS_MAX_AGE_DAYS, or upgrade.",
             file=sys.stderr,
         )
     return ExitCode.OK

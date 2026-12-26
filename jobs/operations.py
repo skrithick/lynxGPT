@@ -35,7 +35,6 @@ log = get_logger("jobs.operations")
 
 CHANGES_WAIT_S = 2.0  # a job is shown without its changes when the database takes longer
 SIZE_LIMIT_MB = 500  # Supabase's free plan turns read-only above this
-SIZE_WARN_MB = 420
 
 # --- serving --------------------------------------------------------------------------------------
 

@@ -3,26 +3,30 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 import jobs.pipeline as pipeline
+import jobs.worker as worker
 from jobs.adapters._board import detail_budget
 from jobs.claude_queue import list_sites
 from jobs.extract import FoundPlatform
+from jobs.formatter import FormatResult, count_waiting
 from jobs.listing import Listing
-from jobs.models import Job
+from jobs.models import Job, JobText
 from jobs.pipeline import Tools, read_board, scrape
 from jobs.registry import BoardRow, sync_boards
 from jobs.settings import JobSettings
 from jobs.store import BoardResult, BoardState
 from lynxlib.core.clock import FixedClock
-from lynxlib.db import Database
+from lynxlib.db import Base, Database, DbSettings
+from lynxlib.deps import Settings
 from lynxlib.fetch import BlockedError, HttpError
 from lynxlib.listing.reader import NoListing
 from lynxlib.scripts.models import ScrapeRun
@@ -243,3 +247,97 @@ async def test_a_run_can_be_limited_or_named(tiers: dict[str, Tier], db: Databas
     assert sum((await scrape(db, SETTINGS, FixedClock(NOW), limit=2)).boards.values()) == 2
     named = await scrape(db, SETTINGS, FixedClock(NOW), slugs=["b0", "b4"])
     assert sum(named.boards.values()) == 2
+
+
+def with_text(slug: str) -> Listing:
+    jobs = [
+        {"title": f"Cook {n}", "url": f"https://{slug}.com/{n}", "location": "Pune", "ats_id": n}
+        | {"description": f"Cooks dish {n} of {slug}. " * 20}
+        for n in range(2)
+    ]
+    return Listing(jobs)
+
+
+@pytest.fixture
+async def five_boards(
+    monkeypatch: pytest.MonkeyPatch, fresh_url: str, fresh: AsyncConnection
+) -> AsyncIterator[Database]:
+    """On a database of its own: a run saves and counts at the same time."""
+    await fresh.run_sync(Base.metadata.create_all)
+    db = Database.from_settings(DbSettings(_env_file=None, database_url=fresh_url))
+
+    async def api(board: BoardState, *_: object) -> Listing:
+        return with_text(board.slug)
+
+    monkeypatch.setattr(pipeline, "_read_api", api)
+    monkeypatch.setattr(pipeline, "LOOK_AGAIN_S", 0.01)
+    rows = [BoardRow(f"b{n}", f"B{n}", f"https://b{n}.com", "lever") for n in range(5)]
+    await sync_boards(db, rows)
+    yield db
+    await db.dispose()
+
+
+async def test_a_run_ends_when_enough_texts_wait_for_the_model(five_boards: Database) -> None:
+    full = SETTINGS.model_copy(update={"jobs_waiting_texts": 3})
+    done = await scrape(five_boards, full, FixedClock(NOW))
+    assert (sum(done.boards.values()), done.held) == (2, "waiting_texts")  # 2 texts, then 4
+    assert not (await scrape(five_boards, full, FixedClock(NOW))).boards
+    named = await scrape(five_boards, full, FixedClock(NOW), slugs=["b4"])
+    assert (sum(named.boards.values()), named.held) == (1, None)
+
+
+async def test_a_waiting_run_goes_on_as_texts_are_formatted(five_boards: Database) -> None:
+    full = SETTINGS.model_copy(update={"jobs_waiting_texts": 3})
+    most = 0
+
+    async def model() -> None:
+        nonlocal most
+        while True:
+            await asyncio.sleep(0.05)
+            most = max(most, await count_waiting(five_boards))
+            async with five_boards.session() as s, s.begin():
+                await s.execute(update(JobText).values(state="done", body=""))
+
+    formatting = asyncio.create_task(model())
+    async with asyncio.timeout(20):
+        done = await scrape(five_boards, full, FixedClock(NOW), wait=True)
+    formatting.cancel()
+    assert (sum(done.boards.values()), done.held) == (5, None)
+    assert most <= 4
+
+
+async def test_a_large_database_ends_even_a_waiting_run(five_boards: Database) -> None:
+    small = SETTINGS.model_copy(update={"jobs_database_max_mb": 1})
+    done = await scrape(five_boards, small, FixedClock(NOW), wait=True)
+    assert (sum(done.boards.values()), done.held) == (0, "database_size")
+
+
+async def test_the_worker_formats_in_rounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """New titles are read between rounds; a round that gets nowhere is not repeated at once."""
+    steps: dict[str, Callable[[], Awaitable[bool]]] = {}
+    order: list[object] = []
+    rounds = [FormatResult(done=9, pending=5), FormatResult(done=5), FormatResult(pending=5)]
+
+    async def repeat(
+        name: str, _s: float, step: Callable[[], Awaitable[bool]], **_: object
+    ) -> None:
+        steps[name] = step
+
+    async def label_new(*_: object, **_k: object) -> SimpleNamespace:
+        order.append("labels")
+        return SimpleNamespace(stopped_by=None)
+
+    async def format_pending(*_: object, limit: int, **_k: object) -> FormatResult:
+        order.append(limit)
+        return rounds.pop(0)
+
+    monkeypatch.setattr(worker, "repeat", repeat)
+    monkeypatch.setattr(worker, "label_new", label_new)
+    monkeypatch.setattr(worker, "format_pending", format_pending)
+    shared = Settings(_env_file=None, llm_enabled=True, email_enabled=False)
+    deps = cast(Any, SimpleNamespace(settings=shared, db=None, llm=None, clock=FixedClock(NOW)))
+    await worker.work(deps, SETTINGS)
+    assert not await steps["format"]()
+    assert order == ["labels", worker.FORMAT_ROUND] * 2
+    assert not await steps["format"]()
+    assert not rounds

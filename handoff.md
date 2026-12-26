@@ -234,11 +234,13 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
   dropped once it is formatted: the hash, the key points and the facts stay. Only a text without key
   points is kept. So a formatted text cannot be formatted again without its raw text; those of 2026-12-25 are in
   `data/backup/raw-texts-2026-12-25.db` on the machine that ran it, not in the repository.
-- On 2026-12-26 about 30,600 texts are formatted and 59,000 wait; the database has 416 MB. Postgres keeps long texts
-  apart, and the room they leave cannot hold key points, so it still grows, by about 1 MB for each 1,000 formatted: all
-  the rest should end near 465 MB of the free plan's 500. If it nears the limit, rebuild `job_texts` with no scrape or
-  formatting running. `VACUUM FULL` alone needs room for a copy; `data/backup/rebuild_job_texts.py` (not in the
-  repository) does it without, by emptying the waiting texts and putting them back from the backup.
+- A full load on 2026-12-26 (135,977 jobs, 88,781 texts) reached 473 MB: all raw texts were stored in 1.5 hours and
+  formatted over 10, and Postgres does not give the room of deleted texts back. Since then scraping waits while 10,000
+  texts wait for the model, and stops at 440 MB ("Room in the database" in `docs/jobs.md`). The worker also formats in
+  rounds of 3,000, as new titles were only read when a round began.
+- That database was brought to 315 MB by `data/backup/free_space.py` (not in the repository; stop the worker first): it
+  saves the waiting texts to a file, clears them, moves the few long key points out of the way, vacuums, and puts the texts
+  back. Without moving those nothing is freed: one value at the end of that area holds all of it.
 
 ## How it got here
 

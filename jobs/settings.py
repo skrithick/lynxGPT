@@ -27,6 +27,10 @@ class JobSettings(BaseConfig):
     jobs_detail_refresh_days: int = Field(14, ge=1)  # how often a known job's text is read again
     jobs_removed_keep_days: int = Field(30, ge=0)
     jobs_max_age_days: int = Field(365, ge=1)  # older postings are left out as stale
+    # Raw texts are large, and Postgres keeps the room of deleted ones for later texts. So no more
+    # boards are read while this many wait for the model, or once the database has this size.
+    jobs_waiting_texts: int = Field(10_000, ge=0)  # 0: no limit
+    jobs_database_max_mb: int = Field(440, ge=0)  # 0: no limit; formatting goes on above it
 
     # Claude, the last tier. A site that every other tier failed on waits for an admin to send it,
     # unless `jobs_claude_auto_send` does so at once.

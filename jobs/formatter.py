@@ -232,8 +232,7 @@ class _Run:
             for call in calls:
                 call.cancel()
             await asyncio.gather(*calls, return_exceptions=True)
-        async with self.db.read() as s:
-            self.result.pending = await s.scalar(_COUNT) or 0
+        self.result.pending = await count_waiting(self.db)
         log.info("jobs.formatted", "Formatting finished", **asdict(self.result))
         return self.result
 
@@ -343,6 +342,12 @@ class _Run:
                     raise
                 log.warning("jobs.format_write_retry", "Saving again", error=type(exc).__name__)
                 await asyncio.sleep(1.0)
+
+
+async def count_waiting(db: Database) -> int:
+    """The texts of listed jobs that the model has not read yet."""
+    async with db.read() as s:
+        return await s.scalar(_COUNT) or 0
 
 
 async def format_pending(
