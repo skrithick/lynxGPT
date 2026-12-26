@@ -7,7 +7,7 @@ import json
 import struct
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,7 +24,14 @@ from lynxlib.llm import LLMClient, Purpose
 from lynxlib.llm.client import OpenAIClient
 from lynxlib.llm.fake import FakeLLM, hashed_embedding
 from lynxlib.web.app import create_app
-from nitt.answers import PROMPT, in_present_terms, regulations_for, wants_recent_notices
+from nitt.answers import (
+    PROMPT,
+    in_present_terms,
+    regulations_for,
+    schedules_for,
+    wants_recent_notices,
+    wants_schedule,
+)
 from nitt.app import Nitt
 from nitt.models import Notice, SitePage
 from nitt.parse import notice_heading
@@ -601,3 +608,79 @@ def test_old_words_are_searched_in_the_present_ones(question: str, term: str) ->
 @pytest.mark.parametrize("question", ["library timings?", "Is there a written test for the PhD?"])
 def test_other_words_are_left_alone(question: str) -> None:
     assert in_present_terms(question) == question
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "When do the next exams start?",
+        "end sem dates?",
+        "When does the institute reopen?",
+        "How many days until the first assessment?",
+        "last date for late course registration, and when do classes end",
+    ],
+)
+def test_questions_about_dates_want_the_schedule(question: str) -> None:
+    assert wants_schedule(question)
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How many marks is the first assessment?",
+        "When does the library open?",
+        "What classes does CSE A have on Monday, and when do they start?",
+        "Who is the Dean?",
+    ],
+)
+def test_other_questions_do_not(question: str) -> None:
+    assert not wants_schedule(question)
+
+
+SCHEDULES = (
+    "Academic Schedule B.Tech. (II, IV) and B.Arch. (II) January 2027 Session",
+    "Academic Schedule B.Tech. (I) and B.Arch. (I) July 2026",
+    "Academic Schedule B.Sc. B.Ed. (II) January 2027 Session",
+    "Academic Schedule M.Tech., M.Arch., MA (II) and MCA (II) Jan Session 2027",
+    "Academic Schedule MBA (V Trimester) October 2026 session",
+)
+B_TECH, B_TECH_FIRST, B_SC, M_TECH, MBA = SCHEDULES
+
+
+@pytest.mark.parametrize(
+    ("question", "today", "found"),
+    [
+        ("next exams?", date(2026, 12, 26), {B_TECH, B_TECH_FIRST, M_TECH}),
+        ("next exams?", date(2027, 3, 1), {B_TECH, M_TECH}),
+        ("next exams?", date(2026, 11, 30), {B_TECH_FIRST}),
+        ("btech exams", date(2026, 12, 26), {B_TECH, B_TECH_FIRST}),
+        ("B.Sc. B.Ed. exams", date(2026, 12, 26), {B_SC}),
+        ("MBA exams", date(2026, 12, 26), {MBA}),
+        ("M.Tech and MBA exams", date(2026, 12, 26), {M_TECH, MBA}),
+        ("next exams?", date(2027, 9, 1), set()),
+    ],
+)
+async def test_the_schedules_of_the_present_sessions(
+    db: Database, question: str, today: date, found: set[str]
+) -> None:
+    nitt = nitt_of(db, FakeLLM())
+    old = "Academic Schedule B.Tech. (II, IV) and B.Arch. (II) January 2025 Session"
+    calendar = "Academic Calendar B.Tech. (II, IV) January 2027 Session"
+    for n, title in enumerate((*SCHEDULES, old, calendar)):
+        await add_page(nitt, n, title, "Dates.")
+    async with db.read() as s:
+        titles = await s.scalars(select(SitePage.title).where(schedules_for(question, today)))
+        assert set(titles) == found
+
+
+async def test_the_present_schedule_is_not_crowded_out(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm, rag_top_k=1)
+    question = "When do the next exams start?"
+    await add_page(nitt, 1, "Academic Calendar January 2025", question)
+    title = "Academic Schedule B.Tech. (II, IV) January 2027 Session"
+    await add_page(nitt, 2, title, "15.02.2027 First Assessment")
+    llm.push("15 February 2027 [1].")
+    await ask(nitt, question)
+    [call] = generations(llm)
+    assert "15.02.2027" in call.messages[1].content

@@ -209,6 +209,12 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
   NITT name a new edition otherwise, change `_REGULATIONS` and `_PROGRAMMES`.
   They are also searched for in their own words (`_RENAMED`): a retest is now a "compensation
   assessment". The notices, the regulations and the whole corpus are searched side by side.
+- A question about dates of the academic year (`wants_schedule`: exams, classes, vacations and so on)
+  also gets the Academic Schedules of the sessions from five months back to one ahead, side by side
+  with the others: up to four connections for such a question. They are told by the session and the
+  programme in their title (`schedules_for`); with no programme named, those of B.Tech. and M.Tech.
+  The Academic Calendars hold the same dates, but as grids whose text has lost its months. Should
+  NITT title its schedules otherwise, change `_SCHEDULED`.
 - The prompt asks for short answers, from the newest passage that applies, with nothing worked out by
   the model itself. An empty reply is asked for once more.
 - In a file of class timetables, `spell_out` (`nitt/timetables.py`) puts each class under a heading

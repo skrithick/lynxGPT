@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import re
-from datetime import timedelta
+from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, or_
+from sqlalchemy import ColumnElement, and_, or_
 
 from lynxlib.retrieval import Answerer, AnswerPrompt, Hit
 from nitt.app import Nitt
@@ -41,6 +41,16 @@ PROMPT = AnswerPrompt(
         "order, and say which session it is of. Never work classes out from slot letters. "
         "If there is no such line or it says not readable, name the timetable document and ask the "
         "user to open it. "
+        "Exams and cycle tests are called assessments: the first and second during a session, the "
+        "final at its end. The second cycle test, say, is the Second Assessment: answer with its "
+        "dates, and never that there is no such test. Supplementary examinations are only for "
+        "courses failed or missed. "
+        "Asked when something is or what comes next, compare the dates with today's: start with "
+        "the next one still to come, and leave out past ones unless asked for. Asked about exams "
+        "in general, give the next assessment first, then the final assessment, and the "
+        "supplementary examinations as such. Take dates from an Academic Schedule or a notice, "
+        "never from the grid of a calendar if its month is unclear. Where a newer notice "
+        "gives another date than the schedule, give the notice's and say that they differ. "
         'Passages starting with "Notice, issued <date>" are official NIT Trichy notices or '
         "circulars; refer to them by title, without that label. When asked for recent or latest "
         "notices, list them strictly newest first by date, each with its date."
@@ -89,6 +99,33 @@ _RENAMED = (
     (re.compile(r"\b(gap|drop) (year|semester)s?\b", re.I), "temporary break of study"),
     (re.compile(r"\barrears?\b", re.I), "backlog courses, supplementary examination"),
 )
+# And with dates: the schedules of all sessions say the same but for the dates, and the calendars
+# are grids whose text has lost its months. The present ones are told by the session in the title.
+SCHEDULE_HITS = 8  # a schedule is one chunk, or one and a short rest that must not take its place
+_SESSION_MONTHS = range(-5, 2)  # a session is announced a month ahead and lasts under six
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_WHEN = re.compile(
+    r"\b(when|dates?|deadline|start\w*|begin\w*|commence\w*|end|ends|over|next|upcoming|schedules?"
+    r"|calendar|how (long|many (days|weeks)))\b",
+    re.I,
+)
+_EVENT = re.compile(
+    r"\b(exam\w*|assessments?|(cycle |mid|end)[- ]?(tests?|sem\w*)|tests?|semesters?|sem|sessions?"
+    r"|trimesters?|class(es)?|vacations?|re-?open\w*|registration|revaluation|academic year"
+    r"|hall tickets?|academic (calendar|schedule))\b",
+    re.I,
+)
+# Asked about the classes of a day, the timetables answer.
+_TIMETABLE = re.compile(
+    r"\b(time ?table|slots?|(mon|tues|wednes|thurs|fri|satur|sun)days?)\b", re.I
+)
+# By how the schedules' titles begin the list of programmes they are for.
+_SCHEDULED = {
+    "B.Tech.": re.compile(r"\bB\.? ?(Tech|Arch)\b|\b(UG|under ?graduate)\b", re.I),
+    "B.Sc.": re.compile(r"\bB\.? ?(Sc|Ed)\b", re.I),
+    "M.Tech.": re.compile(r"\b(M\.? ?(Tech|Arch|Sc)|MCA|M\.?A|PG|post ?graduate)\b", re.I),
+    "MBA": re.compile(r"\bMBA\b|\btrimesters?\b", re.I),
+}
 _RECENCY = re.compile(
     r"\b(latest|recent(ly)?|new(est)?|current|upcoming|this (week|month)|today)\b", re.I
 )
@@ -123,6 +160,33 @@ def regulations_for(question: str) -> ColumnElement[bool]:
     )
 
 
+def wants_schedule(question: str) -> bool:
+    """Whether the question is about dates of the academic year."""
+    return bool(
+        _WHEN.search(question) and _EVENT.search(question) and not _TIMETABLE.search(question)
+    )
+
+
+def schedules_for(question: str, today: date) -> ColumnElement[bool]:
+    """The academic schedules of the sessions around `today`: of the programmes the question names,
+    or else of the largest ones."""
+    first = today.year * 12 + today.month - 1
+    sessions = "|".join(
+        f"{_MONTHS[month % 12]}[a-z]* +(session +)?{month // 12}"
+        for month in (first + n for n in _SESSION_MONTHS)
+    )
+    named = [name for name, pattern in _SCHEDULED.items() if pattern.search(question)]
+    return and_(
+        SitePage.title.regexp_match(sessions, "i"),
+        or_(
+            *(
+                SitePage.title.startswith(f"Academic Schedule {name}", autoescape=True)
+                for name in named or ["B.Tech.", "M.Tech."]
+            )
+        ),
+    )
+
+
 def build_answerer(nitt: Nitt) -> Answerer:
     """Answers from the notices and site pages, dated as in India."""
     deps = nitt.deps
@@ -132,8 +196,9 @@ def build_answerer(nitt: Nitt) -> Answerer:
             return await nitt.corpus.leading(
                 "notices", order_by=NEWEST_NOTICES, limit=RECENT_NOTICES
             )
-        since = deps.clock.now().replace(tzinfo=None) - timedelta(days=CURRENT_DAYS)
-        notices, rules = await deps.db.at_once(
+        now = deps.clock.now()
+        since = now.replace(tzinfo=None) - timedelta(days=CURRENT_DAYS)
+        searches = [
             nitt.corpus.search(
                 query,
                 top_k=CURRENT_HITS,
@@ -146,8 +211,19 @@ def build_answerer(nitt: Nitt) -> Answerer:
                 max_distance=REGULATION_DISTANCE,
                 among=("site_pages", regulations_for(query)),
             ),
-        )
-        return [*notices, *rules]
+        ]
+        if wants_schedule(query):
+            today = now.astimezone(TIMEZONE).date()
+            searches.append(
+                nitt.corpus.search(
+                    query,
+                    top_k=SCHEDULE_HITS,
+                    max_distance=2.0,  # few, and each holds all dates of its session
+                    among=("site_pages", schedules_for(query, today)),
+                )
+            )
+        found = await deps.db.at_once(*searches)
+        return [hit for hits in found for hit in hits]
 
     return Answerer(
         nitt.corpus,
