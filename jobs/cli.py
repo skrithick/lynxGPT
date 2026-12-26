@@ -31,7 +31,10 @@ async def _connect() -> AsyncIterator[Jobs]:
     from jobs.app import Jobs
     from lynxlib.deps import Settings, build_deps
 
-    async with build_deps(Settings()) as deps:
+    settings = Settings()
+    if settings.llm_alt_api_keys:  # the other key is for answers and may cost money
+        settings.llm_api_keys = []
+    async with build_deps(settings) as deps:
         yield Jobs(deps)
 
 

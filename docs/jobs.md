@@ -168,7 +168,8 @@ Postings are one job when the employer, clean title, text and place are all the 
 ### Formatting
 
 Up to 15 texts go in a call (`JOBS_LLM_BATCH_JOBS`), each once, and 12 calls run at a time
-(`JOBS_LLM_PARALLEL`). The model says which numbered block belongs under which
+(`JOBS_LLM_PARALLEL`). While `LLM_ALT_API_KEYS` is set, `lynx jobs` uses that key alone, never `LLM_API_KEYS`,
+which answers the questions of the NITT app and may cost money. The model says which numbered block belongs under which
 heading and names the facts; the code builds the text from the original words, and drops a salary
 or experience whose numbers are not in it. **A job is not shown before its text was read**, so after a
 scrape from nothing the pages fill up as the formatting goes. Jobs without any text are shown at once.

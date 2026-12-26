@@ -238,8 +238,9 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
 
 ### Sharing model keys with the Jobs app
 
-The Jobs app formats with `LLM_ALT_*`, but with `LLM_API_KEYS` too where its worker's `.env` has them, and a
-provider often counts a quota per model. It formats texts in bulk and can use up a daily quota, after which questions here fail with `llm_quota`. To
+While `LLM_ALT_API_KEYS` is set, `lynx jobs` uses only that key, and `LLM_API_KEYS` is this app's alone: one
+`.env` serves both. Without it the Jobs app formats with `LLM_API_KEYS` too, in bulk. A provider often counts
+a quota per model, and once a daily one is used up, questions here fail with `llm_quota`. To
 keep one for answers, list only other models in `LLM_MODELS`: the bulk work then uses those, while
 answers always come from `LLM_MODEL` and never wait for `LLM_KEY_RPM` or `LLM_KEY_TPM`.
 

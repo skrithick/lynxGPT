@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import partial
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 
 from jobs.app import Jobs
-from jobs.cli import register
+from jobs.cli import _connect, register
 from jobs.settings import JobSettings
 from lynxlib.cache import Cache
 from lynxlib.cli import run_cli
@@ -43,6 +44,28 @@ def run(db: Database, tmp_path: Path) -> Any:
         return await run_cli(["jobs", *line.split()], [partial(register, connect=connect)])
 
     return command
+
+
+@pytest.mark.parametrize(
+    ("alt", "left"),
+    [("second", []), ("", ["paid"])],
+    ids=["a key of its own", "only the shared key"],
+)
+async def test_the_key_for_answers_is_left_alone_when_jobs_has_its_own(
+    monkeypatch: pytest.MonkeyPatch, alt: str, left: list[str]
+) -> None:
+    for name, value in {
+        "LYNX_ENV_FILE": os.devnull,
+        "DATABASE_URL": "postgresql://nobody@localhost/none",  # never connected to
+        "LLM_API_KEYS": "paid",
+        "LLM_ALT_API_KEYS": alt,
+        "LLM_ALT_MODELS": "bulk",
+        "LLM_ALT_BASE_URL": "https://alt.invalid/v1",
+    }.items():
+        monkeypatch.setenv(name, value)
+    async with _connect() as jobs:
+        assert jobs.deps.settings.llm_api_keys == left
+        assert jobs.deps.llm.settings.llm_api_keys == left  # type: ignore[attr-defined]
 
 
 @pytest.mark.parametrize(

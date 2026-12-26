@@ -67,8 +67,8 @@ To know before starting:
 - Accounts made while `DATABASE_URL` was the NITT database stay there: those people sign up again.
 - `lynx nitt ...` uses `NITT_DATABASE_URL` where it is set, `lynx jobs ...` always `DATABASE_URL`.
 - **Model settings are shared.** NITT answers with `LLM_MODEL` (now DeepSeek through OpenRouter, held to
-  chosen hosts by `LLM_EXTRA_BODY`), which costs money. The Jobs worker formats with the same `LLM_*`
-  settings. So give the worker an `.env` of its own with the NVIDIA key only (`LLM_ALT_*`), or it formats on the paid key.
+  chosen hosts by `LLM_EXTRA_BODY`), which costs money. `lynx jobs` formats with the NVIDIA key
+  (`LLM_ALT_API_KEYS`) and leaves the paid one alone, so one `.env` serves both. Without an NVIDIA key it formats on the paid one.
   The server itself formats nothing.
 - NITT also needs `LLM_EMBED_API_KEYS` (Voyage AI) to search for a question.
 
