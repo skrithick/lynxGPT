@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
+from sqlalchemy import select
 
 from lynxlib.cache import Cache
 from lynxlib.core.clock import FixedClock
@@ -23,7 +24,7 @@ from lynxlib.llm import LLMClient, Purpose
 from lynxlib.llm.client import OpenAIClient
 from lynxlib.llm.fake import FakeLLM, hashed_embedding
 from lynxlib.web.app import create_app
-from nitt.answers import PROMPT, wants_recent_notices
+from nitt.answers import PROMPT, regulations_for, wants_recent_notices
 from nitt.app import Nitt
 from nitt.models import Notice, SitePage
 from nitt.parse import notice_heading
@@ -99,10 +100,12 @@ async def add_notice(
     return notice.id
 
 
-async def add_page(nitt: Nitt, number: int, title: str, text: str) -> int:
+async def add_page(
+    nitt: Nitt, number: int, title: str, text: str, *, path: str | None = None
+) -> int:
     async with nitt.deps.db.session() as s:
         page = SitePage(
-            url=f"https://www.nitt.edu/p/{number}",
+            url=f"https://www.nitt.edu{path or f'/p/{number}'}",
             title=title,
             content_type="html",
             snapshot_key=f"pages/{number}.html",
@@ -130,6 +133,7 @@ def test_the_wording_keeps_its_rules() -> None:
         "never cite one you didn't draw the answer from",
         "answer from the newest one that applies",
         "never add up or work out your own",
+        "say which year's regulations they are",
         "Never work classes out from slot letters",
         "strictly newest first by date",
     ):
@@ -513,3 +517,65 @@ async def test_streamed_questions_count_against_the_same_limit(db: Database) -> 
             for path in ("/query", "/query/stream")
         ]
     assert statuses == [200, 429]
+
+
+async def test_the_regulations_in_force_are_not_crowded_out(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm, rag_top_k=2)
+    question = "What attendance must a student have in each course?"
+    rules = "/home/academics/rules/"
+    for n, year in enumerate((2014, 2015, 2016)):
+        text = f"What attendance must a student have in each course? In {year} it was {year}."
+        await add_page(nitt, n, f"BTech {year}", text, path=f"{rules}BTech_Regulations_{year}.pdf")
+    newest = "Attendance a student must have in each course: 75 percent, by the present rules."
+    path = f"{rules}Regulations_B.Tech._2024.pdf"
+    await add_page(nitt, 9, "Regulations B.Tech. 2024", newest, path=path)
+    llm.push("75 percent [1].")
+    reply = await ask(nitt, question)
+    assert [s["title"] for s in reply.json()["sources"]] == ["Regulations B.Tech. 2024"]
+
+
+async def test_regulations_are_left_out_of_other_questions(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm, rag_top_k=1)
+    await add_page(nitt, 1, "Library", "Library opening hours are nine to five.")
+    path = "/home/academics/rules/Regulations_PG_2024.pdf"
+    await add_page(nitt, 2, "Regulations PG 2024", "Attendance of 75 percent is needed.", path=path)
+    llm.push("Nine to five [1].")
+    await ask(nitt, "What are the library opening hours?")
+    [call] = generations(llm)
+    assert "Attendance" not in call.messages[1].content
+
+
+EDITIONS = ("B.Tech._2024", "B.Arch._2025", "B.Sc.%20B.Ed._2024", "PG_2024")
+EDITIONS += ("M.S.%20(by%20Research)_2024", "Ph.D._2024")
+
+
+@pytest.mark.parametrize(
+    ("question", "found"),
+    [
+        ("My attendance in a B.Tech course is 68%", {"B.Tech._2024"}),
+        ("btech attendance", {"B.Tech._2024"}),
+        ("Honours in B. Tech?", {"B.Tech._2024"}),
+        ("attendance for M.Tech students", {"PG_2024"}),
+        ("mba and mca grades", {"PG_2024"}),
+        ("maximum duration of a PhD", {"Ph.D._2024"}),
+        ("M.S. (by Research) thesis", {"M.S.%20(by%20Research)_2024"}),
+        ("B.Sc. B.Ed. credits", {"B.Sc.%20B.Ed._2024"}),
+        ("B.Arch or B.Tech?", {"B.Arch._2025", "B.Tech._2024"}),
+        ("How is the S grade given? Ms. Rao asks", set(EDITIONS)),
+    ],
+)
+async def test_the_regulations_of_the_named_programme(
+    db: Database, question: str, found: set[str]
+) -> None:
+    nitt = nitt_of(db, FakeLLM())
+    start = "/home/academics/rules/Regulations_"
+    for n, edition in enumerate(EDITIONS):
+        await add_page(nitt, n, edition, "Rules.", path=f"{start}{edition}.pdf")
+    await add_page(
+        nitt, 9, "Old", "Rules.", path="/home/academics/rules/BTech_Regulations_2014.pdf"
+    )
+    async with db.read() as s:
+        titles = await s.scalars(select(SitePage.title).where(regulations_for(question)))
+        assert set(titles) == found

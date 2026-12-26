@@ -6,9 +6,11 @@ import re
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import ColumnElement, or_
+
 from lynxlib.retrieval import Answerer, AnswerPrompt, Hit
 from nitt.app import Nitt
-from nitt.models import Notice
+from nitt.models import Notice, SitePage
 
 PROMPT = AnswerPrompt(
     system=(
@@ -24,6 +26,8 @@ PROMPT = AnswerPrompt(
         "Cite nothing in that sentence, and do not describe the passages. "
         "Where passages of different dates or years cover the same thing, answer from the newest "
         "one that applies, and use older ones only if the question is about them. "
+        "For rules, that is the newest regulations of the student's own programme, unless a batch "
+        "or year is named; say which year's regulations they are. "
         "A document for a whole programme or for all students also answers a question about one "
         "branch or student: give what it says, and whom it is for. If the answer differs between "
         "programmes and the question names none, give each one found, B.Tech. first. "
@@ -54,6 +58,20 @@ CURRENT_DAYS = 90
 CURRENT_HITS = 3
 # Measured on 44 questions: notices on the matter are nearer than this, nearly all others are not.
 CURRENT_DISTANCE = 0.55
+# So it is with regulations: each batch keeps its own, and those of ten years say much the same. The
+# ones in force are named "Regulations_<programme>_<year>.pdf", and no older one is.
+_REGULATIONS = "/academics/rules/Regulations_"
+# By the <programme> of those names, how a question speaks of it.
+_PROGRAMMES = {
+    "B.Tech.": re.compile(r"\bB\.? ?Tech\b", re.I),
+    "B.Arch.": re.compile(r"\bB\.? ?Arch\b", re.I),
+    "B.Sc.": re.compile(r"\bB\.? ?(Sc|Ed)\b", re.I),
+    "PG_": re.compile(r"\b(M\.? ?(Tech|Arch|Sc)|MCA|MBA|M\.?A|PG|post ?graduate)\b", re.I),
+    "M.S.": re.compile(r"\bM\.?S\b"),
+    "Ph.D.": re.compile(r"\bPh\.? ?D\b", re.I),
+}
+REGULATION_HITS = 3
+REGULATION_DISTANCE = 0.6  # measured on 52 questions; the rule asked for was within it
 _RECENCY = re.compile(
     r"\b(latest|recent(ly)?|new(est)?|current|upcoming|this (week|month)|today)\b", re.I
 )
@@ -73,6 +91,15 @@ def wants_recent_notices(question: str) -> bool:
     return bool(_RECENCY.search(question) and _NOTICE.search(question))
 
 
+def regulations_for(question: str) -> ColumnElement[bool]:
+    """The regulations in force: of the programmes the question names, or else of all. Those of the
+    others say nearly the same, and would take the place of the right ones."""
+    named = [name for name, pattern in _PROGRAMMES.items() if pattern.search(question)]
+    return or_(
+        *(SitePage.url.contains(_REGULATIONS + name, autoescape=True) for name in named or [""])
+    )
+
+
 def build_answerer(nitt: Nitt) -> Answerer:
     """Answers from the notices and site pages, dated as in India."""
     deps = nitt.deps
@@ -83,12 +110,19 @@ def build_answerer(nitt: Nitt) -> Answerer:
                 "notices", order_by=NEWEST_NOTICES, limit=RECENT_NOTICES
             )
         since = deps.clock.now().replace(tzinfo=None) - timedelta(days=CURRENT_DAYS)
-        return await nitt.corpus.search(
+        notices = await nitt.corpus.search(
             query,
             top_k=CURRENT_HITS,
             max_distance=CURRENT_DISTANCE,
             among=("notices", Notice.published_at >= since),
         )
+        rules = await nitt.corpus.search(
+            query,
+            top_k=REGULATION_HITS,
+            max_distance=REGULATION_DISTANCE,
+            among=("site_pages", regulations_for(query)),
+        )
+        return [*notices, *rules]
 
     return Answerer(
         nitt.corpus,

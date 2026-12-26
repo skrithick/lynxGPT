@@ -202,7 +202,10 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
   compared: some that are built by JavaScript look alike before they are rendered.
 - A question about the latest notices also gets the opening of the 8 newest, by publication date.
   Any other also gets up to 3 passages on its matter from the notices of the last 90 days, ahead of
-  the search's own (`CURRENT_*` in `nitt/answers.py`): the old ones would crowd them out.
+  the search's own (`CURRENT_*` in `nitt/answers.py`): the old ones would crowd them out. For the
+  same reason it gets up to 3 from the regulations in force (`REGULATION*`), which are told from the
+  older ones by their file name, and only from those of the programme that the question names. Should
+  NITT name a new edition otherwise, change `_REGULATIONS` and `_PROGRAMMES`.
 - The prompt asks for short answers, from the newest passage that applies, with nothing worked out by
   the model itself. An empty reply is asked for once more.
 - In a file of class timetables, `spell_out` (`nitt/timetables.py`) puts each class under a heading
