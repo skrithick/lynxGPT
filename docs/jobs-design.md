@@ -116,7 +116,7 @@ their names, colours or artwork. All values are in `frontend/src/styles/tokens.c
   or tools, and sign out. Beside it a panel with a rounded corner, whose top right is cut out along a curve
   for the theme and, on NITT, Notices. Under 1001 px there is a top bar, and the sidebar is a drawer.
 - **The narrow sidebar**: icons stay where they were and their words fade. The letters of the wordmark swing
-  down, turn over once and stand under each other (`.letter` in `base.css`). Nothing moves for those who
+  down one after the other, until the word stands on its side, read upwards (`.letter` in `base.css`). Nothing moves for those who
   ask for less motion.
 - **NITT**: a centred column: a greeting, topics as pills and four questions for the chosen one. A question
   is a bubble at the right, its answer plain text with numbered citations, its sources as lines under it.
