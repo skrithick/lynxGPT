@@ -1,6 +1,6 @@
 import { ago, count, el, icon, markdown, webUrl } from "/ui/dom.js";
 import { request, signedIn, startSession } from "/ui/session.js";
-import { day, experience, label, places, posted, salary } from "./format.js";
+import { day, experience, label, PAY_STEPS, payText, places, posted, salary, sayPay, setPay } from "./format.js";
 import { closeTrackers, openTrackers } from "./trackers.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -10,7 +10,7 @@ const LIST_KEYS = [
   "city", "company", "category", "skills_all", "job_type", "work_mode",
   "level", "industry", "degree", "branch", "grad_year", "shift", "benefits",
 ];
-const SELECTS = ["exp", "min_salary", "posted_days", "cgpa", "closing_days"];
+const SELECTS = ["exp", "posted_days", "cgpa", "closing_days"];
 // Yes-or-no filters, with the one answer that is worth a box.
 const FLAGS = [
   ["salary_shown", "true", "Pay is shown"], ["relocation", "true", "Relocation help"],
@@ -19,7 +19,7 @@ const FLAGS = [
 ];
 // These have no control here; a shared link may carry them, so they show as chips.
 const LINK_KEYS = ["location", "remote", "experience_level", "country", "posted_after", "site"];
-const VALUE_KEYS = ["fresher", ...SELECTS, ...FLAGS.map(([key]) => key), ...LINK_KEYS];
+const VALUE_KEYS = ["fresher", "min_salary", ...SELECTS, ...FLAGS.map(([key]) => key), ...LINK_KEYS];
 const FACETS = [
   ["city", "Location"], ["work_mode", "Work mode"], ["job_type", "Job type"],
   ["level", "Level"], ["category", "Category"], ["industry", "Industry"], ["company", "Company"],
@@ -135,6 +135,10 @@ function render({ fromInput = false } = {}) {
     if (control.value !== value) control.value = value;
     if (id !== "sort") control.classList.toggle("selected", Boolean(value));
   }
+  const pay = p.get("min_salary") ?? "";
+  setPay($("#min_salary"), pay);
+  $("#pay span").textContent = pay ? payText(pay) : "Minimum pay";
+  $("#pay").classList.toggle("selected", Boolean(pay));
   renderChips(p);
   renderFacets();
   search();
@@ -409,6 +413,16 @@ $("#add-city").addEventListener("change", (e) => go((p) => toggle(p, "city", e.t
 for (const id of [...SELECTS, "sort"]) {
   $(`#${id}`).addEventListener("change", (e) => go((p) => set(p, id, e.target.value)));
 }
+
+$("#min_salary").addEventListener("input", (e) => sayPay(e.target, PAY_STEPS[e.target.value]));
+$("#min_salary").addEventListener("change", (e) => go((p) => set(p, "min_salary", PAY_STEPS[e.target.value])));
+$("#pay-menu").addEventListener("toggle", (e) => {
+  if (e.newState !== "open") return;
+  const at = $("#pay").getBoundingClientRect();
+  e.target.style.top = `${at.bottom + 6}px`;
+  e.target.style.left = `${Math.max(16, Math.min(at.left, innerWidth - e.target.offsetWidth - 16))}px`;
+  $("#min_salary").focus();
+});
 
 function showPopover(open, { focus = false } = {}) {
   popover.hidden = !open;

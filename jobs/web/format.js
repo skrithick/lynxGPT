@@ -22,6 +22,31 @@ function range(min, max, one) {
 
 const rupees = (text) => text.replace(/^(From |Up to )?/, "$1₹");
 
+/** Where the pay sliders stop, in rupees a year: close together where most pay is. "" is any pay. */
+export const PAY_STEPS = ["", ...[2, 3, 4, 5, 6, 8, 10, 12, 15, 18, 20, 25, 30, 40, 50, 75, 100].map((n) => String(n * 1e5))];
+
+/** "₹12 LPA or more" */
+export function payText(value) {
+  const pay = Number(value) || null;
+  return pay ? `${salary({ salary_min: pay, salary_max: pay })} or more` : "Any pay";
+}
+
+/** Says an amount beside its slider. */
+export function sayPay(slider, value) {
+  const [now, month] = slider.closest(".pay-slider").querySelectorAll("strong, .pay-now .stats");
+  now.textContent = payText(value);
+  month.textContent = Number(value)
+    ? `about ₹${(Math.round(value / 12e3) * 1000).toLocaleString("en-IN")} a month` : "";
+  slider.setAttribute("aria-valuetext", now.textContent);
+}
+
+/** Puts a slider at the step nearest to an amount: a shared link may carry any. */
+export function setPay(slider, value) {
+  const off = PAY_STEPS.map((step) => Math.abs(step - (Number(value) || 0)));
+  slider.value = off.indexOf(Math.min(...off));
+  sayPay(slider, value);
+}
+
 /** The server's salary_text when it sent one, otherwise the same from the numbers. */
 export function salary(job) {
   if (job?.salary_text) return String(job.salary_text);

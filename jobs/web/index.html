@@ -77,15 +77,15 @@
           <option value="8">8 years</option>
           <option value="12">12 years</option>
         </select>
-        <select id="min_salary" class="pill" aria-label="Minimum pay">
-          <option value="">Minimum pay</option>
-          <option value="300000">₹3 LPA</option>
-          <option value="600000">₹6 LPA</option>
-          <option value="1000000">₹10 LPA</option>
-          <option value="1500000">₹15 LPA</option>
-          <option value="2500000">₹25 LPA</option>
-          <option value="4000000">₹40 LPA</option>
-        </select>
+        <button type="button" id="pay" class="pill" popovertarget="pay-menu"><span>Minimum pay</span><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#chevron"/></svg></button>
+        <div id="pay-menu" popover role="dialog" aria-label="Minimum pay">
+          <div class="pay-slider">
+            <p class="pay-now"><strong></strong> <span class="stats"></span></p>
+            <input type="range" class="pay-range" id="min_salary" aria-label="Minimum pay" min="0" max="17" value="0">
+            <p class="pay-ends stats" aria-hidden="true"><span>Any</span><span>₹1 Cr</span></p>
+          </div>
+          <p class="stats">Jobs that don't state their pay in rupees are left out once you set this.</p>
+        </div>
         <select id="posted_days" class="pill" aria-label="Posted within">
           <option value="">Any date</option>
           <option value="1">Last 24 hours</option>
@@ -198,15 +198,11 @@
           </div>
           <div class="field">
             <label for="t-pay">Minimum pay</label>
-            <select id="t-pay" name="min_salary">
-              <option value="">Any</option>
-              <option value="300000">₹3 LPA</option>
-              <option value="600000">₹6 LPA</option>
-              <option value="1000000">₹10 LPA</option>
-              <option value="1500000">₹15 LPA</option>
-              <option value="2500000">₹25 LPA</option>
-              <option value="4000000">₹40 LPA</option>
-            </select>
+            <div class="pay-slider">
+              <p class="pay-now"><strong></strong> <span class="stats"></span></p>
+              <input type="range" class="pay-range" id="t-pay" name="min_salary" min="0" max="17" value="0">
+              <p class="pay-ends stats" aria-hidden="true"><span>Any</span><span>₹1 Cr</span></p>
+            </div>
           </div>
           <label class="check"><input type="checkbox" name="remote" role="switch"> <span>Remote only</span></label>
           <button type="submit" id="tracker-save" class="primary">Save tracker</button>

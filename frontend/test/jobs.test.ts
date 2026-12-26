@@ -1,7 +1,9 @@
 import { expect, test } from "vitest";
 import type { Tracker } from "../src/lib/types.ts";
 import { experience, places, posted, salary } from "../src/jobs/format.ts";
-import { apiQuery, chips, clearFilters, facetQuery, facetRows, isFiltered, jobHref, toggle } from "../src/jobs/search.ts";
+import {
+  apiQuery, chips, clearFilters, facetQuery, facetRows, isFiltered, jobHref, PAY_STEPS, payStep, payText, toggle,
+} from "../src/jobs/search.ts";
 import { blankForm, describe as inWords, formFrom, toFields, toSearch } from "../src/jobs/tracker.ts";
 
 const p = (text: string) => new URLSearchParams(text);
@@ -21,7 +23,7 @@ test("a filter's value goes on and off, also from a comma-separated link", () =>
 });
 
 test("clearing the filters keeps the words and the order", () => {
-  const search = p("q=java&sort=salary&city=Pune&exp=0&women=true&site=x&fresher=true");
+  const search = p("q=java&sort=salary&city=Pune&exp=0&min_salary=600000&women=true&site=x&fresher=true");
   expect(isFiltered(search)).toBe(true);
   clearFilters(search);
   expect(String(search)).toBe("q=java&sort=salary");
@@ -53,6 +55,15 @@ test("pay and experience in words", () => {
   expect(pay(5, 9, { salary_currency: "??" })).toBe("?? 5–9");
   expect(experience({ experience_min: 0, experience_max: 1 })).toBe("0–1 yrs");
   expect(experience({ experience_min: 3, experience_max: null })).toBe("3+ yrs");
+});
+
+test("the pay slider stands at the nearest step, and says the amount it was given", () => {
+  expect(PAY_STEPS.map(payStep)).toEqual(PAY_STEPS.map((_, i) => i));
+  expect(PAY_STEPS[payStep("700000")]).toBe("600000");
+  expect(payStep("99999999999")).toBe(PAY_STEPS.length - 1);
+  expect(payStep("x")).toBe(0);
+  expect(["", "x", "700000", "10000000"].map(payText)).toEqual(
+    ["Any pay", "Any pay", "₹7 LPA or more", "₹1 Cr or more"]);
 });
 
 test("the day a job was posted, and where it is, as the server gives them", () => {

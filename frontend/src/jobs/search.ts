@@ -1,7 +1,7 @@
 // The search in the address: its parameters, and what they are called.
 
 import type { Facets } from "../lib/types.ts";
-import { label } from "./format.ts";
+import { label, salary } from "./format.ts";
 
 export const LIMIT = 20;
 
@@ -13,10 +13,25 @@ export const LIST_KEYS = [
 
 type Options = readonly (readonly [value: string, text: string])[];
 
-const PAY: Options = [
-  ["300000", "₹3 LPA"], ["600000", "₹6 LPA"], ["1000000", "₹10 LPA"],
-  ["1500000", "₹15 LPA"], ["2500000", "₹25 LPA"], ["4000000", "₹40 LPA"],
+/** Where the pay slider stops, in rupees a year: close together where most pay is. "" is any pay. */
+export const PAY_STEPS: readonly string[] = [
+  "", ...[2, 3, 4, 5, 6, 8, 10, 12, 15, 18, 20, 25, 30, 40, 50, 75, 100].map((lakh) => String(lakh * 100_000)),
 ];
+
+/** The step nearest to an amount: a shared link may carry any. */
+export function payStep(value: string): number {
+  const off = PAY_STEPS.map((step) => Math.abs(Number(step) - (Number(value) || 0)));
+  return off.indexOf(Math.min(...off));
+}
+
+/** "₹12 LPA or more" */
+export function payText(value: string): string {
+  const pay = Number(value) || null;
+  const said = salary({
+    salary_text: null, salary_min: pay, salary_max: pay, salary_currency: "INR", salary_period: "year",
+  });
+  return said ? `${said} or more` : "Any pay";
+}
 
 /** Filters with one value, each a menu: its key, name, text while unset, and options. */
 export const SELECTS: readonly { key: string; name: string; unset: string; options: Options }[] = [
@@ -27,7 +42,6 @@ export const SELECTS: readonly { key: string; name: string; unset: string; optio
       ["5", "5 years"], ["8", "8 years"], ["12", "12 years"],
     ],
   },
-  { key: "min_salary", name: "Minimum pay", unset: "Minimum pay", options: PAY },
   {
     key: "posted_days", name: "Posted within", unset: "Any date",
     options: [
@@ -51,7 +65,6 @@ export const SELECTS: readonly { key: string; name: string; unset: string; optio
   },
 ];
 
-export const TRACKER_PAY = PAY;
 export const TRACKER_TYPES: Options = ["full_time", "part_time", "contract", "internship", "temporary"]
   .map((type) => [type, label(type)]);
 
@@ -77,7 +90,7 @@ export const FACETS = [
 ] as const;
 
 const FILTER_KEYS: readonly string[] = [
-  ...LIST_KEYS, "fresher", ...SELECTS.map(({ key }) => key), ...FLAGS.map(([key]) => key), ...LINK_KEYS,
+  ...LIST_KEYS, "fresher", "min_salary", ...SELECTS.map(({ key }) => key), ...FLAGS.map(([key]) => key), ...LINK_KEYS,
 ];
 
 const CHIP_NAMES: Record<string, string> = {

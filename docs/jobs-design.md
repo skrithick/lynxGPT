@@ -67,6 +67,9 @@ Space Grotesk for titles, Inter for reading and labels, no monospace anywhere.
 - **Search and filters**: the search field with its button, and below it a row of pills that wraps when it must:
   Freshers, Location, Experience, Minimum pay, Any date, CGPA, Closing, More filters. More filters has a group for each
   list (level, industry, degree and so on), and "Also" for the yes-or-no ones; a group without jobs is left out. A set one is filled. Chosen cities, companies and the like are chips below.
+- **Minimum pay**: its pill opens a slider, here, in the React app and in the tracker form. Its steps (`PAY_STEPS`)
+  are closer together where most pay is. The amount is said in LPA and by the month while the thumb moves; the search
+  runs when it is let go. The menu says that jobs without a stated pay in rupees are left out.
 - **Jobs**: the list on the left, the open job on the right; each scrolls on its own. The first job is
   open until one is chosen. Under 1001 px there is only the list, and a job opens as a side sheet.
 - **Job row**: company initials, title, company, places and date, then pay, and level and work mode as tags. The open

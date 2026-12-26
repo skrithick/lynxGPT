@@ -9,6 +9,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { Select } from "../ui/Select.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
 import { label } from "./format.ts";
+import { PayFilter } from "./PaySlider.tsx";
 import {
   type Change, chips, clearFilters, FACETS, facetRows, FLAGS, isFiltered, SELECTS, set, toggle,
 } from "./search.ts";
@@ -58,6 +59,10 @@ export function Filters({ p, facets, go, total, onTrack }: Props) {
               Freshers
             </Toggle.Root>
             <CitySelect chosen={cities} facets={facets} go={go} />
+            <PayFilter
+              value={p.get("min_salary") ?? ""}
+              onChange={(value) => go((next) => set(next, "min_salary", value))}
+            />
             {SELECTS.map(({ key, name, unset, options }) => (
               <Select
                 key={key}
