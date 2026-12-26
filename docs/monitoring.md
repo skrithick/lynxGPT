@@ -156,5 +156,5 @@ for are still written somewhere in the code.
 - The cost of a model call is what the provider reports. OpenRouter does; calls to a provider
   that does not, such as Voyage AI, count as tokens only.
 - What a process still had to send when it was killed is lost. One that ends normally sends it.
-- Nothing runs on a schedule yet, so a missed update of NITT is not noticed. "Last time each ran well" on the
-  dashboard shows it.
+- No alert says that NITT's notices are no longer updated, as when `lynx nitt worker` is not running. "Last time
+  each ran well" on the dashboard shows it.

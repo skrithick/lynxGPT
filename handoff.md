@@ -3,7 +3,14 @@
 State on 2026-12-26. It covers everything that the branch `jobs-app` added to `main`, and the fix after it. How things
 work is in `docs/`; this file says what changed, why, and what is still open.
 
-## Newest: monitoring for both apps (2026-12-26, night)
+## Newest: new notices by themselves (2026-12-27)
+
+- **`uv run lynx nitt worker`** looks for new notices every two hours: [how](docs/nitt.md#schedules). It runs on
+  someone's computer until Lynx is on a server, where it becomes a service of its own.
+- The `lynx nitt` commands now use `NITT_DATABASE_URL` alone, where it is set. Before, they wrote their token
+  counts to `DATABASE_URL`, which holds jobs and accounts.
+
+## Before that: monitoring for both apps (2026-12-26, night)
 
 - **NITT and Jobs can be watched on Logfire**, once its token is in `.env`: [set-up](docs/monitoring.md). Without
   it nothing is sent and nothing changes.

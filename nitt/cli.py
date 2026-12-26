@@ -28,11 +28,19 @@ _KEPT = "Stored conversions under converted/ are kept: they cost credits."
 
 @asynccontextmanager
 async def _connect() -> AsyncIterator[Nitt]:
-    """The app with the settings of the environment, closed at the end."""
+    """The app with the settings of the environment, closed at the end.
+
+    All of it is on NITT's own database if it has one, the counts of tokens too: no command needs
+    the accounts, and the other database belongs to another app.
+    """
     from lynxlib.deps import Settings, build_deps
     from nitt.app import build_nitt
+    from nitt.settings import NittSettings
 
-    async with build_deps(Settings()) as deps:
+    settings = Settings()
+    if own := NittSettings().nitt_database_url:
+        settings = settings.model_copy(update={"database_url": own})
+    async with build_deps(settings) as deps:
         nitt = build_nitt(deps)
         try:
             yield nitt
@@ -150,6 +158,13 @@ async def _reembed(nitt: Nitt, args: argparse.Namespace) -> int:
     return ExitCode.OK
 
 
+async def _worker(nitt: Nitt, _: argparse.Namespace) -> int:
+    from nitt.worker import work
+
+    await work(nitt)
+    return ExitCode.OK
+
+
 def _handler(command: Command, connect: Connect) -> Callable[[argparse.Namespace], Awaitable[int]]:
     async def handle(args: argparse.Namespace) -> int:
         from sqlalchemy.exc import SQLAlchemyError
@@ -198,6 +213,7 @@ def register(
         ("refresh", _refresh, "crawl, then ingest pages, then notices", True, True),
         ("flush", _flush, "delete the stored notices, pages and files", False, False),
         ("reembed", _reembed, "embed again what another model embedded", False, False),
+        ("worker", _worker, "keep looking for new notices, until stopped", False, False),
     ):
         parser = commands.add_parser(name, help=about, description=about)
         parser.set_defaults(handler=_handler(command, connect))

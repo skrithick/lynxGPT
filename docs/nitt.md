@@ -86,6 +86,7 @@ Each is `uv run lynx nitt <command>`, run from the repository.
 | `refresh` | `crawl`, then `ingest-site`, then `ingest-notices` | `--max-pages N`, `--redo-scans` |
 | `flush` | deletes the stored notices, pages and files | `--yes` |
 | `reembed` | embeds again what another model embedded | |
+| `worker` | looks for new notices now, then again and again, [until stopped](#schedules) | |
 
 - `--max-pages N`: at most N new pages (for a crawl: not in the sitemap; for an ingest: not in the
   database, and stored pages are not checked again). Notices are not limited. Without it a crawl
@@ -119,8 +120,13 @@ so old dead links alone can give 1.
 
 ### Schedules
 
-Run `ingest-notices` on its own and often, beside a daily or weekly plain `refresh`. In `refresh`
-the notices come last, so a failed crawl, a storage error or a slow site means none that day. An
+`uv run lynx nitt worker` keeps the notices up to date for as long as it runs: it looks at once, then every
+`NITT_NOTICES_EVERY_MINUTES` (default 120, at least 10), and half an hour after a failure. Run exactly one, beside the
+server; Ctrl+C stops it. It stands still while the computer sleeps. In Docker it is a service of its own, with
+the command `lynx nitt worker` and the same `.env`; `docker-compose.yml` does not have it yet.
+
+It does the notices only. Run a plain `refresh` by hand or by a timer, weekly say, for the site's pages. In
+`refresh` the notices come last, so a failed crawl, a storage error or a slow site means none that day. An
 update that starts while another one runs is refused (exit 1) and waits for its next turn.
 
 ## What an update does
@@ -270,10 +276,11 @@ Questions, answer times, tokens, updates and errors can be seen on a dashboard: 
 ## Data
 
 `NITT_DATABASE_URL` puts this app's tables in a database of their own; empty, they are in
-`DATABASE_URL`. The free plan's 500 MB do not hold both apps. For the server and the commands alike:
+`DATABASE_URL`. The free plan's 500 MB do not hold both apps.
 
-- Accounts, sessions, trackers, jobs and the record of model usage are in `DATABASE_URL`: one
+- The server keeps accounts, sessions, trackers, jobs and the record of model usage in `DATABASE_URL`: one
   account serves all of Lynx, and trackers belong to accounts.
+- The `lynx nitt` commands use `NITT_DATABASE_URL` for everything, their record of model usage included.
 - Create or update the tables of each: `lynx db upgrade` works on `DATABASE_URL`, and
   `uv run alembic -x url=<the other URL> upgrade head` on the other. Each gets the tables of both
   apps, and those it does not need stay empty.
