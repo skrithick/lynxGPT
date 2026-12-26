@@ -16,6 +16,10 @@ from nitt.models import Notice, SitePage
 from nitt.rules import SITE_DOMAINS
 from nitt.settings import NittSettings
 
+# Measured on 24,000 chunks and 43 questions: at the default of 40 the index missed the nearest
+# chunk for 8 of them, at 400 for none, in about the same time.
+SEARCH_WIDTH = 400
+
 
 def _same_pdf(
     hash_: InstrumentedAttribute[str], is_pdf: ColumnElement[bool]
@@ -59,6 +63,7 @@ class Nitt:
                 ),
             },
             settings=deps.settings,
+            search_width=SEARCH_WIDTH,
         )
         self._fetcher = fetcher
         self._converter = converter

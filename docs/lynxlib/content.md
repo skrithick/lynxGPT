@@ -244,6 +244,9 @@ async def ask(deps: Deps, question: str) -> Answer:
   `corpus.replace(s, source, item_id, [])`.
 - Every write raises the corpus's version, and cached answers are keyed by it: no manual
   invalidation.
+- The vector index is approximate. From some ten thousand chunks on, above all with many that are
+  nearly alike (long lists), it can miss the nearest one. Pass `Corpus(search_width=400)` (1 to
+  1000, server's default 40) to have it look further, and measure against a search without it.
 - One document at several addresses would fill an answer with copies. Give `Source` a `same`
   expression (such as a hash of the content; NULL: a copy of nothing): items of equal value, of any
   source, then give each passage once, credited to the copy that comes first. All stay stored.

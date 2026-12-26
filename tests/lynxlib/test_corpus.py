@@ -14,7 +14,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from pydantic import ValidationError
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, event, func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -515,6 +515,54 @@ async def pooled(engine: object, db_url: str) -> AsyncIterator[Database]:
     database = Database.from_settings(DbSettings(), url=db_url)
     yield database
     await database.dispose()
+
+
+async def test_a_search_width_is_set_for_the_search_alone(pooled: Database) -> None:
+    async def width() -> str:
+        async with pooled.session() as s:
+            await s.execute(text("SELECT '[1]'::vector"))
+            return str(await s.scalar(text("SHOW hnsw.ef_search")))
+
+    assert pooled.engine is not None
+    async with pooled.engine.begin() as conn:
+        await conn.run_sync(AppBase.metadata.create_all)
+    ran: list[tuple[str, Any]] = []
+    event.listen(
+        pooled.engine.sync_engine,
+        "before_cursor_execute",
+        lambda conn, cursor, statement, parameters, *rest: ran.append((statement, parameters)),
+    )
+    try:
+        await make(pooled).search("alpha")
+        assert not any("hnsw.ef_search" in statement for statement, _ in ran)
+        wide = Corpus(
+            pooled,
+            make_llm(),
+            name="docs",
+            sources={"articles": ARTICLES},
+            settings=RetrievalSettings(_env_file=None),
+            search_width=321,
+        )
+        await wide.search("alpha")
+        [parameters] = [given for statement, given in ran if "hnsw.ef_search" in statement]
+        assert "321" in parameters
+        assert await width() == "40"
+    finally:
+        async with pooled.engine.begin() as conn:
+            await conn.run_sync(AppBase.metadata.drop_all)
+
+
+@pytest.mark.parametrize("width", [0, 1001])
+def test_a_search_width_the_index_cannot_take_is_refused(db: Database, width: int) -> None:
+    with pytest.raises(UsageError):
+        Corpus(
+            db,
+            make_llm(),
+            name="docs",
+            sources={"articles": ARTICLES},
+            settings=RetrievalSettings(_env_file=None),
+            search_width=width,
+        )
 
 
 async def test_search_on_a_pool_leaves_no_setting_behind(pooled: Database) -> None:

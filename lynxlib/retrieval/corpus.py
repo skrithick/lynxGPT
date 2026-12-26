@@ -100,6 +100,7 @@ def without_copies(hits: Iterable[Hit]) -> list[Hit]:
 _ITERATIVE_SCAN = text(
     "(SELECT set_config('hnsw.iterative_scan', 'strict_order', true)) IS NOT NULL"
 )
+_SEARCH_WIDTH = text("(SELECT set_config('hnsw.ef_search', :search_width, true)) IS NOT NULL")
 
 
 def _contextualize(title: str, headings: str, chunk: TextChunk) -> str:
@@ -115,6 +116,10 @@ class Corpus:
     version row first, so writers of one corpus take turns until they commit. Only that row is
     taken in turns: an app that writes rows of its own alongside must run one writing command at
     a time.
+
+    `search_width` (1 to 1000) is how many near rows the vector index looks at in a search, where
+    the server's default is 40. Of many thousands of chunks the index can then miss the nearest: a
+    larger width finds more of them, and reads more.
     """
 
     def __init__(
@@ -125,12 +130,19 @@ class Corpus:
         name: str,
         sources: Mapping[str, Source],
         settings: RetrievalSettings,
+        search_width: int | None = None,
     ) -> None:
+        if search_width is not None and not 1 <= search_width <= 1000:
+            raise UsageError(f"search_width must be 1 to 1000, not {search_width}")
         self._db = db
         self._llm = llm
         self._name = name
         self._sources = dict(sources)
         self._settings = settings
+        self._scan = [_ITERATIVE_SCAN]
+        if search_width is not None:
+            width = _SEARCH_WIDTH.bindparams(search_width=str(search_width))
+            self._scan.append(width)
 
     @property
     def name(self) -> str:
@@ -287,7 +299,7 @@ class Corpus:
             .where(
                 Chunk.source.in_(self._sources),
                 Chunk.embedded_with == self._llm.embed_id,
-                _ITERATIVE_SCAN,
+                *self._scan,
             )
             .order_by(distance)
             .limit(limit)
