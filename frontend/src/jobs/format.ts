@@ -67,16 +67,18 @@ export function experience(job: Pick<Job, "experience_min" | "experience_max">):
 export const dateOnly = (iso: string): string =>
   new Date(iso).toLocaleDateString("en-IN", { dateStyle: "medium", timeZone: "UTC" });
 
-export function posted(job: Job): string {
-  if (job.posted_at) return `Posted ${ago(job.posted_at)}`;
-  return job.first_seen_at ? `Found ${ago(job.first_seen_at)}` : "";
+/** The site names a day, not an hour, and sometimes only "30+ days ago". */
+export function posted(job: Pick<Job, "posted_at" | "posted_or_older" | "first_seen_at">): string {
+  if (!job.posted_at) return job.first_seen_at ? `Found ${ago(job.first_seen_at)}` : "";
+  const days = Math.floor((Date.now() - Date.parse(job.posted_at)) / 864e5);
+  if (days < 1) return "Posted today";
+  return job.posted_or_older ? `Posted ${days}+ days ago` : `Posted ${ago(job.posted_at)}`;
 }
 
-export function places(job: Job): string {
-  const cities = (job.cities ?? []).filter(Boolean);
-  if (!cities.length) return job.location || "";
-  const more = cities.length - 3;
-  return cities.slice(0, 3).join(", ") + (more > 0 ? ` +${more} more` : "");
+/** The first three of the places, which the server joins with "; ". */
+export function places(job: Pick<Job, "location">): string {
+  const all = (job.location || "").split("; ");
+  return all.slice(0, 3).join("; ") + (all.length > 3 ? ` +${all.length - 3} more` : "");
 }
 
 export function workMode(job: Job): string {

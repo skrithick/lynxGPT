@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Tracker } from "../src/lib/types.ts";
-import { experience, salary } from "../src/jobs/format.ts";
+import { experience, places, posted, salary } from "../src/jobs/format.ts";
 import { apiQuery, chips, clearFilters, facetQuery, facetRows, isFiltered, jobHref, toggle } from "../src/jobs/search.ts";
 import { blankForm, describe as inWords, formFrom, toFields, toSearch } from "../src/jobs/tracker.ts";
 
@@ -53,6 +53,17 @@ test("pay and experience in words", () => {
   expect(pay(5, 9, { salary_currency: "??" })).toBe("?? 5–9");
   expect(experience({ experience_min: 0, experience_max: 1 })).toBe("0–1 yrs");
   expect(experience({ experience_min: 3, experience_max: null })).toBe("3+ yrs");
+});
+
+test("the day a job was posted, and where it is, as the server gives them", () => {
+  const at = (days: number) => new Date(Date.now() - days * 864e5).toISOString();
+  const said = (posted_at: string | null, posted_or_older = false) => posted({ posted_at, posted_or_older, first_seen_at: at(3) });
+  expect(said(at(0.5))).toBe("Posted today");
+  expect(said(at(1.5))).toBe("Posted yesterday");
+  expect(said(at(30.5), true)).toBe("Posted 30+ days ago");
+  expect(said(null)).toBe("Found 3 days ago");
+  expect(places({ location: "Pune; Chennai; Delhi; Kochi; Surat" })).toBe("Pune; Chennai; Delhi +2 more");
+  expect(places({ location: null })).toBe("");
 });
 
 const TRACKER: Tracker = {

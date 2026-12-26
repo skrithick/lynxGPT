@@ -30,10 +30,15 @@ _KEPT = "Stored conversions under converted/ are kept: they cost credits."
 async def _connect() -> AsyncIterator[Nitt]:
     """The app with the settings of the environment, closed at the end."""
     from lynxlib.deps import Settings, build_deps
-    from nitt.app import Nitt
+    from nitt.app import build_nitt
 
     async with build_deps(Settings()) as deps:
-        yield Nitt(deps)
+        nitt = build_nitt(deps)
+        try:
+            yield nitt
+        finally:
+            if nitt.deps.db is not deps.db:
+                await nitt.deps.db.dispose()
 
 
 def _report(label: str, summary: SiteIngestSummary | IngestSummary) -> int:

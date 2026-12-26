@@ -12,6 +12,7 @@ export interface Job {
   salary_currency: string | null;
   salary_period: string | null;
   posted_at: string | null;
+  posted_or_older: boolean;
   remote: boolean;
   country: string;
   url: string;
@@ -26,7 +27,6 @@ export interface Job {
   skills: string[];
   summary: string | null;
   fresher: boolean;
-  openings: number;
   closes_on: string | null;
   industry: string | null;
 }

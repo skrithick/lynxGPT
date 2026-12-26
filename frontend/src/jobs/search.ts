@@ -70,7 +70,7 @@ export const LINK_KEYS = [
 ] as const;
 
 export const FACETS = [
-  ["city", "City"], ["work_mode", "Work mode"], ["job_type", "Job type"],
+  ["city", "Location"], ["work_mode", "Work mode"], ["job_type", "Job type"],
   ["level", "Level"], ["category", "Category"], ["industry", "Industry"], ["company", "Company"],
   ["degree", "Degree asked for"], ["branch", "Branch"], ["grad_year", "Passing-out year"],
   ["shift", "Shift"], ["benefits", "Benefits"],

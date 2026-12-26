@@ -136,8 +136,8 @@ function CitySelect({ chosen, facets, go }: { chosen: string[]; facets: Facets; 
   return (
     <Select
       className={`filter ${chosen.length ? "on" : ""}`}
-      name="City"
-      unset={chosen.length ? "Another city" : "City"}
+      name="Location"
+      unset={chosen.length ? "Another location" : "Location"}
       options={options}
       value=""
       onChange={(city) => city && go((next) => toggle(next, "city", city, true))}

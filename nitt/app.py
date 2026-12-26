@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 from sqlalchemy import ColumnElement, case
 from sqlalchemy.orm import InstrumentedAttribute
 
+from lynxlib.db import Database
 from lynxlib.deps import Deps
 from lynxlib.documents import Converter
 from lynxlib.fetch import Fetcher
@@ -77,3 +79,16 @@ class Nitt:
     def converter(self) -> Converter:
         """A new one for each run, as `Converter` asks. The caller closes it."""
         return self._converter() if self._converter else Converter(self.deps.settings)
+
+
+def build_nitt(deps: Deps, settings: NittSettings | None = None) -> Nitt:
+    """`Nitt` on its own database where `NITT_DATABASE_URL` names one, else on that of `deps`.
+
+    Accounts and model usage stay in the database of `deps`. Whoever calls this closes
+    `nitt.deps.db` if it is not `deps.db`; closing `deps` does not.
+    """
+    settings = settings or NittSettings()
+    if settings.nitt_database_url:
+        own = Database.from_settings(deps.settings, settings.nitt_database_url)
+        deps = replace(deps, db=own)
+    return Nitt(deps, settings)

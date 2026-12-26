@@ -51,18 +51,20 @@ from lynxlib.accounts.routes import router as accounts_router
 from lynxlib.deps import Settings, build_deps
 from lynxlib.web.app import create_app
 from lynxlib.web.pages import SHARED, Pages
-from nitt.app import Nitt
+from nitt.app import build_nitt
 from nitt.routes import router as nitt_router
 
 # Without a database it still starts, so that /api/health can say what is missing.
 deps = build_deps(Settings(), database_optional=True)
+nitt = build_nitt(deps)  # accounts and jobs are in the database of `deps`
 app = create_app(
     deps,
     mounts=[
         ("auth", accounts_router()),
-        ("nitt", nitt_router(Nitt(deps))),
+        ("nitt", nitt_router(nitt)),
         ("jobs", jobs_router(Jobs(deps))),
     ],
+    databases={} if nitt.deps.db is deps.db else {"nitt": nitt.deps.db},
 )
 HERE = Path(__file__).parent
 app.mount("/ui", Pages(SHARED))
@@ -84,7 +86,8 @@ It only puts things together: no routes but the way from `/` to the first page, 
 so.
 
 Another app goes beside these: it shares `deps` and adds one entry to `mounts`. The account routes
-serve every app, so they are the library's (`lynxlib.accounts.routes`). NITT itself has no logins.
+serve every app, so they are the library's (`lynxlib.accounts.routes`). NITT's routes ask for no login.
+Its tables may be in a database of their own ([nitt](nitt.md#data)).
 
 ## Inside an app
 

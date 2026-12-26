@@ -42,13 +42,14 @@ _MIGRATED = frozenset(Base.metadata.tables)
 
 
 def _real_database_urls() -> list[str]:
-    """Every DATABASE_URL the app could be using. Only the guard below may see these."""
+    """Every database the apps could be using. Only the guard below may see these."""
     files = [Path(__file__).resolve().parents[1] / ".env"]
     if "LYNX_ENV_FILE" in os.environ:
         files.append(Path(os.environ["LYNX_ENV_FILE"]))
     sources: list[dict[str, str | None]] = [dict(os.environ)]
     sources += [dotenv_values(f, encoding="utf-8-sig") for f in files if f.is_file()]
-    return [v for s in sources for k, v in s.items() if k.upper() == "DATABASE_URL" and v]
+    names = {"DATABASE_URL", "NITT_DATABASE_URL"}
+    return [v for s in sources for k, v in s.items() if k.upper() in names and v]
 
 
 _REAL_DATABASE_URLS = _real_database_urls()

@@ -15,7 +15,7 @@ from lynxlib.documents import Converter
 from lynxlib.fetch import Fetcher, FetchError, is_allowed_host
 from lynxlib.llm.fake import FakeLLM
 from lynxlib.storage import FileStore
-from nitt.app import Nitt
+from nitt.app import Nitt, build_nitt
 from nitt.models import Notice, SitePage
 from nitt.rules import RULES, SITE_DOMAINS
 from nitt.settings import NittSettings
@@ -38,6 +38,23 @@ async def test_building_it_connects_to_nothing() -> None:
         assert app.settings == NittSettings()
         assert isinstance(app.store, FileStore)
         assert app.corpus.name == "nitt"
+
+
+async def test_it_can_have_a_database_of_its_own() -> None:
+    own = "postgres://nobody:hunter2@127.0.0.1:1/own?sslmode=require"
+    async with build_deps(Settings(database_url=UNREACHABLE)) as deps:
+        assert build_nitt(deps).deps is deps
+        settings = NittSettings(nitt_database_url=own)
+        assert "hunter2" not in repr(settings)
+        nitt = build_nitt(deps, settings)
+        assert nitt.deps.db.engine is not None
+        assert nitt.deps.db.engine.url.database == "own"
+        assert nitt.corpus.db is nitt.deps.db
+        # The rest is shared, and the server's own database is what it was.
+        assert (nitt.deps.llm, nitt.deps.cache) == (deps.llm, deps.cache)
+        assert deps.db.engine is not None
+        assert deps.db.engine.url.database == "none"
+        await nitt.deps.db.dispose()
 
 
 async def test_the_default_fetcher_stays_on_the_institute_domain() -> None:

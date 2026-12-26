@@ -168,7 +168,10 @@ def main() -> None:
     uvicorn.run(app, proxy_headers=False, log_config=None)
 ```
 
-- Always there: `/api/health` (503 when the database is down), `/api/docs`, `/api/openapi.json`.
+- Always there: `/api/health` (503 when a database is down), `/api/docs`, `/api/openapi.json`.
+- An app whose tables are in another database than `deps.db` builds its own `Database` and names it in
+  `create_app(..., databases={"myapp": db})`: it is then kept warm, reported by `/api/health` under
+  `databases`, and closed with the server. Accounts and model usage stay in `deps.db`.
 - Every error has one shape: `{"error": {"code", "message", "details"?}}`. Raise a `LynxError`; do
   not build error responses. Any failed model call shows one fixed sentence (`LLM_UNAVAILABLE` in
   `web/errors.py`).

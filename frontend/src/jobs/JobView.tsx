@@ -1,7 +1,7 @@
 import { type MouseEvent, type RefObject, useState } from "react";
 import { copy } from "../lib/clipboard.ts";
 import { plainClick } from "../lib/router.ts";
-import { count, webUrl } from "../lib/text.ts";
+import { webUrl } from "../lib/text.ts";
 import type { Job, JobDetail } from "../lib/types.ts";
 import { Markdown } from "../lib/markdown.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -14,13 +14,11 @@ export function Initials({ company }: { company: string }) {
 }
 
 function facts(job: JobDetail): [string, string][] {
-  const cities = job.cities.join(", ");
   const yesNo = (value: boolean | null, yes: string, no: string) => (value === null ? "" : value ? yes : no);
   const rows: [string, string | null | false][] = [
     ["Salary", salary(job)],
-    ["Experience", experience(job) || job.experience_level || (job.fresher && "Freshers welcome")],
-    ["Where", cities || job.location],
-    ["Office", cities && job.location && !job.cities.includes(job.location) ? job.location : ""],
+    ["Experience", experience(job) || (job.fresher && "Freshers welcome")],
+    ["Location", job.location],
     ["Work mode", workMode(job)],
     ["Job type", job.job_type && label(job.job_type)],
     ["Shift", job.shift && label(job.shift)],
@@ -36,7 +34,6 @@ function facts(job: JobDetail): [string, string][] {
     ["Interview", job.walk_in && "Walk-in"],
     ["Open to", job.women && "Women only or preferred"],
     ["Apply by", job.closes_on && dateOnly(job.closes_on)],
-    ["Openings", job.openings > 1 ? count(job.openings) : ""],
   ];
   return rows.filter((row): row is [string, string] => Boolean(row[1]));
 }

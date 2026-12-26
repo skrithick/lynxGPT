@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from starlette.middleware.gzip import GZipMiddleware
 
 from lynxlib.core.log import get_logger
+from lynxlib.db import Database
 from lynxlib.deps import Deps
 from lynxlib.web.errors import install_error_handlers
 from lynxlib.web.guards import DepsDep
@@ -22,24 +23,31 @@ log = get_logger("web")
 health_router = APIRouter(tags=["health"])
 
 
-@health_router.get("/health")
-async def health(deps: DepsDep) -> JSONResponse:
-    """503 when the database is down. Redis is optional, so its state never fails the check."""
-    db = "ok"
+async def _state(db: Database, name: str = "main") -> str:
     try:
-        async with deps.db.read() as s:
+        async with db.read() as s:
             await s.execute(text("SELECT 1"))
     except Exception as exc:
-        db = "down"
         # The driver's own error, without the SQL and SQLAlchemy's help link.
         cause = getattr(exc, "orig", None) or exc
-        log.error("api.health_db_failed", "Database check failed", error=repr(cause))
+        log.error("api.health_db_failed", "Database check failed", db=name, error=repr(cause))
+        return "down"
+    return "ok"
+
+
+@health_router.get("/health")
+async def health(deps: DepsDep, request: Request) -> JSONResponse:
+    """503 when a database is down. Redis is optional, so its state never fails the check."""
+    others: Mapping[str, Database] = request.app.state.databases
+    db = await _state(deps.db)
+    states = {name: await _state(other, name) for name, other in others.items()}
     redis = "off"
     if deps.cache.configured:
         redis = "ok" if await deps.cache.ping() else "down"
-    ok = db == "ok"
+    ok = {db, *states.values()} == {"ok"}
+    named = {"databases": states} if states else {}
     return JSONResponse(
-        {"status": "ok" if ok else "error", "db": db, "redis": redis},
+        {"status": "ok" if ok else "error", "db": db, "redis": redis, **named},
         status_code=200 if ok else 503,
     )
 
@@ -51,30 +59,45 @@ async def _prepare_llm(deps: Deps) -> None:
         log.warning("llm.prepare_failed", "Could not prepare the LLM client", error=repr(exc))
 
 
-async def _keep_warm(deps: Deps) -> None:
+async def _warm(deps: Deps, databases: Iterable[Database], event: str) -> None:
+    """Warm each; one that cannot be reached is logged, for `/api/health` to report."""
+    done = await asyncio.gather(
+        *(db.warm(deps.settings.db_warm_connections) for db in databases), return_exceptions=True
+    )
+    for problem in done:
+        if isinstance(problem, Exception):
+            log.warning(event, "Could not warm a database's pool", error=repr(problem))
+
+
+async def _keep_warm(deps: Deps, databases: Collection[Database]) -> None:
     """A new connection to a hosted database takes seconds, and an idle one needs a ping.
 
     `DB_KEEP_WARM_S` of zero or less turns this off.
     """
     while deps.settings.db_keep_warm_s > 0:
         await asyncio.sleep(deps.settings.db_keep_warm_s)
-        try:
-            await deps.db.warm(deps.settings.db_warm_connections)
-        except Exception as exc:
-            log.warning("db.keep_warm_failed", "Could not touch the pool", error=repr(exc))
+        await _warm(deps, databases, "db.keep_warm_failed")
 
 
-def create_app(deps: Deps, *, mounts: Sequence[tuple[str, APIRouter]] = ()) -> FastAPI:
-    """The server, with each mounted router under `/api/<prefix>`."""
+def create_app(
+    deps: Deps,
+    *,
+    mounts: Sequence[tuple[str, APIRouter]] = (),
+    databases: Mapping[str, Database] | None = None,
+) -> FastAPI:
+    """The server, with each mounted router under `/api/<prefix>`.
+
+    `databases` are those that routers use beside `deps.db`, by name: they too are kept warm,
+    reported by `/api/health` and closed with the server.
+    """
+    others = dict(databases or {})
+    every = [deps.db, *others.values()]
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        try:
-            await deps.db.warm(deps.settings.db_warm_connections)
-        except Exception as exc:  # serve anyway, so that /api/health can report it
-            log.warning("db.warm_failed", "Could not reach the database", error=repr(exc))
+        await _warm(deps, every, "db.warm_failed")
         prepare = asyncio.create_task(_prepare_llm(deps))
-        keep_warm = asyncio.create_task(_keep_warm(deps))
+        keep_warm = asyncio.create_task(_keep_warm(deps, every))
         try:
             yield
         finally:
@@ -83,11 +106,17 @@ def create_app(deps: Deps, *, mounts: Sequence[tuple[str, APIRouter]] = ()) -> F
             # could open clients after they were closed.
             await asyncio.gather(prepare, keep_warm, return_exceptions=True)
             await deps.aclose()
+            for name, db in others.items():
+                try:
+                    await db.dispose()
+                except Exception as exc:
+                    log.warning("db.close_failed", "Could not close", db=name, error=repr(exc))
 
     app = FastAPI(
         title="Lynx", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json"
     )
     app.state.deps = deps
+    app.state.databases = others
     app.add_middleware(GZipMiddleware, minimum_size=deps.settings.gzip_min_bytes)
     app.add_middleware(
         CORSMiddleware,

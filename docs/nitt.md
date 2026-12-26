@@ -2,7 +2,8 @@
 
 Answers questions from the notices and site pages of nitt.edu, and lists them. It is built on
 `lynxlib`, in `nitt/`, and served by `server.py` under `/api/nitt`. Its page, `nitt/web/` at `/nitt/`,
-has a question box and the list of notices, and needs no sign-in. Setup, settings and how to
+has a question box and the list of notices, and needs no sign-in; the React app in `frontend/` asks
+for one before it shows anything. The routes themselves are open. Setup, settings and how to
 start the server are in the [README](../README.md). It
 starts from an empty database: nothing is carried over from the earlier backend (geese).
 
@@ -246,6 +247,16 @@ Each question logs a `retrieval.timing` line with its steps in milliseconds; see
 [content](lynxlib/content.md).
 
 ## Data
+
+`NITT_DATABASE_URL` puts this app's tables in a database of their own; empty, they are in
+`DATABASE_URL`. The free plan's 500 MB do not hold both apps. For the server and the commands alike:
+
+- Accounts, sessions, trackers, jobs and the record of model usage are in `DATABASE_URL`: one
+  account serves all of Lynx, and trackers belong to accounts.
+- Create or update the tables of each: `lynx db upgrade` works on `DATABASE_URL`, and
+  `uv run alembic -x url=<the other URL> upgrade head` on the other. Each gets the tables of both
+  apps, and those it does not need stay empty.
+- `/api/health` reports it under `databases`, as `nitt`.
 
 | Table | Columns |
 | --- | --- |

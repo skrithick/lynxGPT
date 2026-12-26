@@ -137,6 +137,15 @@ async def test_health_with_the_database_down(
     assert "hunter2" not in JsonFormatter().format(record)
 
 
+async def test_health_names_the_other_databases(db: Database, unreachable: Database) -> None:
+    for other, state, status in ((db, "ok", 200), (unreachable, "down", 503)):
+        async with client_for(create_app(make_deps(db), databases={"second": other})) as client:
+            reply = await client.get("/api/health")
+        assert reply.status_code == status
+        assert reply.json()["db"] == "ok"
+        assert reply.json()["databases"] == {"second": state}
+
+
 # --- routes and errors ----------------------------------------------------------------------
 
 
@@ -389,6 +398,18 @@ async def test_lifespan_warms_prepares_and_closes(fail: str) -> None:
     assert "prepare" in rec.events
     assert rec.events[-3:] == ["close llm", "close db", "close cache"]
     assert not any("_keep_warm" in repr(t) for t in asyncio.all_tasks())
+
+
+async def test_other_databases_are_kept_warm_and_closed() -> None:
+    main, second, third = Recorder(), Recorder(fail="close db"), Recorder()
+    stand_in: Any = main
+    others: Any = {"second": second, "third": third}
+    deps = Deps(Settings(_env_file=None, db_keep_warm_s=0.01), *[stand_in] * 3, SystemClock())
+    app = create_app(deps, databases=others)
+    async with app.router.lifespan_context(app), asyncio.timeout(5):
+        for one in (main, second, third):
+            await one.warmed_twice.wait()
+    assert second.events[-1] == third.events[-1] == "close db"  # one failure stops no other
 
 
 @pytest.mark.parametrize("every", [0, -1])

@@ -27,6 +27,7 @@ default is in [settings](docs/lynxlib/settings.md); the apps' own are on their p
 | Needed for | Settings |
 | --- | --- |
 | everything | `DATABASE_URL` |
+| NITT in a database of its own, beside Jobs and the accounts | `NITT_DATABASE_URL` ([more](docs/nitt.md#data)) |
 | answering questions | `LLM_API_KEYS` |
 | ingesting | `LLM_API_KEYS`, `STORAGE_ENDPOINT`, `STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, `STORAGE_BUCKET` |
 | the crawl, ingest and flush routes, the Jobs admin page | `ADMIN_TOKEN` (empty: they are off) |

@@ -13,18 +13,20 @@ from lynxlib.accounts.routes import router as accounts_router
 from lynxlib.deps import Settings, build_deps
 from lynxlib.web.app import create_app
 from lynxlib.web.pages import SHARED, Pages
-from nitt.app import Nitt
+from nitt.app import build_nitt
 from nitt.routes import router as nitt_router
 
 # Without a database it still starts, so that /api/health can say what is missing.
 deps = build_deps(Settings(), database_optional=True)
+nitt = build_nitt(deps)  # accounts and jobs are in the database of `deps`
 app = create_app(
     deps,
     mounts=[
         ("auth", accounts_router()),
-        ("nitt", nitt_router(Nitt(deps))),
+        ("nitt", nitt_router(nitt)),
         ("jobs", jobs_router(Jobs(deps))),
     ],
+    databases={} if nitt.deps.db is deps.db else {"nitt": nitt.deps.db},
 )
 HERE = Path(__file__).parent
 app.mount("/ui", Pages(SHARED))
