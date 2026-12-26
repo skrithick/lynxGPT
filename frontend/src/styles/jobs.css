@@ -123,7 +123,7 @@ button.skill:hover { border-color: var(--accent); background: var(--tint); color
   .split.none { grid-template-columns: minmax(0, 1fr); }
   .list { min-height: 0; overflow-y: auto; border-right: 1px solid var(--line); }
   .split.none .list { border-right: 0; }
-  .toolbar .search { margin-right: 116px; } /* clear of the panel's corner */
+  .toolbar .search { margin-right: 154px; } /* clear of the panel's corner */
   .heading { position: sticky; top: 0; z-index: 2; }
   .job { scroll-margin-top: 48px; }
   .detail { display: flex; flex-direction: column; min-height: 0; }
@@ -138,7 +138,8 @@ button.skill:hover { border-color: var(--accent); background: var(--tint); color
 .tracker { padding: 10px 14px; }
 .tracker + .tracker { border-top: 1px solid var(--line); }
 .tracker > p { font-weight: 500; }
-.tracker .check { margin-right: auto; }
+.tracker .check { margin-right: 8px; }
+.tracker .check:last-of-type { margin-right: auto; }
 .digests { margin-top: 10px; }
 .fields { display: grid; gap: 14px 12px; margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--line); }
 .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }

@@ -45,8 +45,6 @@ export function Notices({ notices: { all, problem }, onAsk }: Props) {
   const [shown, setShown] = useState(SHOWN);
   const [reading, setReading] = useState<Notice | null>(null);
   const [open, setOpen] = useState(false);
-  const title = useRef<HTMLHeadingElement>(null);
-  const asked = useRef<string>(null);
 
   const found = findNotices(all ?? [], find);
   const none = problem || (all && !found.length
@@ -95,55 +93,69 @@ export function Notices({ notices: { all, problem }, onAsk }: Props) {
           <button type="button" className="show-more" onClick={() => setShown(shown + SHOWN)}>Show more</button>
         )}
       </div>
-      <Sheet
-        open={open}
-        onClose={() => setOpen(false)}
-        title={reading?.title ?? "Notice"}
-        quiet
-        focus={title}
-        onClosed={() => {
-          const about = asked.current;
-          asked.current = null;
-          if (about === null) return false;
-          onAsk(about);
-          return true;
-        }}
-      >
-        {reading && (
-          <Reader
-            key={reading.id}
-            notice={reading}
-            title={title}
-            onAsk={() => {
-              asked.current = reading.title;
-              setOpen(false);
-            }}
-          />
-        )}
-      </Sheet>
+      <NoticeSheet id={reading?.id ?? null} known={reading} open={open} onClose={() => setOpen(false)} onAsk={onAsk} />
     </>
   );
 }
 
-function Reader({ notice, title, onAsk }: {
-  notice: Notice; title: RefObject<HTMLHeadingElement | null>; onAsk: () => void;
+/** One notice over the page. What is `known` of it shows while its text is on the way. */
+export function NoticeSheet({ id, known = null, open, onClose, onAsk }: {
+  id: number | string | null; known?: Notice | null; open: boolean; onClose: () => void; onAsk: (title: string) => void;
 }) {
-  const [text, setText] = useState<string | null>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const asked = useRef<string>(null);
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={known?.title ?? "Notice"}
+      quiet
+      focus={title}
+      onClosed={() => {
+        const about = asked.current;
+        asked.current = null;
+        if (about === null) return false;
+        onAsk(about);
+        return true;
+      }}
+    >
+      {id !== null && (
+        <Reader
+          key={id}
+          id={id}
+          known={known}
+          title={title}
+          onAsk={(about) => {
+            asked.current = about;
+            onClose();
+          }}
+        />
+      )}
+    </Sheet>
+  );
+}
+
+function Reader({ id, known, title, onAsk }: {
+  id: number | string; known: Notice | null; title: RefObject<HTMLHeadingElement | null>; onAsk: (title: string) => void;
+}) {
+  const [detail, setDetail] = useState<NoticeDetail | null>(null);
   const [problem, setProblem] = useState("");
   useEffect(() => {
     const ctl = new AbortController();
-    load<NoticeDetail>(`nitt/notices/${notice.id}`, ctl.signal).then(
-      ({ versions }) => !ctl.signal.aborted && setText(versions.at(-1)?.text ?? ""),
+    load<NoticeDetail>(`nitt/notices/${encodeURIComponent(id)}`, ctl.signal).then(
+      (found) => !ctl.signal.aborted && setDetail(found),
       (error: unknown) => !ctl.signal.aborted && setProblem(explain(error)),
     );
     return () => ctl.abort();
-  }, [notice.id]);
-  const href = webUrl(notice.canonical_url);
+  }, [id]);
+  const notice = detail?.notice ?? known;
+  const text = detail && (detail.versions.at(-1)?.text ?? "");
+  const href = webUrl(notice?.canonical_url);
   return (
     <>
       <article className="sheet-body notice">
-        <h2 ref={title} tabIndex={-1}>{notice.title}</h2>
-        {notice.published_at && <p className="stats">Issued {day(notice.published_at)}</p>}
+        <h2 ref={title} tabIndex={-1}>{notice?.title ?? "Notice"}</h2>
+        {notice?.published_at && <p className="stats">Issued {day(notice.published_at)}</p>}
         <div className="prose">
           {problem ? <p>{problem}</p>
             : text === null ? <p>Loading…</p>
@@ -157,7 +169,7 @@ function Reader({ notice, title, onAsk }: {
             <Icon name="external" />
           </a>
         )}
-        <button type="button" onClick={onAsk}>Ask about this notice</button>
+        {notice && <button type="button" onClick={() => onAsk(notice.title)}>Ask about this notice</button>}
       </div>
     </>
   );

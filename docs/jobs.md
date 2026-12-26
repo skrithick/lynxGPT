@@ -7,7 +7,7 @@ its routes under `/api/jobs` ([API](jobs-api.md)) and its pages at `/jobs/` and 
 
 ## Start
 
-`DATABASE_URL`, `ADMIN_TOKEN` and `LLM_API_KEYS` go in `.env` (`.env.example` lists the rest).
+`DATABASE_URL`, `ADMIN_TOKEN` and `LLM_ALT_API_KEYS` (an NVIDIA key, for formatting) go in `.env` (`.env.example` lists the rest).
 
 ```sh
 uv sync
@@ -27,7 +27,7 @@ Each is `uv run lynx jobs <command>`.
 | --- | --- |
 | `worker` | everything, for ever: scrapes boards as they come due, formats new texts, asks Claude about the sites an admin sent, mails digests |
 | `scrape [--board SLUG]... [--limit N]` | one pass over the due (or named) boards; ends early, with `held` saying why, when there is [no room for more](#room-in-the-database) |
-| `format [--limit N]` | has the model read new places, employers, titles and dates (all of them, whatever the limit), then new texts; stops when the day's model quota is used up |
+| `format [--limit N]` | has the model read new places, employers, titles and dates (all of them, whatever the limit), then new texts; stops when the model's quota is used up |
 | `claude-list`, `claude-send`, `claude-run` | see and allow the sites that need a scraper, as on the admin page; ask Claude and take in its answers now |
 | `index [--rebuild]` | updates the search index now; the server does so every minute |
 | `status` | counts, the last day's runs, model calls and tokens, the database's size |
@@ -167,8 +167,8 @@ Postings are one job when the employer, clean title, text and place are all the 
 
 ### Formatting
 
-Up to 40 texts go in a call, each once: free quotas count calls, not texts. A slower model needs smaller
-batches (`JOBS_LLM_BATCH_JOBS`). The model says which numbered block belongs under which
+Up to 15 texts go in a call (`JOBS_LLM_BATCH_JOBS`), each once, and 12 calls run at a time
+(`JOBS_LLM_PARALLEL`). The model says which numbered block belongs under which
 heading and names the facts; the code builds the text from the original words, and drops a salary
 or experience whose numbers are not in it. **A job is not shown before its text was read**, so after a
 scrape from nothing the pages fill up as the formatting goes. Jobs without any text are shown at once.
@@ -224,7 +224,7 @@ things or to watch usage. Stop the worker first: it does every step by itself.
 
 | You see | Do |
 | --- | --- |
-| texts to format, and the number does not fall | the model's quota is used up until midnight Pacific. A Gemini quota is per Google project: add keys of others, or models in `LLM_MODELS` |
+| texts to format, and the number does not fall | the provider refuses calls, or `LLM_ALT_API_KEYS` is empty. The worker's log says which; it goes on by itself once calls are accepted |
 | `stopped_by: claude_unconfigured` | set `JOBS_CLAUDE_REPO` and `GITHUB_TOKEN` |
 | `stopped_by: handoff` | GitHub refused: the log says how. The token may have expired, or lack an access |
 | `no answer to issue ... in 24 hours` | look at the task's history on claude.ai: a used-up plan, or a trigger that is off. Then send the site again |

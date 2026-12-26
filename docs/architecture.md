@@ -86,7 +86,9 @@ It only puts things together: no routes but the way from `/` to the first page, 
 so.
 
 Another app goes beside these: it shares `deps` and adds one entry to `mounts`. The account routes
-serve every app, so they are the library's (`lynxlib.accounts.routes`). Only `@nitt.edu` emails have an
+serve every app, so they are the library's (`lynxlib.accounts.routes`). So are those of the website's
+notifications (`lynxlib.alerts.routes`): `server.py` hands them each app's news, `nitt/inbox.py` and
+`jobs/trackers.py`, as the apps may not import each other. Only `@nitt.edu` emails have an
 account: `server.py` says so, not `.env`, so that no machine can forget it. NITT's routes ask for no login.
 Its tables may be in a database of their own ([nitt](nitt.md#data)).
 
@@ -133,7 +135,7 @@ A new app must also be added to:
 | NITT admin dashboard | operations are plain functions; model usage is recorded in `llm_usage` |
 | Jobs assistant (chat, AI search) | `chat` exists; left out by the owner's decision |
 | NITT logins, stored chats | `accounts` and `chat` exist |
-| NITT email alerts | ingestion reports what is new or changed |
+| NITT email alerts | new notices are in the website's notifications only; ingestion reports what is new or changed |
 
 Both apps have pages, and the Jobs app an admin page and Docker files, because the owner asked for
 them. A page of an app may link to the other app's, but loads files only from its own folder and

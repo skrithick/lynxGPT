@@ -101,5 +101,7 @@ button.item:focus-visible { outline-offset: -2px; }
   .sources .text { display: block; }
   .sources .stats { display: block; }
   .topbar .badge { display: none; }
+  .topbar .notices-toggle { padding-inline: 8px; }
 }
+@media (max-width: 360px) { .topbar .notices-toggle .icon { display: none; } }
 @media (prefers-reduced-motion: reduce) { .waiting, .hello { animation: none; } }

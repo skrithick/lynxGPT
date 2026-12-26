@@ -43,9 +43,9 @@ class JobSettings(BaseConfig):
     # Formatting
     # input of one call; never more than LLM_BUDGET_AGENT leaves beside the prompt
     jobs_llm_batch_tokens: int = Field(60_000, ge=1000)
-    jobs_llm_batch_jobs: int = Field(40, ge=1)
+    jobs_llm_batch_jobs: int = Field(15, ge=1)
     jobs_llm_max_output_tokens: int = Field(30_000, ge=1000)
-    jobs_llm_parallel: int = Field(0, ge=0)  # calls at once; 0: five for each key and model
+    jobs_llm_parallel: int = Field(12, ge=1)  # calls at once
     jobs_llm_max_attempts: int = Field(3, ge=1)  # per text, over all runs
 
     # Search

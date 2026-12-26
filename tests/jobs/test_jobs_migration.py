@@ -12,7 +12,7 @@ from lynxlib.db import migrate
 TABLES = (
     "sites", "scraper_versions", "scrape_runs", "review_items", "users", "sessions",
     "saved_searches", "digest_log", "job_sites", "job_texts", "jobs", "job_changes",
-    "job_labels",
+    "job_labels", "inbox_marks",
 )  # fmt: skip
 
 

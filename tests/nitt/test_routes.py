@@ -599,6 +599,9 @@ async def test_the_server_imports_without_a_database_or_a_key() -> None:
             ("/api/nitt/ingest/site", "post"),
             ("/api/nitt/crawl", "post"),
             ("/api/nitt/flush", "post"),
+            ("/api/notifications", "get"),
+            ("/api/notifications/read", "post"),
+            ("/api/notifications/read-all", "post"),
         }
     finally:
         await server.app.state.deps.aclose()

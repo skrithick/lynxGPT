@@ -32,7 +32,6 @@ log = get_logger("jobs.format")
 WRITE_TRIES = 3
 PAGE = 400  # texts read at once
 MAX_BAD_CALLS = 6  # in a row, before the run stops: the provider or the model is at fault
-CALLS_PER_SLOT = 5  # a call outlasts the gap to the next one of its key and model about this often
 
 # Only texts of jobs still listed; newest postings first.
 _WANTED = """
@@ -178,13 +177,6 @@ def pack(items: Iterable[_Item], max_tokens: int) -> list[_Batch]:
     return batches
 
 
-def slots(settings: JobSettings, llm: LLMSettings) -> int:
-    """Calls at once, so that no key waits for work; the client queues them for their turns."""
-    own = len(llm.llm_api_keys) * max(1, len(llm.llm_models))
-    alt = len(llm.llm_alt_api_keys) * len(llm.llm_alt_models)
-    return settings.jobs_llm_parallel or CALLS_PER_SLOT * max(1, own + alt)
-
-
 class _Run:
     def __init__(
         self,
@@ -201,7 +193,7 @@ class _Run:
         prompt = estimate_text(SYSTEM + json.dumps(SCHEMA), self.chars_per_token)
         room = llm_settings.llm_budget_agent - 2 * prompt  # its own estimate counts a little more
         self.batch_tokens = max(1000, min(settings.jobs_llm_batch_tokens, room))
-        self.parallel = slots(settings, llm_settings)
+        self.parallel = settings.jobs_llm_parallel
         self.clock = clock
         self.result = FormatResult()
         self.hashes: deque[str] = deque()

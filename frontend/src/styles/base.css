@@ -121,13 +121,30 @@ body.loading #progress { background: var(--accent); transform-origin: left; anim
 .menu-item > .icon { width: 16px; height: 16px; color: var(--ink-2); }
 .menu-check { display: flex; color: var(--accent); }
 .menu-check .icon { width: 16px; height: 16px; }
+.notifications:focus { outline: none; }
+.notifications { display: flex; flex-direction: column; width: min(380px, 100vw - 16px); max-height: min(560px, var(--radix-popover-content-available-height)); }
+.notifications-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 4px 2px 8px; }
+.notifications-head h2 { font-size: 14px; line-height: 20px; }
+.notifications-head button { font-size: 13px; }
+.notifications-note { padding: 0 8px 8px; }
+.notifications ul { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; border-top: 1px solid var(--line); padding-top: 4px; }
+.notifications .empty { padding: 32px 24px; font-size: 13px; line-height: 19px; }
+.notification { display: flex; align-items: flex-start; gap: 10px; padding: 8px; border-radius: 6px; color: var(--ink-2); text-decoration: none; }
+.notification:hover { background: var(--hover); }
+.notification:focus-visible { outline-offset: -2px; }
+.notification .icon { width: 16px; height: 16px; margin-top: 1px; color: var(--ink-2); }
+.notification .text { flex: 1; min-width: 0; }
+.notification .name { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: 13px; line-height: 18px; }
+.notification .stats { display: flex; flex-wrap: wrap; column-gap: 12px; margin-top: 1px; font-size: 12px; line-height: 17px; }
+.notification.unread .name { color: var(--ink); font-weight: 600; }
+.notification .dot { position: relative; flex: none; width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--accent); }
 .tip { z-index: 30; max-width: 280px; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); box-shadow: var(--shadow); font-size: 12px; line-height: 17px; animation: pop 120ms var(--ease); }
 @keyframes pop { from { opacity: 0; transform: translateY(-3px); } }
 
 /* ---------- The shell ---------- */
 .sidebar { position: relative; display: flex; flex-direction: column; gap: 12px; min-height: 0; padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); background: var(--grain), linear-gradient(var(--ground), var(--ground-2)); }
 .sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 36px; }
-.brand { padding-inline: 8px; font: 700 22px/28px var(--title); letter-spacing: -0.02em; color: var(--accent); text-decoration: none; }
+.brand { padding-inline: 8px; font: 700 22px/28px var(--title); letter-spacing: -0.02em; color: var(--accent); text-decoration: none; white-space: nowrap; }
 .sidebar nav, .sidebar .tools { display: flex; flex-direction: column; gap: 2px; }
 .sidebar :is(nav a, .tool) { display: flex; align-items: center; justify-content: flex-start; gap: 11px; min-height: max(36px, var(--control)); padding: 5px 8px; border: 1px solid transparent; border-radius: 9px; background: none; color: var(--ink-2); font-size: 14.5px; font-weight: 500; line-height: 20px; text-decoration: none; }
 .sidebar :is(nav a, .tool) .icon { width: 18px; height: 18px; }
@@ -137,8 +154,9 @@ body.loading #progress { background: var(--accent); transform-origin: left; anim
 .action .icon { position: absolute; left: 8px; width: 18px; height: 18px; opacity: 0; }
 /* The page's own buttons, then the theme and signing out as icons, at the top right. */
 .own { display: flex; align-items: center; gap: 2px; margin-left: auto; }
-.own .tool { width: max(36px, var(--control)); min-height: var(--control); padding: 0; background: none; color: var(--ink-2); }
+.own .tool { position: relative; width: max(36px, var(--control)); min-height: var(--control); padding: 0; background: none; color: var(--ink-2); }
 .own .tool:is(:hover, [aria-expanded="true"]) { background: var(--selected); color: var(--ink); }
+.unread-count { position: absolute; top: 1px; right: 0; min-width: 16px; padding: 0 4px; border-radius: 999px; background: var(--primary); color: var(--on-primary); font-size: 10.5px; font-weight: 600; line-height: 16px; font-variant-numeric: tabular-nums; }
 .own .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .group { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 

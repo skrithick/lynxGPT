@@ -30,8 +30,12 @@ account opens both. NITT works on its real data. Jobs works too, but needs its o
 - **The React Jobs page follows the present API**: one "Location", "Posted 30+ days ago", and no "Openings".
   When a field or filter of `/api/jobs` changes, change `frontend/src/lib/types.ts`, `frontend/src/jobs/` and
   `frontend/mock/jobs.ts` in the same commit: nothing else notices that they no longer agree.
-- The routes, tables and Python code of the Jobs app were not touched, and there is no new migration.
+- The routes, tables and Python code of the Jobs app were not touched, and that step had no migration.
 
+- **Notifications**: the React app has a bell for new notices and for new jobs that a tracker matches, with what is
+  unread. It is apart from the mail of trackers ([routes](docs/jobs-api.md#notifications)). It needs migration 0010,
+  which adds the table `inbox_marks` to the database of the accounts. The pages in `jobs/web/` and `nitt/web/` have no bell.
+  A tracker's "Email me" stops the mail only now, where it used to pause the tracker.
 - **Only `@nitt.edu` emails have an account** (`server.py`). Older accounts with another email stay in the
   database, but cannot sign in. Whether the address is the person's own is not checked yet.
 
@@ -42,9 +46,9 @@ machine that runs the server:
 
 1. If `DATABASE_URL` is the NITT database, rename that line to `NITT_DATABASE_URL`.
 2. Set `DATABASE_URL` to the Jobs database (Supabase: the session pooler, port 5432).
-3. It must be at migration 0009. `uv run alembic current` shows where it is, and `uv run lynx db upgrade`
+3. It must be at migration 0010. `uv run alembic current` shows where it is, and `uv run lynx db upgrade`
    updates it. That writes to the shared database, so agree on it first, and read what is said about 0008 below.
-   The NITT database is at 0007 and needs neither 0008 nor 0009.
+   The NITT database is at 0007 and needs none of 0008 to 0010.
 4. Restart the server. `/api/health` should say `"db": "ok"` and `"databases": {"nitt": "ok"}`. The list of
    jobs is empty until the search index has been built.
 
@@ -54,7 +58,7 @@ To know before starting:
 - `lynx nitt ...` uses `NITT_DATABASE_URL` where it is set, `lynx jobs ...` always `DATABASE_URL`.
 - **Model settings are shared.** NITT answers with `LLM_MODEL` (now DeepSeek through OpenRouter, held to
   chosen hosts by `LLM_EXTRA_BODY`), which costs money. The Jobs worker formats with the same `LLM_*`
-  settings. So give the worker an `.env` of its own with the Gemini keys, or it formats on the paid key.
+  settings. So give the worker an `.env` of its own with the NVIDIA key only (`LLM_ALT_*`), or it formats on the paid key.
   The server itself formats nothing.
 - NITT also needs `LLM_EMBED_API_KEYS` (Voyage AI) to search for a question.
 
@@ -108,11 +112,10 @@ npm run dev                         # the website: http://localhost:5173
    see [what the NITT app may notice](#what-the-nitt-app-may-notice).
 7. **Never tried for real:** the Docker image, ARM64, a scraper request through GitHub, tracker emails,
    the website on the real Jobs database.
-8. **Money and quotas:** formatting uses Gemini keys on the free quota. Claude's scrapers use the plan of
+8. **Money and quotas:** formatting uses an NVIDIA key on its free tier (`LLM_ALT_*`), which is for testing only. Claude's scrapers use the plan of
    whoever owns the cloud task. Supabase's free plan ends at 500 MB, and a full load is expected to take
    about 400 MB.
-9. **Secrets** are in `.env` only, never in git. `.env.example` lists the names. `.env.gemini` is no longer
-   read: the Gemini keys go in `LLM_API_KEYS`.
+9. **Secrets** are in `.env` only, never in git. `.env.example` lists the names.
 10. **`data_new.zip` is not in the repository.** It is somebody else's list of career sites. Its useful
     boards are already in `jobs/boards/boards.csv`.
 
@@ -121,11 +124,11 @@ npm run dev                         # the website: http://localhost:5173
 ```sh
 uv sync
 uv run playwright install chromium
-cp .env.example .env                # DATABASE_URL, ADMIN_TOKEN, LLM_API_KEYS
+cp .env.example .env                # DATABASE_URL, ADMIN_TOKEN, LLM_ALT_API_KEYS
 uv run lynx db upgrade
 uv run lynx jobs import             # loads the 2,031 boards; reads none
 uv run lynx jobs scrape --board cred --board capgemini   # no model
-uv run lynx jobs format --limit 20  # a little Gemini quota
+uv run lynx jobs format --limit 20  # a call or two of the model
 uv run lynx jobs status             # counts, database size, model calls and tokens of the last day
 uv run python server.py             # http://127.0.0.1:8000
 ```
@@ -271,22 +274,19 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
   Wrong answers of the first round (a bank serving walk-in customers as a walk-in interview, "office" in a place
   name as on-site work, "internal" as intern) are gone and tested for. `degree` and `shift` are asked for each
   time, with "none" as an answer: left optional, plain ones were missed. An industry needs a quote.
-- `gemini-3.1-flash-lite` is a little weaker than `gemini-3.5-flash-lite`: it read two alternative demands ("3 years,
-  or a master's and 1 year") as a range. Both are in `LLM_MODELS`, for twice the daily quota.
 - 209 answers were stored first (the 200 newest postings, and nine from before). Checked against the texts, the
-  years were right wherever a posting did not contradict itself. A call held 35 texts and a text cost 1,300
-  tokens, so the rest needs about 2,600 calls. Free quotas are said to be 500 calls a day for each model and Google
-  project: under a day with keys of four projects, 3 with one.
+  years were right wherever a posting did not contradict itself. A text cost 1,300 tokens.
 - Years, branch and industry are asked for each time now, with "none" as an answer, like `degree` and `shift`.
 - The search index has a new layout: the first sync after the update builds it anew.
-- `LLM_ALT_*` settings add a second model provider beside the first (`docs/lynxlib/llm.md`). It was tried with NVIDIA NIM,
+- Jobs are formatted by NVIDIA NIM alone, through the `LLM_ALT_*` settings (`docs/lynxlib/llm.md`). Gemini, which did it
+  before, is no longer used, and what counted its keys and models is gone from `jobs/`. NVIDIA was chosen after a trial,
   whose free tier is for testing only: of 13 models only `nemotron-3.5-super-vl-120b-a12b` was fast and right enough.
   With the final prompt, on 30 postings that it was not tuned on, with a hand-made key of about 95 facts: Gemini
   (30 in a prompt) 91 right, 3 missed, 1 wrong, category 26 of 26. Nemotron (15 in a prompt) 90, 4, 0 and 26 of 26,
   with more key points, skills and benefits. One posting in a prompt gives Nemotron 91, 3, 2 and 25 of 26, and the
   most key points, but takes 15 times the calls. Differences this small are chance. Its thinking mode is no use here:
   it spends all its output on thinking. Its server takes one prompt a call. 12 calls at once were accepted.
-  `.env.example` has the values for it. Removing its lines from `.env` removes it.
+  `.env.example` has the values for it.
 - What a model must know has to stand in the prompt: some servers use the schema only to hold back wrong output, and
   the model never sees it. And what is optional in the schema gets skipped, so years, job type, work mode, branches,
   benefits and industry are asked for each time, with "none" or -1 as an answer.
@@ -349,7 +349,7 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
    cloud task exist. The issue trigger, network access and the GitHub App were not verified. Flipkart is a
    good first case.
 3. **Look at the formatting** of 20 to 200 texts before the rest. A full load is some 79,000 texts, about
-   4,000 calls, days on the free quota.
+   6,000 calls.
 4. **Connect the Jobs database** to the server that runs both apps: [how to](#connect-the-jobs-database).
 5. **Emails:** `EMAIL_ENABLED`, `SMTP_*`, `APP_BASE_URL`.
 

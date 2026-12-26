@@ -115,7 +115,7 @@ function Panel({ p, onRun, top, save }: Pick<Props, "p" | "onRun"> & {
   return (
     <div className="sheet-body trackers">
       <p ref={top} className="lead" tabIndex={-1}>
-        A tracker emails you new jobs that match all of its fields, once a day.
+        A tracker finds new jobs that match all of its fields. They show under the bell, and come by email once a day.
       </p>
       {problem && <p className="alert" role="alert">{problem}</p>}
       <p className="message" role="status">{message}</p>
@@ -174,6 +174,9 @@ function Panel({ p, onRun, top, save }: Pick<Props, "p" | "onRun"> & {
   );
 }
 
+/** Both at once, so that waking a paused tracker for one does not switch on the other. */
+const tell = (email_enabled: boolean, inapp_enabled: boolean): TrackerFields => ({ active: true, email_enabled, inapp_enabled });
+
 function Row({ tracker, change, onRun, onMails, onDeleted }: {
   tracker: Tracker;
   change: (path: string, options: { method: string; body?: TrackerFields }) => Promise<boolean>;
@@ -182,6 +185,7 @@ function Row({ tracker, change, onRun, onMails, onDeleted }: {
   onDeleted: () => void;
 }) {
   const [mails, setMails] = useState(tracker.active && tracker.email_enabled);
+  const [bell, setBell] = useState(tracker.active && tracker.inapp_enabled);
   const [leaving, setLeaving] = useState(false);
   const name = describe(tracker);
   return (
@@ -193,12 +197,21 @@ function Row({ tracker, change, onRun, onMails, onDeleted }: {
           name={`Email me: ${name}`}
           onChange={async (on) => {
             setMails(on);
-            const body = on ? { active: true, email_enabled: true } : { active: false };
-            if (await change(`trackers/${tracker.id}`, { method: "PATCH", body })) onMails();
+            if (await change(`trackers/${tracker.id}`, { method: "PATCH", body: tell(on, bell) })) onMails();
             else setMails(!on);
           }}
         >
           <span>Email me</span>
+        </Toggle>
+        <Toggle
+          checked={bell}
+          name={`Notify me here: ${name}`}
+          onChange={async (on) => {
+            setBell(on);
+            if (!await change(`trackers/${tracker.id}`, { method: "PATCH", body: tell(mails, on) })) setBell(!on);
+          }}
+        >
+          <span>Notify me here</span>
         </Toggle>
         <button type="button" aria-label={`Run: ${name}`} onClick={onRun}>Run</button>
         <button

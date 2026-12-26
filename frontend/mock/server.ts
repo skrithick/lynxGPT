@@ -10,7 +10,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Connect, Plugin } from "vite";
-import type { Facets, JobDetail, Tracker, TrackerFields, User } from "../src/lib/types.ts";
+import type { Facets, JobDetail, Notification, Tracker, TrackerFields, User } from "../src/lib/types.ts";
 import { card, failedSites, JOBS } from "./jobs.ts";
 import { answerTo, NOTICES, noticeText } from "./nitt.ts";
 
@@ -140,6 +140,25 @@ function admin(method: string, path: string, p: URLSearchParams, body: { slugs?:
   return [200, path.endsWith("claude") ? { approved: moved } : { dismissed: moved }];
 }
 
+/* ---------- Notifications ---------- */
+
+let told: Notification[] = [
+  ...NOTICES.slice(0, 6).map((n, i) => ({ source: "nitt", id: String(n.id), title: n.title, detail: "Issued this week", at: `${n.first_seen_at}Z`, read: i > 3 })),
+  ...JOBS.slice(0, 8).map((job, i) => ({
+    source: "jobs", id: job.id, title: job.title, at: new Date(Date.now() - (i * 9 + 1) * 3_600_000).toISOString(), read: i > 4,
+    detail: [job.company, job.location, job.salary_text].filter(Boolean).join(", "),
+  })),
+].sort((a, b) => b.at.localeCompare(a.at));
+
+function notifications(path: string, body: Record<string, unknown>): Reply {
+  if (path === "/notifications") return [200, { items: told, unread: told.filter((n) => !n.read).length, missing: [] }];
+  const upTo = (body.up_to ?? {}) as Record<string, string>;
+  told = told.map((n) => ({
+    ...n, read: n.read || (n.source === body.source && n.id === body.id) || n.at <= (upTo[n.source] ?? ""),
+  }));
+  return [204];
+}
+
 /* ---------- Answers, piece by piece ---------- */
 
 async function stream(question: string, res: ServerResponse): Promise<Reply | null> {
@@ -206,6 +225,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<Reply |
     sessions.delete(token);
     return [204];
   }
+  if (path.startsWith("/notifications")) return notifications(path, body);
   if (path === "/jobs") return search(p);
   if (path === "/jobs/suggest") return suggest(p.get("q") ?? "");
   if (path === "/jobs/stats") return [200, { jobs: JOBS.length, companies: 9, added_today: 2, synced_at: new Date(Date.now() - 1_500_000).toISOString() }];

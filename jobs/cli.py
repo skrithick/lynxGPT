@@ -65,11 +65,11 @@ async def _scrape(jobs: Jobs, args: argparse.Namespace) -> int:
 
 
 async def _format(jobs: Jobs, args: argparse.Namespace) -> int:
-    from jobs.formatter import format_pending, slots
+    from jobs.formatter import format_pending
     from jobs.labels import label_new
 
     deps = jobs.deps
-    parallel = slots(jobs.settings, deps.settings)
+    parallel = jobs.settings.jobs_llm_parallel
     labels = await label_new(deps.db, deps.llm, deps.clock, parallel=parallel)
     _say(labels=asdict(labels))
     if labels.stopped_by:

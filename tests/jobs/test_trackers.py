@@ -9,12 +9,16 @@ from pathlib import Path
 import pytest
 from sqlalchemy import insert, select
 
+from jobs.app import Jobs
+from jobs.index import sync_index
 from jobs.models import Job, JobText
+from jobs.operations import create_tracker
 from jobs.query import FILTERS
 from jobs.settings import JobSettings
-from jobs.trackers import digest_mail, run_digests
+from jobs.trackers import digest_mail, new_jobs, run_digests
 from lynxlib.accounts.models import User
 from lynxlib.alerts.digest import Alerts
+from lynxlib.alerts.inbox import Inbox
 from lynxlib.alerts.mail import FakeMailer
 from lynxlib.alerts.models import DigestLog
 from lynxlib.alerts.saved import create_saved
@@ -95,3 +99,37 @@ async def test_new_jobs_are_mailed_once_their_text_was_read(
     assert [m["Subject"] for m in mailer.sent] == ["1 new job for your trackers"]
     async with db.read() as s:
         assert (await s.scalars(select(DigestLog.record_ids))).all() == [["a"]]
+
+
+async def test_a_new_job_is_notified_on_the_website(db: Database, tmp_path: Path) -> None:
+    at = NOW - timedelta(hours=1)
+    row = {"site_id": 1, "company": "Acme  Ltd", "content_hash": "x", "location": "Pune",
+           "first_seen_at": at, "last_seen_at": at, "updated_at": at}  # fmt: skip
+    async with db.session() as s, s.begin():
+        await s.execute(insert(Site).values(id=1, slug="acme", name="Acme", url="https://x"))
+        for id_, title in (("a", "Java Developer"), ("b", "Nurse")):
+            url = f"https://x.test/{id_}"
+            await s.execute(insert(Job).values(id=id_, title=title, url=url, **row))
+        user = User(email="u@example.com", password_hash="x", created_at=at - timedelta(days=9))
+        s.add(user)
+        await s.flush()
+        uid = user.id
+    shared = Settings(_env_file=None)
+    path = tmp_path / "index.sqlite"
+    settings = JobSettings(_env_file=None, jobs_index_path=path, jobs_index_sync_s=0)
+    before = FixedClock(at - timedelta(days=1))
+    app = Jobs(Deps(shared, db, Cache.disabled(), FakeLLM(), before), settings)
+    # Its mail is off: the website is told all the same.
+    tracker = {"role_keywords": ["java"], "email_enabled": False}
+    assert (await create_tracker(app, uid, tracker))["inapp_enabled"] is True
+    await sync_index(db, settings, FixedClock(NOW))
+    app.index.refresh()
+    try:
+        inbox = Inbox(db, FixedClock(NOW), {"jobs": new_jobs(app)})
+        found = await inbox.list(uid)
+    finally:
+        app.index.close()
+    assert [(e.id, e.title, e.detail) for e in found.items] == [
+        ("a", "Java Developer", "Acme Ltd, Pune")
+    ]
+    assert (found.unread, found.missing) == (1, [])

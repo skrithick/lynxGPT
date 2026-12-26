@@ -25,12 +25,13 @@ export function navigate(to: string, { replace = false, state = null as unknown 
 export const plainClick = (e: MouseEvent) =>
   e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
 
-/** A link to another section, without loading the page anew. */
-export function Link({ href, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) {
+/** A link to another section, without loading the page anew. `onClick` runs first, however it is opened. */
+export function Link({ href, onClick, ...rest }: AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) {
   return createElement("a", {
     ...rest,
     href,
-    onClick: (e: MouseEvent) => {
+    onClick: (e: MouseEvent<HTMLAnchorElement>) => {
+      onClick?.(e);
       if (!plainClick(e)) return;
       e.preventDefault();
       if (href !== location.pathname + location.search) navigate(href);

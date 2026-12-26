@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMedia } from "../lib/hooks.ts";
+import { navigate, useQuery } from "../lib/router.ts";
 import { count } from "../lib/text.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
 import { Shell } from "../ui/Shell.tsx";
 import { Chat } from "./Chat.tsx";
-import { Notices, useNotices } from "./Notices.tsx";
+import { Notices, NoticeSheet, useNotices } from "./Notices.tsx";
 import { useChats } from "./useChats.ts";
 import "../styles/nitt.css";
 
@@ -24,6 +25,7 @@ export default function NittPage() {
   const [over, setOver] = useState(false);
   const [draft, setDraft] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);
+  const linked = new URLSearchParams(useQuery()).get("notice"); // as a notification leads here
   const asked = useRef(false); // a notice was asked about, so the focus goes to the question
 
   // The question box grows with its text.
@@ -46,7 +48,7 @@ export default function NittPage() {
       aria-haspopup={roomy ? undefined : "dialog"}
       onClick={() => (roomy ? setBeside(!beside) : setOver(true))}
     >
-      <Icon name="bell" />
+      <Icon name="page" />
       Notices
       {notices.all && notices.all.length > 0 && <span className="badge">{count(notices.all.length)}</span>}
     </button>
@@ -58,8 +60,10 @@ export default function NittPage() {
     box.current?.focus();
   }
 
+  const draftAbout = (title: string) => setDraft(`About the notice "${title.slice(0, 900)}": `);
+
   function askAbout(title: string) {
-    setDraft(`About the notice "${title.slice(0, 900)}": `);
+    draftAbout(title);
     asked.current = !roomy;
     setOver(false);
     if (roomy) box.current?.focus();
@@ -130,6 +134,16 @@ export default function NittPage() {
       >
         <Notices notices={notices} onAsk={askAbout} />
       </Sheet>
+      <NoticeSheet
+        id={linked}
+        known={notices.all?.find(({ id }) => String(id) === linked)}
+        open={linked !== null}
+        onClose={() => navigate("/nitt/", { replace: true })}
+        onAsk={(title) => {
+          draftAbout(title);
+          box.current?.focus();
+        }}
+      />
     </Shell>
   );
 }

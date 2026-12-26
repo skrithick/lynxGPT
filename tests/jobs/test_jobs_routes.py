@@ -234,7 +234,7 @@ async def test_trackers(filled: Database, tmp_path: Path) -> None:
         made = await client.post("/jobs/trackers", json=sent)
         assert made.status_code == 201
         tracker = made.json()
-        flags = {"active": True, "email_enabled": True, "inapp_enabled": False}
+        flags = {"active": True, "email_enabled": True, "inapp_enabled": True}
         rest = {"location": None, "experience_level": None, **flags}
         kept = {"id": tracker["id"], "created_at": tracker["created_at"]}
         assert tracker == {**sent, **rest, **kept}

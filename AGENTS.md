@@ -74,7 +74,7 @@ page of `docs/lynxlib/` that covers what you are working on.
 | store scraped, structured records and log their changes | `lynxlib.records` | [records](docs/lynxlib/records.md) |
 | search those records by filter, keyword and meaning, or from a fast local index | `lynxlib.search` | records |
 | a chat with history and tools, or "search and pick" | `lynxlib.chat` | records |
-| saved searches and daily email digests | `lynxlib.alerts` | records |
+| saved searches, daily email digests, and notifications on the website with what was read | `lynxlib.alerts` | records |
 | accounts, bearer tokens, sign-in guards | `lynxlib.accounts` | records |
 | list the sites to scrape (YAML to table) | `lynxlib.registry` | [scraping](docs/lynxlib/scraping.md) |
 | run scraper scripts safely, on a schedule | `lynxlib.scripts` | scraping |

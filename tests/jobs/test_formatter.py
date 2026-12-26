@@ -19,7 +19,7 @@ from jobs.settings import JobSettings
 from lynxlib.core.clock import FixedClock
 from lynxlib.core.errors import LLMCallError, LLMQuotaError
 from lynxlib.db import Database
-from lynxlib.llm import LLMResponse, LLMSettings, Message, Purpose, Usage
+from lynxlib.llm import LLMResponse, Message, Purpose, Usage
 from lynxlib.llm.fake import FakeCall, FakeLLM
 from lynxlib.registry.models import Site
 
@@ -173,10 +173,6 @@ async def test_the_model_sees_what_the_site_says_and_whom_a_job_is_for(db: Datab
     assert (row.job_type, row.fresher) == ("full_time", False)  # it asks for 2 years
 
 
-def one_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(formatter, "CALLS_PER_SLOT", 1)
-
-
 async def test_a_text_is_formatted_once_and_its_jobs_are_marked(db: Database) -> None:
     await add(db, "a", "b")
     async with db.session() as s, s.begin():  # a second job with the same text
@@ -285,35 +281,29 @@ async def test_a_cut_off_reply_keeps_what_parsed_and_splits_the_rest(db: Databas
     assert {t.attempts for t in (await texts(db)).values()} == {0}
 
 
-async def test_quota_ends_the_run_keeps_the_rest_and_costs_no_attempt(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_quota_ends_the_run_keeps_the_rest_and_costs_no_attempt(db: Database) -> None:
     def quota(titles: list[str], entries: Entries) -> None:
         if "a" not in titles:
             raise LLMQuotaError("out of quota")
 
     await add(db, *"abcdef")
     llm = Model(quota)
-    one_at_a_time(monkeypatch)
-    result = await run(db, llm, jobs_llm_batch_jobs=2)
+    result = await run(db, llm, jobs_llm_batch_jobs=2, jobs_llm_parallel=1)
     assert (result.done, result.pending, result.stopped_by) == (2, 4, "llm_quota")
     assert len(llm.batches) == 2
     assert {t.attempts for t in (await texts(db)).values()} == {0}
     assert (await run(db, Model())).done == 4
 
 
-async def test_an_interrupted_run_keeps_what_it_paid_for(
-    db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_an_interrupted_run_keeps_what_it_paid_for(db: Database) -> None:
     def crash(titles: list[str], entries: Entries) -> None:
         if "a" not in titles:
             raise RuntimeError("stopped")
 
     await add(db, *"abcd")
     llm = Model(crash)
-    one_at_a_time(monkeypatch)
     with pytest.raises(RuntimeError):
-        await run(db, llm, jobs_llm_batch_jobs=1)
+        await run(db, llm, jobs_llm_batch_jobs=1, jobs_llm_parallel=1)
     assert [h for h, t in (await texts(db)).items() if t.state == "done"] == ["a"]
 
 
@@ -334,7 +324,7 @@ async def test_a_provider_that_is_down_does_not_use_up_every_text(db: Database) 
 
     await add(db, *(f"t{n}" for n in range(60)))
     llm = Model(down)
-    result = await run(db, llm, jobs_llm_batch_jobs=2)
+    result = await run(db, llm, jobs_llm_batch_jobs=2, jobs_llm_parallel=5)
     assert (result.stopped_by, result.pending, result.failed) == ("llm_error", 60, 0)
     assert len(llm.batches) < 12
 
@@ -367,9 +357,3 @@ async def test_a_batch_over_the_input_budget_ends_the_run(db: Database) -> None:
     llm.settings.llm_budget_agent = 100
     result = await run(db, llm)
     assert (result.stopped_by, result.pending, llm.batches) == ("llm_budget", 1, [])
-
-
-async def test_calls_at_once_follow_the_keys_and_models(db: Database) -> None:
-    settings = LLMSettings(_env_file=None, llm_api_keys="a,b,c", llm_models="one,two")
-    run_ = formatter._Run(db, Model(), JobSettings(_env_file=None), FixedClock(NOW), settings)
-    assert run_.parallel == 30

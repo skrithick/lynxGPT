@@ -41,7 +41,7 @@ Do not buffer `/api/nitt/query/stream`, which streams. Behind such a proxy the b
 | Path | Holds |
 | --- | --- |
 | `src/lib/` | session and requests, the event stream, addresses, Markdown, theme |
-| `src/ui/` | the shell (sidebar and panel), sheets, menus, boxes: Radix with our classes |
+| `src/ui/` | the shell (sidebar and panel), the bell with its notifications, sheets, menus, boxes: Radix with our classes |
 | `src/account/` | signing in, one account for all of Lynx. Without a session `/jobs/` and `/nitt/` lead to `/sign-in/`. This hides the pages only: what guards data is the backend |
 | `src/jobs/`, `src/admin/`, `src/nitt/` | one page each; the admin page has a token of its own |
 | `src/styles/tokens.css` | every colour, light and dark |

@@ -9,22 +9,27 @@ from fastapi.responses import RedirectResponse
 
 from jobs.app import Jobs
 from jobs.routes import router as jobs_router
+from jobs.trackers import new_jobs
 from lynxlib.accounts.routes import router as accounts_router
+from lynxlib.alerts.routes import router as inbox_router
 from lynxlib.deps import Settings, build_deps
 from lynxlib.web.app import create_app
 from lynxlib.web.pages import SHARED, Pages
 from nitt.app import build_nitt
+from nitt.inbox import new_notices
 from nitt.routes import router as nitt_router
 
 # Without a database it still starts, so that /api/health can say what is missing.
 deps = build_deps(Settings(auth_email_domains=["nitt.edu"]), database_optional=True)
 nitt = build_nitt(deps)  # accounts and jobs are in the database of `deps`
+jobs = Jobs(deps)
 app = create_app(
     deps,
     mounts=[
         ("auth", accounts_router()),
         ("nitt", nitt_router(nitt)),
-        ("jobs", jobs_router(Jobs(deps))),
+        ("jobs", jobs_router(jobs)),
+        ("notifications", inbox_router({"nitt": new_notices(nitt), "jobs": new_jobs(jobs)})),
     ],
     databases={} if nitt.deps.db is deps.db else {"nitt": nitt.deps.db},
 )

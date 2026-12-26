@@ -65,7 +65,9 @@ function row(tracker) {
   mails.checked = tracker.active && tracker.email_enabled;
   mails.addEventListener("change", async () => {
     const on = mails.checked;
-    const body = on ? { active: true, email_enabled: true } : { active: false };
+    // Off stops the mail only: the tracker still notifies on the website, unless it was paused.
+    const paused = !tracker.active && { active: true, inapp_enabled: false };
+    const body = { ...(on && paused), email_enabled: on };
     if (await call(`trackers/${tracker.id}`, { method: "PATCH", body })) loadStatus();
     else mails.checked = !on;
   });

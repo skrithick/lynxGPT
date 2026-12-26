@@ -191,8 +191,9 @@ async def list_trackers(jobs: Jobs, user_id: int) -> list[dict[str, Any]]:
 
 
 async def create_tracker(jobs: Jobs, user_id: int, given: Mapping[str, Any]) -> dict[str, Any]:
+    """New ones notify on the website and by mail, unless told otherwise."""
     deps = jobs.deps
-    data = _as_saved(given, {})
+    data = _as_saved({"inapp_enabled": True, **given}, {})
     return _tracker(
         await saved.create_saved(deps.db, query.FILTERS, deps.clock, deps.settings, user_id, data)
     )

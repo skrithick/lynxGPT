@@ -5,6 +5,7 @@ import { SIGN_IN } from "../account/gate.ts";
 import { Link, navigate, usePath } from "../lib/router.ts";
 import { loadEmail, signOut, useEmail, useToken } from "../lib/session.ts";
 import { setTheme, type Theme, useTheme } from "../lib/theme.ts";
+import { Bell } from "./Bell.tsx";
 import { Icon, type IconName } from "./Icon.tsx";
 
 const THEMES: [Theme, string][] = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
@@ -90,7 +91,7 @@ interface Props {
   group?: ReactNode;
   /** Buttons at the foot. */
   foot?: ReactNode;
-  /** Buttons at the top right, before the theme and the account. */
+  /** Buttons at the top right, before the notifications, the theme and the account. */
   bar?: ReactNode;
   children: ReactNode;
 }
@@ -115,6 +116,7 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
   const own = (
     <div className="own">
       {bar}
+      {token && <Bell token={token} />}
       <ThemeMenu />
       {token && <AccountMenu />}
     </div>

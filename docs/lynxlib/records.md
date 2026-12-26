@@ -237,6 +237,20 @@ async def start(
   `alerts.local.LocalMatcher(index)` finds them in a local index, by `LocalDoc.ready`. Matches are
   then the cards, so give `Alerts` a template of your own. If the index is behind, digests fail and
   the next run has the same records, so keep it synced where the digests run.
+- `inbox.Inbox(db, clock, sources)`: what is new for a person on the website, and what of it they have read.
+  Mail and inbox know nothing of each other: a digest marks nothing as read, and reading changes no digest.
+  - A source is `async (user_id, since, until, limit) -> [InboxItem(id, title, at, detail)]`, newest first.
+    `at` is when the thing became news, not a date of its own. Items are not stored: the sources are asked each time.
+    `inbox.saved_matches(db, LocalMatcher(index), item)` is one: what a person's saved searches with
+    `inapp_enabled` find, each from when it was made. `item` makes an `InboxItem` of a card and its time.
+  - The routes are ready made. Mount them once, for all apps, with every app's source by name:
+    `("notifications", routes.router({"goods": source}))`, `from lynxlib.alerts import routes`. `GET ""` gives
+    `{items: [{source, id, title, detail, at, read}], unread, missing}`; `POST /read` takes `{source, id}` and
+    `POST /read-all` `{up_to: {source: at}}`, the `at` of the newest item shown, as it came; both give 204.
+  - A source that fails is named in `missing`, and the others are shown. The table `inbox_marks` needs a migration.
+  - Limits: 30 days, the newest 50 of each source, and an item shows about 10 minutes after it was stored
+    (`digest.COMMIT_MARGIN`), so that none can slip in behind what was marked as read. What came before the account
+    was made counts as read.
 - Mail goes out only with `EMAIL_ENABLED=true`. `FakeMailer` is for tests; `plain_template` is a
   default layout.
 

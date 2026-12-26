@@ -67,8 +67,26 @@ min_salary, remote, active, email_enabled, inapp_enabled, created_at}`. It needs
 field to match by (422). A job matches when it passes every field; of `role_keywords` one in the
 title is enough. A change touches only the fields sent, and null clears one.
 
+`email_enabled` is the daily mail and `inapp_enabled` the notifications on the website
+([below](#notifications)); each is on for a new tracker, and works without the other. `active: false` stops both.
+
 The status is `{enrolled, watermark, next_digest_at, last_digest: {status, job_count,
 created_at} | null, email_enabled}`.
+
+## Notifications
+
+For all apps, at `/api/notifications`, with the user's token. The routes are the library's
+([alerts](lynxlib/records.md#lynxlibalerts)); `server.py` gives them each app's news.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/notifications` | `{items: [{source, id, title, detail, at, read}], unread, missing}`, newest first |
+| `POST /api/notifications/read` | `{source, id}`: one is read (204) |
+| `POST /api/notifications/read-all` | `{up_to: {source: at}}`: all up to the newest shown of each source (204) |
+
+`source` is `jobs`, new jobs that the user's trackers match, `id` being the job's, or `nitt`, new notices, the
+same for everyone. `missing` names a source that could not be asked, as `jobs` while the search index is being built.
+Mail has no part in it: what was mailed stays unread here, and what was read here is still mailed.
 
 ## Assistant: not built, by the owner's decision
 

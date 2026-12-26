@@ -1,4 +1,4 @@
-"""The tables of saved searches and of what was mailed."""
+"""The tables of saved searches, of what was mailed, and of what was read in the inbox."""
 
 from __future__ import annotations
 
@@ -58,3 +58,14 @@ class DigestLog(Base):
     record_ids: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(_TS)
+
+
+class InboxMark(Base):
+    """What a person has read of one source of their inbox: all up to `read_to`, and `read_ids`."""
+
+    __tablename__ = "inbox_marks"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey(User.id, ondelete="CASCADE"), primary_key=True)
+    source: Mapped[str] = mapped_column(Text, primary_key=True)
+    read_to: Mapped[datetime | None] = mapped_column(_TS)
+    read_ids: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default="{}")

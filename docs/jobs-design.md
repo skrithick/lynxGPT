@@ -116,8 +116,8 @@ their names, colours or artwork. All values are in `frontend/src/styles/tokens.c
 - **Type**: Space Grotesk for the wordmark, the greeting and the titles of a page, job or notice; Figtree
   elsewhere, 16 px for what is read.
 - **Shell**: a sidebar with the page's main action (New chat, New search), the sections, the page's own list
-  or tools. Beside it a panel with a rounded corner, whose top right is cut out along a curve for the theme
-  and the account (a menu with the email and Sign out), after Notices on NITT. Under 1001 px these are in a top bar, and the sidebar is a drawer.
+  or tools. Beside it a panel with a rounded corner, whose top right is cut out along a curve for the
+  notifications, the theme and the account (a menu with the email and Sign out), after Notices on NITT. Under 1001 px these are in a top bar, and the sidebar is a drawer.
 - **The narrow sidebar**: icons stay where they were and their words fade. The letters of the wordmark swing
   down one after the other, until the word stands on its side, read upwards (`.letter` in `base.css`). Nothing moves for those who
   ask for less motion.
@@ -128,6 +128,10 @@ their names, colours or artwork. All values are in `frontend/src/styles/tokens.c
 - **Jobs**: one search box, the filters as pills, then the list and the open job side by side. A row has the
   company and the time, the title, then pay, place, experience and work mode, without boxes. Under 1001 px
   a job opens as a sheet.
+- **Notifications**: a bell with the number of unread ones ("9+" above nine), and a panel under it for NITT and Jobs
+  together, newest first. An unread one has a bold title and a dot in the accent; opening it, or "Mark all as read",
+  marks it. A job opens beside the search on screen, a notice as a sheet (`/nitt/?notice=<id>`). A tracker
+  has a switch for the mail and one for the bell. Trouble is said in one line above the list, which stays.
 - **Signing in**: `/sign-in/`, for the one account of Lynx. Without a session every section's address leads
   there, and back afterwards (`src/account/gate.ts`). A bar as wide as the content, then two columns: what
   Lynx is, and the form. Under 801 px the form comes between the promise and the list. **Admin** (by its own token): the states as tabs with

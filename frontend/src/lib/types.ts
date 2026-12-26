@@ -1,4 +1,5 @@
-// The answers of the API, as jobs/routes.py, nitt/routes.py and lynxlib/accounts/routes.py give them.
+// The answers of the API, as jobs/routes.py, nitt/routes.py and the routes.py of lynxlib/accounts/ and
+// lynxlib/alerts/ give them.
 
 export interface Job {
   id: string;
@@ -170,6 +171,22 @@ export interface NoticeVersion {
 export interface NoticeDetail {
   notice: Notice;
   versions: NoticeVersion[];
+}
+
+export interface Notification {
+  /** The section it is of: "nitt" or "jobs". */
+  source: string;
+  id: string;
+  title: string;
+  detail: string;
+  at: string;
+  read: boolean;
+}
+
+export interface Notifications {
+  items: Notification[];
+  unread: number;
+  missing: string[];
 }
 
 export interface User {
