@@ -1,6 +1,6 @@
 # Lynx frontend
 
-The pages of LynxGPT as a React app of its own: `/jobs/`, `/jobs/admin/` and `/nitt/`. It talks to the
+The pages of LynxGPT as a React app of its own: `/sign-in/`, `/jobs/`, `/jobs/admin/` and `/nitt/`. It talks to the
 backend only through `/api/...`. Vite, React, TypeScript, Radix UI and plain CSS.
 
 ```sh
@@ -32,7 +32,7 @@ Do not buffer `/api/nitt/query/stream`, which streams. Behind such a proxy the b
 | --- | --- |
 | `src/lib/` | session and requests, the event stream, addresses, Markdown, theme |
 | `src/ui/` | the shell (sidebar and panel), sheets, menus, boxes: Radix with our classes |
-| `src/account/` | signing in, which comes before every section: one account for all of Lynx |
+| `src/account/` | signing in, one account for all of Lynx. Without a session `/jobs/` and `/nitt/` lead to `/sign-in/`. This hides the pages only: what guards data is the backend |
 | `src/jobs/`, `src/admin/`, `src/nitt/` | one page each; the admin page has a token of its own |
 | `src/styles/tokens.css` | every colour, light and dark |
 | `public/` | fonts, icons, and the script that sets the theme before the first paint |
@@ -41,7 +41,7 @@ Do not buffer `/api/nitt/query/stream`, which streams. Behind such a proxy the b
 
 | What | Where |
 | --- | --- |
-| the session token of Jobs, the chosen theme, whether the sidebar is narrow | `localStorage` |
+| the session token of Lynx, the chosen theme, whether the sidebar is narrow | `localStorage` |
 | the admin token; the last 20 NITT chats of the tab (`src/nitt/history.ts`) | `sessionStorage` |
 
 Questions to NITT are private and computers are shared: they are never put in `localStorage` or sent

@@ -1,7 +1,8 @@
 import { type ReactNode, useState } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { useMedia, WIDE } from "../lib/hooks.ts";
-import { Link, usePath } from "../lib/router.ts";
+import { SIGN_IN } from "../account/gate.ts";
+import { Link, navigate, usePath } from "../lib/router.ts";
 import { signOut, useToken } from "../lib/session.ts";
 import { setTheme, type Theme, useTheme } from "../lib/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
@@ -82,9 +83,14 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
     <div className="own">
       {bar}
       <ThemeMenu />
-      {token && <Tool icon="leave" onClick={signOut}>Sign out</Tool>}
+      {token && <Tool icon="leave" onClick={leave}>Sign out</Tool>}
     </div>
   );
+
+  function leave() {
+    signOut();
+    navigate(SIGN_IN); // without the way back: the next person may be another
+  }
 
   function collapse() {
     try {

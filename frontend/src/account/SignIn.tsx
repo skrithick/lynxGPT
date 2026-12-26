@@ -9,7 +9,7 @@ function say(error: unknown): string {
   return `${text.charAt(0).toUpperCase()}${text.slice(1).replace(/\.$/, "")}.`;
 }
 
-/** The one way into Lynx, whichever section was asked for. */
+/** The one way into Lynx, whichever section was asked for. `main.tsx` leads on once there is a session. */
 export function SignIn() {
   useEffect(() => {
     document.title = "Sign in to Lynx";

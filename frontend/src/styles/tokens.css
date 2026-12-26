@@ -1,31 +1,32 @@
-/* Every colour of the app, once: light first, dark second. Every surface has a cast of the teal. */
+/* Every colour of the app, once: light first, dark second. Every surface has a faint cast of the teal,
+   which in full is only for what is acted on. */
 :root {
   color-scheme: light dark;
 
-  --ground: light-dark(#dcedea, #0a1514); /* the sidebar's top, the corner, what lies under the panel */
-  --ground-2: light-dark(#c9e2dd, #050b0a); /* the sidebar's foot */
-  --surface: light-dark(#f5fbfa, #12201e); /* the panel: what is read and worked in */
-  --raised: light-dark(#fbfefd, #192a28); /* menus, the drawer */
-  --glass: light-dark(rgb(251 254 253 / 0.88), rgb(27 45 43 / 0.82)); /* the question box, over text */
-  --ring: light-dark(rgb(0 105 95 / 0.11), rgb(102 201 187 / 0.08)); /* the band around it */
-  --subtle: light-dark(#e6f2f0, #182927); /* a question, grouped rows */
-  --button: light-dark(#dcecea, #1d312e);
-  --button-hover: light-dark(#cde3df, #263e3a);
-  --hover: light-dark(rgb(0 105 95 / 0.08), rgb(140 220 208 / 0.07));
-  --selected: light-dark(rgb(0 105 95 / 0.15), rgb(140 220 208 / 0.13));
-  --line: light-dark(#cfe3df, #21332f);
-  --line-strong: light-dark(#b3d1cb, #2f4743); /* menus, filters */
-  --edge: light-dark(#6d8b86, #627d78); /* fields, boxes, switches: 3:1 against what is around them */
+  --ground: light-dark(#e2ebe9, #0f1413); /* the sidebar's top, the corner, what lies under the panel */
+  --ground-2: light-dark(#d2dfdc, #070a0a); /* the sidebar's foot */
+  --surface: light-dark(#f7fafa, #181e1d); /* the panel: what is read and worked in */
+  --raised: light-dark(#fcfefd, #202827); /* menus, the drawer */
+  --glass: light-dark(rgb(252 254 253 / 0.88), rgb(35 43 42 / 0.82)); /* the question box, over text */
+  --ring: light-dark(rgb(66 97 92 / 0.11), rgb(151 190 184 / 0.08)); /* the band around it */
+  --subtle: light-dark(#eaf0ef, #1f2726); /* a question, grouped rows */
+  --button: light-dark(#e2eae9, #252f2d);
+  --button-hover: light-dark(#d5e0de, #303b39);
+  --hover: light-dark(rgb(66 97 92 / 0.08), rgb(177 211 205 / 0.07));
+  --selected: light-dark(rgb(66 97 92 / 0.15), rgb(177 211 205 / 0.13));
+  --line: light-dark(#d7e0de, #28312f);
+  --line-strong: light-dark(#bfcdca, #394442); /* menus, filters */
+  --edge: light-dark(#798785, #6d7a77); /* fields, boxes, switches: 3:1 against what is around them */
 
-  --ink: light-dark(#12403a, #e4f1ee);
-  --ink-2: light-dark(#40645e, #a0b8b3);
+  --ink: light-dark(#273c39, #e8efee);
+  --ink-2: light-dark(#4f605d, #a9b5b2);
 
   --primary: #00695f; /* the dark teal, filled, with white on it in both themes */
   --primary-hover: light-dark(#00574f, #007a6e);
   --primary-edge: light-dark(#004d45, #1f8478);
   --on-primary: #ffffff;
   --accent: light-dark(#00695f, #66c9bb); /* links, focus, small text and marks */
-  --tint: light-dark(#d3eae6, #173935);
+  --tint: light-dark(#dae8e5, #243634);
   --on-tint: light-dark(#004d45, #a3ded4);
 
   --error: light-dark(#a8231b, #f59a8c);

@@ -5,7 +5,7 @@
 
 /* ---------- Recent chats, in the sidebar ---------- */
 .history-head { display: flex; align-items: center; justify-content: space-between; padding-left: 9px; }
-.history-head h2 { font-size: 13px; line-height: 18px; color: var(--accent); letter-spacing: 0; }
+.history-head h2 { font-size: 13px; line-height: 18px; color: var(--ink-2); letter-spacing: 0; }
 .history-find { display: flex; align-items: center; gap: 11px; margin-bottom: 8px; padding-left: 9px; border-bottom: 1px solid var(--line-strong); color: var(--ink-2); }
 .history-find:focus-within { border-color: var(--accent); }
 .history-find .icon { width: 16px; height: 16px; }

@@ -17,7 +17,7 @@ const HEADERS = {
 function addresses(): Plugin {
   const lead: import("vite").Connect.NextHandleFunction = (req, res, next) => {
     const [path = "", query] = (req.url ?? "").split("?");
-    const to = path === "/" ? "/jobs/" : /^\/(jobs|jobs\/admin|nitt)$/.test(path) ? `${path}/` : null;
+    const to = path === "/" ? "/jobs/" : /^\/(jobs|jobs\/admin|nitt|sign-in)$/.test(path) ? `${path}/` : null;
     if (!to) return next();
     res.writeHead(307, { Location: query ? `${to}?${query}` : to }).end();
   };
@@ -39,7 +39,7 @@ export default defineConfig(({ mode }) => {
     preview: { port: 4173, strictPort: true, proxy, headers: HEADERS },
     build: {
       assetsInlineLimit: 0, // the policy refuses data: addresses
-      rollupOptions: { input: ["index.html", "jobs/index.html", "jobs/admin/index.html", "nitt/index.html"] },
+      rollupOptions: { input: ["index.html", "jobs/index.html", "jobs/admin/index.html", "nitt/index.html", "sign-in/index.html"] },
     },
     test: { environment: "jsdom", include: ["test/**/*.test.{ts,tsx}"] },
   };

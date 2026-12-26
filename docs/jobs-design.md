@@ -98,17 +98,17 @@ their names, colours or artwork. All values are in `frontend/src/styles/tokens.c
 
 | Role | Light | Dark |
 |---|---|---|
-| Ground (sidebar, corner, top bar), its foot | `#DCEDEA`, `#C9E2DD` | `#0A1514`, `#050B0A` |
-| Surface (the panel, sheets) | `#F5FBFA` | `#12201E` |
-| Subtle (a question) | `#E6F2F0` | `#182927` |
-| Hairline, field and box edge | `#CFE3DF`, `#6D8B86` | `#21332F`, `#627D78` |
-| Ink, secondary ink | `#12403A`, `#40645E` | `#E4F1EE`, `#A0B8B3` |
+| Ground (sidebar, corner, top bar), its foot | `#E2EBE9`, `#D2DFDC` | `#0F1413`, `#070A0A` |
+| Surface (the panel, sheets) | `#F7FAFA` | `#181E1D` |
+| Subtle (a question) | `#EAF0EF` | `#1F2726` |
+| Hairline, field and box edge | `#D7E0DE`, `#798785` | `#28312F`, `#6D7A77` |
+| Ink, secondary ink | `#273C39`, `#4F605D` | `#E8EFEE`, `#A9B5B2` |
 | Primary (filled actions, with white text) | `#00695F` | `#00695F`, edge `#1F8478` |
 | Accent (links, focus, small text) | `#00695F` | `#66C9BB` |
-| Accent container (set filters, citations), its text | `#D3EAE6`, `#004D45` | `#173935`, `#A3DED4` |
+| Accent container (set filters, citations), its text | `#DAE8E5`, `#004D45` | `#243634`, `#A3DED4` |
 | Error, its tint | `#A8231B`, `#FBE9E6` | `#F59A8C`, `#2F1F1B` |
 
-- **Grain**: every surface has a cast of the teal and a visible grain: `grain.svg` on the ground, the softer
+- **Grain**: every surface has a faint cast of the teal and a light grain: `grain.svg` on the ground, the softer
   `grain-soft.svg` on the panel, where there is text to read.
 - **Type**: Space Grotesk for the wordmark, the greeting and the titles of a page, job or notice; Figtree
   elsewhere, 16 px for what is read.
@@ -125,8 +125,9 @@ their names, colours or artwork. All values are in `frontend/src/styles/tokens.c
 - **Jobs**: one search box, the filters as pills, then the list and the open job side by side. A row has the
   company and the time, the title, then pay, place, experience and work mode, without boxes. Under 1001 px
   a job opens as a sheet.
-- **Signing in**: one page before all sections, for the one account of Lynx; it leads to the section asked
-  for. One column: the promise, the form, what there is. **Admin** (by its own token): the states as tabs with
+- **Signing in**: `/sign-in/`, for the one account of Lynx. Without a session every section's address leads
+  there, and back afterwards (`src/account/gate.ts`). A bar as wide as the content, then two columns: what
+  Lynx is, and the form. Under 801 px the form comes between the promise and the list. **Admin** (by its own token): the states as tabs with
   their counts, over one list.
 - Controls are 34 px high, 42 px on phones and touch screens; buttons have 9 px corners, filters are pills.
 - The theme follows the system until one is chosen; that choice is kept in the browser.
