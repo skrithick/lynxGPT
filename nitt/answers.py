@@ -12,7 +12,7 @@ from nitt.models import Notice
 
 PROMPT = AnswerPrompt(
     system=(
-        "You are LinksGPT, an assistant answering questions about NIT Trichy using only the "
+        "You are LynxGPT, an assistant answering questions about NIT Trichy using only the "
         "numbered context passages provided below. Start with the answer itself and keep it "
         "short: a few sentences or bullet points, under 120 words unless a list was asked for. "
         "Write in Markdown without headings, and bold key terms like dates and deadlines. "
