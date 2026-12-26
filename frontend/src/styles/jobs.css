@@ -40,7 +40,7 @@ button.sort { border-color: transparent; background: none; color: var(--ink-2); 
 button.sort:hover { background: var(--hover); color: var(--ink); }
 .corrected { padding: 8px 16px; border-bottom: 1px solid var(--line); }
 .list > .alert { margin: 12px; }
-.results { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; padding: 2px 8px 8px; }
+.results { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 2px 8px 8px; }
 .job { padding: 9px 10px 10px; border-radius: 9px; cursor: pointer; }
 .job:hover { background: var(--hover); }
 .job.open { background: var(--selected); }
@@ -108,7 +108,7 @@ button.skill:hover { border-color: var(--accent); background: var(--tint); color
 @media (min-width: 1001px) {
   .shell:has(.jobs) .panel { overflow: hidden; }
   .jobs { display: flex; flex-direction: column; height: calc(100dvh - 11px); }
-  .split { display: grid; flex: 1; grid-template-columns: minmax(320px, 5fr) minmax(0, 8fr); min-height: 0; }
+  .split { display: grid; flex: 1; grid-template-columns: clamp(310px, 32%, 420px) minmax(0, 1fr); min-height: 0; }
   .split.none { grid-template-columns: minmax(0, 1fr); }
   .list { min-height: 0; overflow-y: auto; border-right: 1px solid var(--line); }
   .split.none .list { border-right: 0; }
