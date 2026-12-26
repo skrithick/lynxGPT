@@ -172,7 +172,14 @@ export interface NoticeDetail {
   versions: NoticeVersion[];
 }
 
+export interface User {
+  id: number;
+  email: string;
+  profile: Record<string, unknown>;
+  is_admin: boolean;
+}
+
 export interface SignedIn {
   token: string;
-  user: { id: number; email: string; profile: Record<string, unknown>; is_admin: boolean };
+  user: User;
 }

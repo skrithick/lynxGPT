@@ -151,6 +151,7 @@ comma-separated. Durations end in `_S` and are in seconds.
 | Variable | Default | |
 | --- | --- | --- |
 | `SESSION_TTL_DAYS` | `30` |  |
+| `AUTH_EMAIL_DOMAINS` | empty | such as `example.com, example.org`: only these emails sign up or in; empty: any |
 | `SCRYPT_N` | `16384` | cost of a password hash |
 | `CACHE_AUTH_TTL_S` | `300` |  |
 | `RATE_AUTH_PER_IP` | `30` |  |

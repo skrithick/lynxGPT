@@ -282,6 +282,9 @@ async def chats(user: CurrentUser, deps: DepsDep) -> list[dict]:
 - `require_admin` is for signed-in admins (`User.is_admin`); `web.guards.require_admin_token` is one
   shared secret for operators. They are unrelated.
 - `profile` is free JSON for the app. It is sent back to the user, so keep nothing internal in it.
+- `AUTH_EMAIL_DOMAINS` allows emails of these domains only, without their subdomains. Others can neither
+  sign up nor in (422), and their open sessions no longer count. Nothing is deleted. It checks what was
+  typed, not that the address is the person's own.
 - There is no email verification and no password reset yet.
 
 ## Known limits

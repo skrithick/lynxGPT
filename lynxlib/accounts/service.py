@@ -90,11 +90,13 @@ class Accounts:
         self._cache = cache
         self._clock = clock
         self._settings = settings
+        self._domains = [d.lower().removeprefix("@") for d in settings.auth_email_domains]
 
     # --- signing in and out -----------------------------------------------------------------
 
     async def register(self, email: str, password: str) -> tuple[str, AuthUser]:
         e = normalize_email(email)
+        self._require_domain(e)
         check_password(password)
         pw = await self._hash(password)
         async with self._db.session() as s, s.begin():
@@ -111,6 +113,7 @@ class Accounts:
 
     async def login(self, email: str, password: str) -> tuple[str, AuthUser]:
         """A new session for the right password; refused after too many wrong ones."""
+        self._require_domain(email)
         row = await self._by_email(email)
         # An unknown email is checked too, so the time taken does not tell which emails exist.
         stored = (
@@ -140,8 +143,13 @@ class Accounts:
     async def authenticate(self, token: str) -> AuthUser | None:
         """Resolve a bearer token to its user: Redis first, else the database.
 
-        Expired sessions never match, and a cached entry never outlives its session.
+        Expired sessions never match, and a cached entry never outlives its session. Nor does one
+        whose email is not allowed, or is no longer.
         """
+        user = await self._session_user(token)
+        return user if user is not None and self._allowed(user.email) else None
+
+    async def _session_user(self, token: str) -> AuthUser | None:
         h = token_hash(token)
         now = self._clock.now()
         ttl_s = self._settings.cache_auth_ttl_s
@@ -246,6 +254,13 @@ class Accounts:
         return None if row is None else row.id
 
     # --- plumbing ---------------------------------------------------------------------------
+
+    def _allowed(self, email: str) -> bool:
+        return not self._domains or email.strip().lower().rpartition("@")[2] in self._domains
+
+    def _require_domain(self, email: str) -> None:
+        if not self._allowed(email):
+            raise ValidationFailed(f"use your {' or '.join(f'@{d}' for d in self._domains)} email")
 
     async def _by_email(self, email: str) -> Row[Any] | None:
         e = email.strip().lower()

@@ -1,9 +1,9 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { useMedia, WIDE } from "../lib/hooks.ts";
 import { SIGN_IN } from "../account/gate.ts";
 import { Link, navigate, usePath } from "../lib/router.ts";
-import { signOut, useToken } from "../lib/session.ts";
+import { loadEmail, signOut, useEmail, useToken } from "../lib/session.ts";
 import { setTheme, type Theme, useTheme } from "../lib/theme.ts";
 import { Icon, type IconName } from "./Icon.tsx";
 
@@ -36,6 +36,39 @@ export function ThemeMenu() {
   );
 }
 
+/** Who is signed in, and the way out. */
+function AccountMenu() {
+  const email = useEmail();
+  useEffect(() => void loadEmail(), []);
+
+  function leave() {
+    signOut();
+    navigate(SIGN_IN); // without the way back: the next person may be another
+  }
+
+  return (
+    <DropdownMenu.Root modal={false} onOpenChange={(open) => open && void loadEmail()}>
+      <DropdownMenu.Trigger className="tool" title="Account">
+        <Icon name="account" />
+        <span className="word">Account</span>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content className="menu account-menu" side="bottom" sideOffset={6} align="end" collisionPadding={8}>
+          <DropdownMenu.Label className="menu-who">
+            Signed in as
+            <strong>{email || "…"}</strong>
+          </DropdownMenu.Label>
+          <DropdownMenu.Separator className="menu-line" />
+          <DropdownMenu.Item className="menu-item" onSelect={leave}>
+            Sign out
+            <Icon name="leave" />
+          </DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
 const SECTIONS: [href: string, name: string, icon: IconName][] = [
   ["/jobs/", "Jobs", "briefcase"],
   ["/nitt/", "NITT", "book"],
@@ -57,7 +90,7 @@ interface Props {
   group?: ReactNode;
   /** Buttons at the foot. */
   foot?: ReactNode;
-  /** Buttons at the top right, before the theme and signing out. */
+  /** Buttons at the top right, before the theme and the account. */
   bar?: ReactNode;
   children: ReactNode;
 }
@@ -83,14 +116,9 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
     <div className="own">
       {bar}
       <ThemeMenu />
-      {token && <Tool icon="leave" onClick={leave}>Sign out</Tool>}
+      {token && <AccountMenu />}
     </div>
   );
-
-  function leave() {
-    signOut();
-    navigate(SIGN_IN); // without the way back: the next person may be another
-  }
 
   function collapse() {
     try {

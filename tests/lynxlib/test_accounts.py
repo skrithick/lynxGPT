@@ -730,3 +730,22 @@ async def test_per_user_limit(client: Client, register: Register) -> None:
     assert codes == [200, 200, 429]
     assert (await client.get("limited", headers=second)).status_code == 200
     assert (await client.get("limited")).status_code == 401
+
+
+@pytest.mark.parametrize("domains", [["x.com", "y.org"], ["@X.com", "Y.org"]])
+async def test_only_emails_of_the_allowed_domains_have_an_account(
+    db: Database, cache: Cache, clock: FixedClock, domains: list[str]
+) -> None:
+    anyone = Accounts(db, cache, clock, settings())
+    accounts = Accounts(db, cache, clock, settings(auth_email_domains=domains))
+    await accounts.register("Me@X.com", PW)
+    token, _ = await accounts.login(" me@x.COM ", PW)
+    assert await accounts.authenticate(token) is not None
+    await accounts.register("me@y.org", PW)
+    for other in ("me@z.com", "me@a.x.com", "me@notx.com", "x.com@z.com"):
+        old, _ = await anyone.register(other, PW)
+        assert await anyone.authenticate(old) is not None  # cached from here on
+        assert await accounts.authenticate(old) is None
+        for attempt in (accounts.login, accounts.register):
+            with pytest.raises(ValidationFailed, match=r"use your @x\.com or @y\.org email"):
+                await attempt(other, PW)

@@ -17,7 +17,7 @@ from nitt.app import build_nitt
 from nitt.routes import router as nitt_router
 
 # Without a database it still starts, so that /api/health can say what is missing.
-deps = build_deps(Settings(), database_optional=True)
+deps = build_deps(Settings(auth_email_domains=["nitt.edu"]), database_optional=True)
 nitt = build_nitt(deps)  # accounts and jobs are in the database of `deps`
 app = create_app(
     deps,

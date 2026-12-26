@@ -2,7 +2,7 @@
 // it, so nothing of it is in a build. What it keeps is gone when it stops.
 //
 // To see the less happy states:
-//   password "wrong"               signing in is refused
+//   password "wrong"               signing in is refused; so is an email that is not @nitt.edu
 //   search for "error" / "slow"    the list fails / takes 3 seconds
 //   a question with "fail"         the answer breaks off; "refuse": 429; "nothing": no sources
 //   admin token "wrong"            the token is refused; any other is accepted
@@ -10,7 +10,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Connect, Plugin } from "vite";
-import type { Facets, JobDetail, Tracker, TrackerFields } from "../src/lib/types.ts";
+import type { Facets, JobDetail, Tracker, TrackerFields, User } from "../src/lib/types.ts";
 import { card, failedSites, JOBS } from "./jobs.ts";
 import { answerTo, NOTICES, noticeText } from "./nitt.ts";
 
@@ -18,8 +18,9 @@ type Reply = [status: number, body?: unknown];
 
 const refuse = (status: number, code: string, message: string): Reply => [status, { error: { code, message } }];
 
-const sessions = new Set<string>();
+const sessions = new Map<string, string>(); // the token, and whose it is
 const sites = failedSites();
+const person = (email: string): User => ({ id: 1, email, profile: {}, is_admin: false });
 let trackers: Tracker[] = [];
 let ids = 0;
 
@@ -188,16 +189,19 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<Reply |
     return [200, { notice, versions: [version] }];
   }
   if (path === "/auth/login" || path === "/auth/register") {
+    const email = String(body.email).trim().toLowerCase();
+    if (!email.endsWith("@nitt.edu")) return refuse(422, "validation_failed", "use your @nitt.edu email");
     if (body.password === "wrong") return refuse(401, "unauthorized", "invalid email or password");
     const made = `mock-session-${++ids}`;
-    sessions.add(made);
-    return [path.endsWith("login") ? 200 : 201, { token: made, user: { id: 1, email: body.email, profile: {}, is_admin: false } }];
+    sessions.set(made, email);
+    return [path.endsWith("login") ? 200 : 201, { token: made, user: person(email) }];
   }
   if (path.startsWith("/jobs/admin/")) {
     if (req.headers["x-admin-token"] === "wrong") return refuse(401, "unauthorized", "admin token required");
     return admin(method, path, p, body);
   }
   if (!sessions.has(token)) return refuse(401, "unauthorized", "invalid or expired session");
+  if (path === "/auth/me") return [200, person(sessions.get(token)!)];
   if (path === "/auth/logout") {
     sessions.delete(token);
     return [204];

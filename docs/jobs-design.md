@@ -114,7 +114,7 @@ their names, colours or artwork. All values are in `frontend/src/styles/tokens.c
   elsewhere, 16 px for what is read.
 - **Shell**: a sidebar with the page's main action (New chat, New search), the sections, the page's own list
   or tools. Beside it a panel with a rounded corner, whose top right is cut out along a curve for the theme
-  and sign out, after Notices on NITT. Under 1001 px these are in a top bar, and the sidebar is a drawer.
+  and the account (a menu with the email and Sign out), after Notices on NITT. Under 1001 px these are in a top bar, and the sidebar is a drawer.
 - **The narrow sidebar**: icons stay where they were and their words fade. The letters of the wordmark swing
   down one after the other, until the word stands on its side, read upwards (`.letter` in `base.css`). Nothing moves for those who
   ask for less motion.

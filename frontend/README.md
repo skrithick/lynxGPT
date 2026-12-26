@@ -13,7 +13,7 @@ npm test           # and: npm run typecheck, npm run lint
 ```
 
 - **Another backend**: set `LYNX_API_TARGET`, in the shell or in `frontend/.env.local`, for `dev` and `preview`.
-- **Mock**: any email and password signs in, any admin token works. The words that bring up errors, slow
+- **Mock**: any `@nitt.edu` email and password signs in, any admin token works. The words that bring up errors, slow
   replies and empty answers are at the top of `mock/server.ts`. It is never part of a build.
   `npm run preview -- --mode mock` shows the build with it.
 
