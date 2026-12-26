@@ -17,6 +17,16 @@ npm test           # and: npm run typecheck, npm run lint
   replies and empty answers are at the top of `mock/server.ts`. It is never part of a build.
   `npm run preview -- --mode mock` shows the build with it.
 
+## With the real backend
+
+1. In the repository's root: `uv run python server.py`. It needs `.env`; which database goes where is in
+   [handoff.md](../handoff.md#connect-the-jobs-database).
+2. Here: `npm run dev`, then http://localhost:5173. Accounts made there are real, and so is the cost of questions.
+
+`http://localhost:5173/api/health` says whether both databases answer. A 502 means that the backend is not
+running. Vite refuses a second `dev` or `mock` for this folder: stop the first. `src/lib/types.ts` is written by hand
+after the routes, so a change there needs one here and in `mock/`.
+
 ## Hosting
 
 `dist/` is static files; each address has its own `index.html`, so no rewrite rules are needed. The host

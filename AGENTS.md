@@ -23,8 +23,11 @@ page of `docs/lynxlib/` that covers what you are working on.
 - `jobs/`: the Jobs app (scraped job openings), under `/api/jobs`. Its pages are in `jobs/web/`, served
   at `/jobs/` and `/jobs/admin/`. Its chat and AI search are left out by the owner's decision.
 - Account routes (`/api/auth`) come from `lynxlib.accounts.routes`, for all apps.
-- `frontend/`: the same pages as a separate React app, which only calls `/api`. See
-  [its README](frontend/README.md). The pages above stay until the owner decides.
+- `frontend/`: the new website for both apps, a separate React app that only calls `/api` and asks for one
+  sign-in for all of Lynx. See [its README](frontend/README.md). When a route's answer changes, change its
+  `src/lib/types.ts` and `mock/` too. The pages above stay until the owner decides.
+- NITT's tables may be in a database of their own, `NITT_DATABASE_URL`; accounts and jobs are in
+  `DATABASE_URL`. See [Data](docs/nitt.md#data).
 - `migrations/`: Alembic migrations. `tests/`: `lynxlib/`, `nitt/`, `jobs/` and shared fixtures.
 - What the pages of both apps share (colours, controls, signing in, the text from an API made safe to
   show) is in `lynxlib/web/ui/`, served at `/ui/`. `/` leads to `/jobs/`.
@@ -127,9 +130,8 @@ uv run lynx db upgrade                   # writes to DATABASE_URL; works from th
 
 ## Not proven yet
 
-Tests cover the library and both apps, but with fakes and local servers. Never run against
-the real thing so far: a model provider (chat and embeddings), OCR, the bucket, SMTP, a crawl of
-a live site, the agent on a live site, scripts asked for through GitHub, the Docker image. The Jobs
-app is further: its scraping ran on real sites, but on all of them, and with a real model for the
-formatting, only before it moved onto the library. Expect to adjust when they first are. Known limits
+Tests cover the library and both apps, but with fakes and local servers. The NITT app has run for real:
+crawl, OCR, bucket, embeddings and answers. So have the Jobs app's scraping and formatting. Never run
+against the real thing so far: SMTP, the agent on a live site, scripts asked for through GitHub, the
+Docker image, and the React app on the real Jobs database. Expect to adjust when they first are. Known limits
 are listed at the end of each page. [handoff.md](handoff.md) says what changed last, and what is open.

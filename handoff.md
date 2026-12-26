@@ -1,7 +1,89 @@
-# Handoff: the Jobs app, the shared pages and the NITT page
+# Handoff: the React app, the Jobs app, the shared pages and the NITT page
 
 State on 2026-12-26. It covers everything that the branch `jobs-app` added to `main`, and the fix after it. How things
 work is in `docs/`; this file says what changed, why, and what is still open.
+
+## Newest: one website, one sign-in, two databases (2026-12-26, evening)
+
+**In short:** `frontend/` is the new website for NITT and Jobs. It talks to the real backend, and one
+account opens both. NITT works on its real data. Jobs works too, but needs its own database connected:
+[how to](#connect-the-jobs-database).
+
+### What changed
+
+- **`frontend/` (React)** has its own design now, close to T3 Chat and T3 Code; only the dark teal and Space
+  Grotesk are as before. The design is in `docs/jobs-design.md`, how to run and host it in `frontend/README.md`.
+- **One sign-in for all of Lynx.** `/jobs/` and `/nitt/` lead to `/sign-in/` without a session, and back to
+  the address asked for afterwards. Signing out ends it in every tab. `/jobs/admin/` keeps its own token.
+- **Two databases, one server.** A free Supabase project (500 MB) does not hold both apps. The new
+  setting `NITT_DATABASE_URL` gives NITT its own:
+
+  | Setting | Holds |
+  | --- | --- |
+  | `DATABASE_URL` | jobs, accounts, sessions, trackers, the record of model usage |
+  | `NITT_DATABASE_URL` | notices, site pages, and their chunks and vectors |
+
+  Accounts are beside the jobs because trackers belong to accounts. Left empty, `NITT_DATABASE_URL` changes
+  nothing: a setup that only runs Jobs needs no edit.
+- **`lynxlib`**: `create_app(..., databases={name: db})` keeps further databases warm, reports them in
+  `/api/health` and closes them. Without it the server is as before.
+- **The React Jobs page follows the present API**: one "Location", "Posted 30+ days ago", and no "Openings".
+  When a field or filter of `/api/jobs` changes, change `frontend/src/lib/types.ts`, `frontend/src/jobs/` and
+  `frontend/mock/jobs.ts` in the same commit: nothing else notices that they no longer agree.
+- The routes, tables and Python code of the Jobs app were not touched, and there is no new migration.
+
+### Connect the Jobs database
+
+Whoever has the Jobs database sends its URL privately, never through git or an issue. Then, in `.env` on the
+machine that runs the server:
+
+1. If `DATABASE_URL` is the NITT database, rename that line to `NITT_DATABASE_URL`.
+2. Set `DATABASE_URL` to the Jobs database (Supabase: the session pooler, port 5432).
+3. It must be at migration 0009. `uv run alembic current` shows where it is, and `uv run lynx db upgrade`
+   updates it. That writes to the shared database, so agree on it first, and read what is said about 0008 below.
+   The NITT database is at 0007 and needs neither 0008 nor 0009.
+4. Restart the server. `/api/health` should say `"db": "ok"` and `"databases": {"nitt": "ok"}`. The list of
+   jobs is empty until the search index has been built.
+
+To know before starting:
+
+- Accounts made while `DATABASE_URL` was the NITT database stay there: those people sign up again.
+- `lynx nitt ...` uses `NITT_DATABASE_URL` where it is set, `lynx jobs ...` always `DATABASE_URL`.
+- **Model settings are shared.** NITT answers with `LLM_MODEL` (now DeepSeek through OpenRouter, held to
+  chosen hosts by `LLM_EXTRA_BODY`), which costs money. The Jobs worker formats with the same `LLM_*`
+  settings. So give the worker an `.env` of its own with the Gemini keys, or it formats on the paid key.
+  The server itself formats nothing.
+- NITT also needs `LLM_EMBED_API_KEYS` (Voyage AI) to search for a question.
+
+### Run it
+
+```sh
+uv sync
+uv run python server.py             # the backend, on port 8000
+
+cd frontend                         # in a second terminal
+npm ci
+npm run dev                         # the website: http://localhost:5173
+```
+
+`npm run mock` shows the website with made-up data, without a backend. Only one of `dev` and `mock` runs at a time.
+
+### Tested, and not
+
+- The real `server.py` ran on two throwaway databases with sample data and a stand-in for the model, and was
+  used through the website: accounts, sessions that end, questions, notices, search, filters, trackers, admin.
+- On the real NITT database: the server starts and serves the 118 notices. No account was made and no
+  question asked there through the new website.
+- Not yet: the website on the real Jobs database, on a server, on a real phone, or in Safari and Firefox.
+
+### Open
+
+- **The NITT routes are open to anyone who knows the address**; only the website asks for a sign-in. Agreed
+  for a small trial, with the limits on questions as the brake. Look at it again before a public launch.
+- The older pages (`jobs/web/`, `nitt/web/`, `lynxlib/web/ui/`) still run on port 8000. `server.py` does not serve the
+  React app: hosting it is in `frontend/README.md`. Whether the older ones go is for the owners to decide.
+- Each question uses up to three database connections at once: test the load before a wide launch.
+- Tracker emails need the mail settings, and `REDIS_URL` is not set.
 
 ## Read this first
 
@@ -17,13 +99,12 @@ work is in `docs/`; this file says what changed, why, and what is still open.
 4. **Run one worker only, anywhere.** `lynx jobs worker` starts on all 2,031 boards, on all formatting and
    on every queued Claude request. It has no small mode. A developer's machine and a server that share
    one database must not both run it.
-5. **NITT has a page now, at `/nitt/`,** and no data. Its owner has to know: `AGENTS.md` used to say that NITT
-   has no frontend. Loading data (`crawl`, `ingest-site`, `ingest-notices`) costs model and OCR credits
-   and was not done.
+5. **NITT has a page, at `/nitt/`,** and its data since 2026-12-26, in a database of its own: 118 notices and 2,776
+   site pages. Loading it again (`crawl`, `ingest-site`, `ingest-notices`) costs embedding and OCR credits.
 6. **`lynxlib` grew a lot.** Existing calls keep working, but a few things behave differently:
    see [what the NITT app may notice](#what-the-nitt-app-may-notice).
 7. **Never tried for real:** the Docker image, ARM64, a scraper request through GitHub, tracker emails,
-   a full run of the formatting, NITT against its real services.
+   the website on the real Jobs database.
 8. **Money and quotas:** formatting uses Gemini keys on the free quota. Claude's scrapers use the plan of
    whoever owns the cloud task. Supabase's free plan ends at 500 MB, and a full load is expected to take
    about 400 MB.
@@ -266,7 +347,7 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
    good first case.
 3. **Look at the formatting** of 20 to 200 texts before the rest. A full load is some 79,000 texts, about
    4,000 calls, days on the free quota.
-4. **NITT data:** start with `crawl --max-pages 20` and `ingest-site --max-pages 20`.
+4. **Connect the Jobs database** to the server that runs both apps: [how to](#connect-the-jobs-database).
 5. **Emails:** `EMAIL_ENABLED`, `SMTP_*`, `APP_BASE_URL`.
 
 ## Known problems
@@ -285,6 +366,8 @@ Redis, and a `setup` step that migrates and imports the boards. Steps: "Running 
 - More limits are at the end of `docs/jobs.md` and of each page in `docs/lynxlib/`.
 
 ## Checks
+
+On 2026-12-26, with the React app connected: ruff, mypy and all backend tests pass, and 35 tests of `frontend/`.
 
 On 2026-12-25:
 

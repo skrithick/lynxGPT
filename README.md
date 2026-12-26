@@ -4,8 +4,8 @@ A platform for students of NIT Trichy. It has a shared library, `lynxlib`, and t
 NITT app collects the institute's notices and site pages and answers questions from them. The
 [Jobs app](docs/jobs.md) collects job openings in India, and has web pages for searching them.
 
-The NITT app has not run against the real services yet (model, OCR, bucket, live site): tests use
-fakes.
+The website for both is the React app in [frontend/](frontend/README.md), with one sign-in. What changed last,
+and how to connect both databases, is in [handoff.md](handoff.md).
 
 ## Setup
 

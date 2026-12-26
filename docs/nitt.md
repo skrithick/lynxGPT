@@ -7,8 +7,8 @@ for one before it shows anything. The routes themselves are open. Setup, setting
 start the server are in the [README](../README.md). It
 starts from an empty database: nothing is carried over from the earlier backend (geese).
 
-Nothing has run against the real services yet (model, OCR, bucket, nitt.edu itself): tests use
-fakes. Start with `crawl --max-pages 20` and `ingest-site --max-pages 20`, and check one scan of
+It has run against the real services since 2026-12-26: 118 notices and 2,776 pages are stored. For another
+empty database, start with `crawl --max-pages 20` and `ingest-site --max-pages 20`, and check one scan of
 more than 10 pages. Notices have no limit: the first `ingest-notices` or `refresh` processes every
 notice on the list, for model and OCR credits.
 
