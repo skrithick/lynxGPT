@@ -113,9 +113,8 @@ their names, colours or artwork. All values are in `frontend/src/styles/tokens.c
 - **Type**: Space Grotesk for the wordmark, the greeting and the titles of a page, job or notice; Figtree
   elsewhere, 16 px for what is read.
 - **Shell**: a sidebar with the page's main action (New chat, New search), the sections, the page's own list
-  or tools; at its top, beside the wordmark, the theme and sign out. Beside it a panel with a rounded
-  corner, on NITT with its top right cut out along a curve for Notices. Under 1001 px there is a top bar,
-  and the sidebar is a drawer.
+  or tools. Beside it a panel with a rounded corner, whose top right is cut out along a curve for the theme
+  and sign out, after Notices on NITT. Under 1001 px these are in a top bar, and the sidebar is a drawer.
 - **The narrow sidebar**: icons stay where they were and their words fade. The letters of the wordmark swing
   down one after the other, until the word stands on its side, read upwards (`.letter` in `base.css`). Nothing moves for those who
   ask for less motion.

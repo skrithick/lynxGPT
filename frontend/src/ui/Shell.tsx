@@ -18,7 +18,7 @@ export function ThemeMenu() {
         <span className="word">Theme</span>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content className="menu" side="bottom" sideOffset={6} align="start" collisionPadding={8}>
+        <DropdownMenu.Content className="menu" side="bottom" sideOffset={6} align="end" collisionPadding={8}>
           <DropdownMenu.RadioGroup value={theme} onValueChange={(v) => setTheme(v as Theme)}>
             {THEMES.map(([value, text]) => (
               <DropdownMenu.RadioItem key={value} value={value} className="menu-item">
@@ -56,7 +56,7 @@ interface Props {
   group?: ReactNode;
   /** Buttons at the foot. */
   foot?: ReactNode;
-  /** Buttons at the top right: in the panel's corner, and in the bar of small screens. */
+  /** Buttons at the top right, before the theme and signing out. */
   bar?: ReactNode;
   children: ReactNode;
 }
@@ -77,9 +77,10 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
   const [narrow, setNarrow] = useState(readCollapsed);
   const collapsed = wide && narrow;
   const token = useToken();
-  /** At the top left on every page: they are about Lynx, not about a section. */
+  /** At the top right on every page: in the panel's corner, and in the bar of small screens. */
   const own = (
     <div className="own">
+      {bar}
       <ThemeMenu />
       {token && <Tool icon="leave" onClick={signOut}>Sign out</Tool>}
     </div>
@@ -133,7 +134,6 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
               <Icon name="sidebar" />
             </button>
             {STANDING}
-            {own}
           </div>
           {inside}
         </header>
@@ -155,7 +155,6 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
                 <div className="sidebar-head">
                   <Dialog.Title className="sr">Menu</Dialog.Title>
                   {brand}
-                  {own}
                   <Dialog.Close className="ghost icon-only" aria-label="Close menu">
                     <Icon name="close" />
                   </Dialog.Close>
@@ -164,15 +163,15 @@ export function Shell({ action, tools, group, foot, bar, children }: Props) {
               </Dialog.Content>
             </Dialog.Portal>
           </Dialog.Root>
-          <div className="bar-end">{bar}</div>
+          {own}
         </header>
       )}
       <div className="stage">
         <div className="panel">{children}</div>
-        {wide && bar && (
+        {wide && (
           <div className="corner">
             <svg className="curve" aria-hidden="true"><path d="M0 10.5C14 10.5 17 18 21 29S28 47.5 44 47.5" /></svg>
-            {bar}
+            {own}
           </div>
         )}
       </div>

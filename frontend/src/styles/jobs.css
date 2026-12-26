@@ -112,6 +112,7 @@ button.skill:hover { border-color: var(--accent); background: var(--tint); color
   .split.none { grid-template-columns: minmax(0, 1fr); }
   .list { min-height: 0; overflow-y: auto; border-right: 1px solid var(--line); }
   .split.none .list { border-right: 0; }
+  .toolbar .search { margin-right: 116px; } /* clear of the panel's corner */
   .heading { position: sticky; top: 0; z-index: 2; }
   .job { scroll-margin-top: 48px; }
   .detail { display: flex; flex-direction: column; min-height: 0; }

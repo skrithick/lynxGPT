@@ -1,6 +1,6 @@
 /* Signing in to Lynx: one column, the promise, the form, what there is. */
 body:has(.welcome) { background: var(--grain-soft) var(--surface); }
-.gate-bar { display: flex; align-items: center; gap: 4px; padding: 10px; }
+.gate-bar { display: flex; align-items: center; justify-content: space-between; padding: 10px; }
 .gate-bar .tool { width: 36px; min-height: 36px; padding: 0; background: none; color: var(--ink-2); }
 .gate-bar .tool:hover { background: var(--hover); color: var(--ink); }
 .gate-bar .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
