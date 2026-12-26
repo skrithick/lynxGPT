@@ -438,6 +438,14 @@ def test_a_salary_quote_must_be_in_the_text() -> None:
 
 
 @pytest.mark.parametrize(
+    ("who", "kept"), [("india", 600000), ("abroad", None), ("later", None), ("none", None)]
+)
+def test_only_pay_for_this_job_in_india_is_kept(who: str, kept: int | None) -> None:
+    pay = {"quote": "6 LPA", "who": who, "lo": 600000, "hi": 600000, "cur": "INR", "per": "year"}
+    assert read("CTC 6 LPA", s="1 offer", p=pay).salary_max == kept
+
+
+@pytest.mark.parametrize(
     ("text", "skill", "kept"),
     [
         ("Strong JS and k8s", "JavaScript", True),

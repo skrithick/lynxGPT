@@ -124,8 +124,8 @@ People filter jobs by the fields below, so a wrong one is worse than a missing o
 posting go through all of them: give each that its title, a block or its site: fields state \
 about this job, and leave the key out for the rest. Only y0, y1, jt, w, p, travel, branches, \
 benefits and industry are \
-always there: -1, -1, "none", "none", an empty quote, "none", [], [] and the name "none" when \
-nothing is stated. \
+always there: -1, -1, "none", "none", an empty quote and who "none", "none", \
+[], [] and the name "none" when nothing is stated. \
 Do not conclude anything from the employer's name, from the place or from what is usual. \
 Leave a field out, too, when the wording is unsure ("may", "if required", "not specified") or \
 can be read in two ways.
@@ -153,14 +153,22 @@ home" is onsite, and remote support, remote sites or a remote team say nothing. 
 done on the spot (cleaning, cooking, a plant) is not remote, whatever the site says.
 p: the pay of this job, wherever a block or a site: field states an amount (salary, CTC, stipend, \
 compensation, pay range or rate; often in the last blocks): quote (its exact words, amounts \
-included), lo and hi in full units (4.5 LPA is 450000), cur (INR for ₹, Rs, lakh or LPA), per (the \
-period those amounts are for: never convert them, 90,000 per month is 90000 and month). \
-A single amount is both lo and hi; "up to 6 LPA" has only hi, "from 15k" only lo. \
-{{"quote":""}} when no amount is stated ("competitive salary", "best in industry"), when the money \
-is something else (the company's revenue or funding, a budget or sales target, insurance cover, an \
-allowance, reimbursement, gift or bonus), for a filler such as "₹1.00 - ₹1.00", and when the pay \
-is for another job than this one: a full-time role that may follow this internship, or the same \
-work in another country than this job's location.
+included), who (whom that amount is for), lo and hi in full units (4.5 LPA is 450000), cur (INR \
+for ₹, Rs, lakh or LPA), per (the period those amounts are for: never convert them, 90,000 per \
+month is 90000 and month). A single amount is both lo and hi; "up to 6 LPA" has only hi, "from \
+15k" only lo. \
+Take the amount for India when several are given. who is one of:
+- india: a person hired for this very job in India. Rupees are, and so is any currency when the \
+location names only India.
+- abroad: the location names other countries beside India, and the amount is in dollars, euros or \
+the like without a word that it is for India. It is what those countries pay, also when it says \
+"the pay range for this position".
+- later: another role, as the full-time job that may follow this internship ("full-time \
+conversion: up to 6 LPA", "can transition into a role with 8 LPA").
+- none: no amount is stated ("competitive salary"; the quote is ""), or it is not a salary: the \
+company's revenue or funding, a budget or sales target, insurance cover, an allowance, \
+reimbursement or gift, a joining or referral bonus, a price per task or property, what such jobs \
+usually pay, or a filler such as "₹1.00 - ₹1.00".
 branches: the subjects named for the education asked for, each by the nearest of these names, \
 spelled exactly so: {"; ".join(BRANCHES)}. Information Technology and Cyber Security are Computer \
 Science & IT, Telecommunication is Electronics & Communication. \
@@ -217,7 +225,8 @@ EXAMPLE
 "need":["Graduate in any discipline, 60% throughout","MBA (preferred)","Marathi or Hindi"],\
 "t":"Banking & Insurance","k":["Account opening","Loans","Customer service"],\
 "q":"good","degree":"bachelors","y0":-1,"y1":-1,"jt":"none","w":"none",\
-"p":{{"quote":"CTC: 3.2 - 4.5 LPA","lo":320000,"hi":450000,"cur":"INR","per":"year"}},\
+"p":{{"quote":"CTC: 3.2 - 4.5 LPA","who":"india","lo":320000,"hi":450000,"cur":"INR",\
+"per":"year"}},\
 "travel":"none",\
 "branches":[],\
 "shift":"evening","c":"Sahyadri","e":"Graduate in any discipline, 60% throughout","marks":60,\
@@ -266,7 +275,15 @@ SCHEMA = _object(
             y1=_NUMBER,
             jt=_enum([*JOB_TYPES, "none"]),
             w=_enum([*WORK_MODES, "none"]),
-            p=_object("quote", quote=_TEXT, lo=_NUMBER, hi=_NUMBER, cur=_TEXT, per=_enum(PERIODS)),
+            p=_object(
+                "quote who",
+                quote=_TEXT,
+                who=_enum(["india", "abroad", "later", "none"]),
+                lo=_NUMBER,
+                hi=_NUMBER,
+                cur=_TEXT,
+                per=_enum(PERIODS),
+            ),
             # As text: a schema with too many choices is refused, and `facts` knows the names.
             branches={"type": "array", "items": _TEXT},
             travel=_enum(["yes", "no", "none"]),
@@ -801,7 +818,7 @@ def _experience(entry: dict[str, Any], source: _Source) -> tuple[float | None, f
 
 
 def _salary(pay: object, source: _Source) -> dict[str, Any]:
-    if not isinstance(pay, dict):
+    if not isinstance(pay, dict) or pay.get("who", "india") != "india":
         return {}
     quote = _string(pay.get("quote"), 300)
     if not quote or not _MONEY.search(quote) or _letters(quote) not in source.squashed:
