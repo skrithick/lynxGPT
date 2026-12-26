@@ -130,7 +130,7 @@ def test_the_wording_keeps_its_rules() -> None:
         "never cite one you didn't draw the answer from",
         "answer from the newest one that applies",
         "never add up or work out your own",
-        "Class timetables cannot be read reliably",
+        "Never work classes out from slot letters",
         "strictly newest first by date",
     ):
         assert rule in PROMPT.system

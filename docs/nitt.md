@@ -205,8 +205,10 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
   the search's own (`CURRENT_*` in `nitt/answers.py`): the old ones would crowd them out.
 - The prompt asks for short answers, from the newest passage that applies, with nothing worked out by
   the model itself. An empty reply is asked for once more.
-- Class timetables are only linked. Their text loses the empty cells and runs one class into the next,
-  and models read out wrong subjects.
+- In a file of class timetables, `spell_out` (`nitt/timetables.py`) puts each class under a heading
+  and writes out its courses by day before the text is cut and embedded. Models got the lookup from
+  slot letters to courses wrong. A day whose row is garbled in the PDF is marked not readable, and
+  is only linked. The stored text of a notice stays as it was read.
 - A follow-up is rewritten into a search query with one small extra model call.
 - Answers are cached for `ANSWER_CACHE_TTL_S` (a day), by question, shortened history, day, the
   version of the stored content and the model. Differently worded questions never share an answer.

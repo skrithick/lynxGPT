@@ -65,6 +65,7 @@ from nitt.rules import (
     is_dead_page,
     is_recent_notice,
 )
+from nitt.timetables import spell_out
 
 log = get_logger("nitt.ingest")
 
@@ -288,7 +289,7 @@ class _Run:
         """The text's chunks. An item with no text yet, such as a scan not yet converted, is
         stored under its heading if it has a title, so that it is among the latest ones."""
         corpus = self.nitt.corpus
-        chunks = await corpus.embed(heading, text, reuse=reuse)
+        chunks = await corpus.embed(heading, spell_out(text), reuse=reuse)
         if chunks or not title.strip():
             return chunks
         return await corpus.embed("", heading, reuse=reuse)
