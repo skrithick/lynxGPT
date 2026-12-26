@@ -67,9 +67,12 @@ Space Grotesk for titles, Inter for reading and labels, no monospace anywhere.
 - **Search and filters**: the search field with its button, and below it a row of pills that wraps when it must:
   Freshers, Location, Experience, Minimum pay, Any date, CGPA, Closing, More filters. More filters has a group for each
   list (level, industry, degree and so on), and "Also" for the yes-or-no ones; a group without jobs is left out. A set one is filled. Chosen cities, companies and the like are chips below.
-- **Minimum pay**: its pill opens a slider, here, in the React app and in the tracker form. Its steps (`PAY_STEPS`)
-  are closer together where most pay is. The amount is said in LPA and by the month while the thumb moves; the search
-  runs when it is let go. The menu says that jobs without a stated pay in rupees are left out.
+- **Sliders**: Experience, Minimum pay, Any date, CGPA and Closing open a slider, here and in the React app; the
+  tracker form has the one for pay. `SLIDERS` (`jobs/web/format.js`, `frontend/src/jobs/search.ts`: keep them alike)
+  holds the steps, closer together where most answers are, and the words. "Any" is at the left, but at the right for
+  the two limits in time, so that the filled part is what is included. The value is said in words while the thumb
+  moves, where it helps also in another way (by the month, "since 20 Dec"); the search runs when it is let go. A line
+  below says what becomes of jobs that don't state it.
 - **Jobs**: the list on the left, the open job on the right; each scrolls on its own. The first job is
   open until one is chosen. Under 1001 px there is only the list, and a job opens as a side sheet.
 - **Job row**: company initials, title, company, places and date, then pay, and level and work mode as tags. The open
@@ -90,6 +93,7 @@ Space Grotesk for titles, Inter for reading and labels, no monospace anywhere.
 | | Motion | With reduced motion |
 |---|---|---|
 | Switch thumb, pill selection, search field | 220 ms `cubic-bezier(0.2, 0, 0, 1)` | 100-120 ms fade, no travel |
+| Slider | the thumb goes where the finger goes, and settles on the nearest step in 220 ms, slowing down | no travel |
 | Buttons | 150 ms, same curve | 100 ms colour only |
 | Menus and popovers | 160 ms `cubic-bezier(0.16, 1, 0.3, 1)`, scale 0.94 to 1 from the trigger's corner | 100 ms fade |
 | Button to progress | 240 ms, then the fill | label swap |

@@ -67,49 +67,6 @@
       <div class="quick" role="group" aria-label="Filters">
         <button type="button" id="fresher" class="pill" aria-pressed="false">Freshers</button>
         <select id="add-city" class="pill" aria-label="Location"></select>
-        <select id="exp" class="pill" aria-label="Your experience">
-          <option value="">Experience</option>
-          <option value="0">0 years</option>
-          <option value="1">1 year</option>
-          <option value="2">2 years</option>
-          <option value="3">3 years</option>
-          <option value="5">5 years</option>
-          <option value="8">8 years</option>
-          <option value="12">12 years</option>
-        </select>
-        <button type="button" id="pay" class="pill" popovertarget="pay-menu"><span>Minimum pay</span><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#chevron"/></svg></button>
-        <div id="pay-menu" popover role="dialog" aria-label="Minimum pay">
-          <div class="pay-slider">
-            <p class="pay-now"><strong></strong> <span class="stats"></span></p>
-            <input type="range" class="pay-range" id="min_salary" aria-label="Minimum pay" min="0" max="17" value="0">
-            <p class="pay-ends stats" aria-hidden="true"><span>Any</span><span>₹1 Cr</span></p>
-          </div>
-          <p class="stats">Jobs that don't state their pay in rupees are left out once you set this.</p>
-        </div>
-        <select id="posted_days" class="pill" aria-label="Posted within">
-          <option value="">Any date</option>
-          <option value="1">Last 24 hours</option>
-          <option value="3">Last 3 days</option>
-          <option value="7">Last week</option>
-          <option value="14">Last 2 weeks</option>
-          <option value="30">Last month</option>
-        </select>
-        <select id="cgpa" class="pill" aria-label="Your CGPA">
-          <option value="">CGPA</option>
-          <option value="6">6 CGPA</option>
-          <option value="6.5">6.5 CGPA</option>
-          <option value="7">7 CGPA</option>
-          <option value="7.5">7.5 CGPA</option>
-          <option value="8">8 CGPA</option>
-          <option value="9">9 CGPA</option>
-        </select>
-        <select id="closing_days" class="pill" aria-label="Last day to apply">
-          <option value="">Closing</option>
-          <option value="3">Closes in 3 days</option>
-          <option value="7">Closes in a week</option>
-          <option value="14">Closes in 2 weeks</option>
-          <option value="30">Closes in a month</option>
-        </select>
         <button type="button" id="add-filter" class="pill" aria-haspopup="dialog" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#filter"/></svg>More filters</button>
         <button type="button" id="clear-filters" class="link" hidden>Clear filters</button>
         <button type="button" id="save-search" class="ghost" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="/ui/icons.svg#bell"/></svg>Track this search</button>
@@ -198,10 +155,10 @@
           </div>
           <div class="field">
             <label for="t-pay">Minimum pay</label>
-            <div class="pay-slider">
-              <p class="pay-now"><strong></strong> <span class="stats"></span></p>
-              <input type="range" class="pay-range" id="t-pay" name="min_salary" min="0" max="17" value="0">
-              <p class="pay-ends stats" aria-hidden="true"><span>Any</span><span>₹1 Cr</span></p>
+            <div class="step-slider">
+              <p class="step-now"><strong></strong> <span class="stats"></span></p>
+              <input type="range" class="step-range" id="t-pay" name="min_salary">
+              <p class="step-ends stats" aria-hidden="true"><span>Any</span><span>₹1 Cr</span></p>
             </div>
           </div>
           <label class="check"><input type="checkbox" name="remote" role="switch"> <span>Remote only</span></label>

@@ -1,6 +1,7 @@
 // The search in the address: its parameters, and what they are called.
 
 import type { Facets } from "../lib/types.ts";
+import { count, day } from "../lib/text.ts";
 import { label, salary } from "./format.ts";
 
 export const LIMIT = 20;
@@ -13,55 +14,94 @@ export const LIST_KEYS = [
 
 type Options = readonly (readonly [value: string, text: string])[];
 
-/** Where the pay slider stops, in rupees a year: close together where most pay is. "" is any pay. */
-export const PAY_STEPS: readonly string[] = [
-  "", ...[2, 3, 4, 5, 6, 8, 10, 12, 15, 18, 20, 25, 30, 40, 50, 75, 100].map((lakh) => String(lakh * 100_000)),
-];
+/** A filter with one value, chosen on a slider. */
+export interface Steps {
+  key: string;
+  name: string;
+  /** What its button says while nothing is set. */
+  unset: string;
+  /** Where the slider stops, closer together where most answers are. "" is any. */
+  steps: readonly string[];
+  text: (value: string) => string;
+  /** The same said another way, beside it. */
+  aside?: (value: string) => string;
+  ends: readonly [string, string];
+  /** What becomes of the jobs that don't say. */
+  note: string;
+}
 
-/** The step nearest to an amount: a shared link may carry any. */
-export function payStep(value: string): number {
-  const off = PAY_STEPS.map((step) => Math.abs(Number(step) - (Number(value) || 0)));
+/** Anything can stand in a link. */
+const isNumber = (value: string) => value !== "" && !Number.isNaN(Number(value));
+
+/** The step nearest to a value: a shared link may carry any. */
+export function nearest(steps: readonly string[], value: string): number {
+  if (!isNumber(value)) return steps.indexOf("");
+  const off = steps.map((step) => (step ? Math.abs(Number(step) - Number(value)) : Infinity));
   return off.indexOf(Math.min(...off));
 }
 
-/** "₹12 LPA or more" */
-export function payText(value: string): string {
-  const pay = Number(value) || null;
-  const said = salary({
-    salary_text: null, salary_min: pay, salary_max: pay, salary_currency: "INR", salary_period: "year",
-  });
-  return said ? `${said} or more` : "Any pay";
+const texts = (...steps: number[]) => steps.map(String);
+const upTo = (last: number) => Array.from({ length: last + 1 }, (_, n) => n);
+
+/** "Last week", "Closes in 3 days": weeks and months where the days make whole ones. */
+function span(days: number, one: string): string {
+  const [n, unit] = days % 30 === 0 ? [days / 30, "month"] : days % 7 === 0 ? [days / 7, "week"] : [days, "day"];
+  return n === 1 ? `${one}${unit}` : `${n} ${unit}s`;
 }
 
-/** Filters with one value, each a menu: its key, name, text while unset, and options. */
-export const SELECTS: readonly { key: string; name: string; unset: string; options: Options }[] = [
+/** The date so many days from now, at most the ten years that the server takes. */
+const inDays = (days: string, sign: 1 | -1) =>
+  day(new Date(Date.now() + sign * Math.min(Number(days) || 0, 3650) * 864e5).toISOString());
+
+export const PAY: Steps = {
+  key: "min_salary", name: "Minimum pay", unset: "Minimum pay",
+  steps: ["", ...[2, 3, 4, 5, 6, 8, 10, 12, 15, 18, 20, 25, 30, 40, 50, 75, 100].map((lakh) => String(lakh * 100_000))],
+  text: (value) => {
+    const pay = Number(value) || null;
+    const said = salary({
+      salary_text: null, salary_min: pay, salary_max: pay, salary_currency: "INR", salary_period: "year",
+    });
+    return said ? `${said} or more` : "Any pay";
+  },
+  aside: (value) => `about ₹${count(Math.round(Number(value) / 12_000) * 1000)} a month`,
+  ends: ["Any", "₹1 Cr"],
+  note: "Jobs that don't state their pay in rupees are left out once you set this.",
+};
+
+/** The filters with a slider, in the order of their buttons. */
+export const SLIDERS: readonly Steps[] = [
   {
     key: "exp", name: "Your experience", unset: "Experience",
-    options: [
-      ["0", "0 years"], ["1", "1 year"], ["2", "2 years"], ["3", "3 years"],
-      ["5", "5 years"], ["8", "8 years"], ["12", "12 years"],
-    ],
+    steps: ["", ...texts(...upTo(10), 12, 15, 20)],
+    text: (years) => (!isNumber(years) ? "Any experience" : years === "0" ? "No experience"
+      : `${years} ${years === "1" ? "year" : "years"} of experience`),
+    ends: ["Any", "20 years"],
+    note: "Most jobs that don't say how many years they want are left out once you set this.",
   },
+  PAY,
   {
     key: "posted_days", name: "Posted within", unset: "Any date",
-    options: [
-      ["1", "Last 24 hours"], ["3", "Last 3 days"], ["7", "Last week"],
-      ["14", "Last 2 weeks"], ["30", "Last month"],
-    ],
+    steps: [...texts(1, 2, 3, 4, 5, 7, 10, 14, 21, 30, 60, 90), ""],
+    text: (days) => (!Number(days) ? "Any date" : days === "1" ? "Last 24 hours" : `Last ${span(Number(days), "")}`),
+    aside: (days) => `since ${inDays(days, -1)}`,
+    ends: ["24 hours", "Any"],
+    note: "A job that doesn't give its date counts from the day we found it.",
   },
   {
     key: "cgpa", name: "Your CGPA", unset: "CGPA",
-    options: [
-      ["6", "6 CGPA"], ["6.5", "6.5 CGPA"], ["7", "7 CGPA"],
-      ["7.5", "7.5 CGPA"], ["8", "8 CGPA"], ["9", "9 CGPA"],
-    ],
+    steps: ["", ...upTo(50).map((n) => String((50 + n) / 10))],
+    text: (cgpa) => (isNumber(cgpa) ? `${cgpa} CGPA` : "Any CGPA"),
+    ends: ["Any", "10"],
+    note: "Jobs that ask for more are left out. Those that don't name a CGPA stay.",
   },
   {
     key: "closing_days", name: "Last day to apply", unset: "Closing",
-    options: [
-      ["3", "Closes in 3 days"], ["7", "Closes in a week"],
-      ["14", "Closes in 2 weeks"], ["30", "Closes in a month"],
-    ],
+    steps: [...texts(1, 2, 3, 5, 7, 10, 14, 21, 30, 60, 90), ""],
+    text: (days) => (!isNumber(days) ? "Any closing date" : days === "0" ? "Closes today"
+      : days === "1" ? "Closes by tomorrow" : `Closes in ${span(Number(days), "a ")}`),
+    aside: (days) => `by ${inDays(days, 1)}`,
+    ends: ["Tomorrow", "Any"],
+    note: "Only jobs that give a last day to apply are shown once you set this.",
   },
 ];
 
@@ -90,7 +130,7 @@ export const FACETS = [
 ] as const;
 
 const FILTER_KEYS: readonly string[] = [
-  ...LIST_KEYS, "fresher", "min_salary", ...SELECTS.map(({ key }) => key), ...FLAGS.map(([key]) => key), ...LINK_KEYS,
+  ...LIST_KEYS, "fresher", ...SLIDERS.map(({ key }) => key), ...FLAGS.map(([key]) => key), ...LINK_KEYS,
 ];
 
 const CHIP_NAMES: Record<string, string> = {

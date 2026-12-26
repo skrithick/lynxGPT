@@ -9,9 +9,9 @@ import { Icon } from "../ui/Icon.tsx";
 import { Select } from "../ui/Select.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
 import { label } from "./format.ts";
-import { PayFilter } from "./PaySlider.tsx";
+import { StepFilter } from "./StepSlider.tsx";
 import {
-  type Change, chips, clearFilters, FACETS, facetRows, FLAGS, isFiltered, SELECTS, set, toggle,
+  type Change, chips, clearFilters, FACETS, facetRows, FLAGS, isFiltered, set, SLIDERS, toggle,
 } from "./search.ts";
 
 interface Props {
@@ -59,19 +59,12 @@ export function Filters({ p, facets, go, total, onTrack }: Props) {
               Freshers
             </Toggle.Root>
             <CitySelect chosen={cities} facets={facets} go={go} />
-            <PayFilter
-              value={p.get("min_salary") ?? ""}
-              onChange={(value) => go((next) => set(next, "min_salary", value))}
-            />
-            {SELECTS.map(({ key, name, unset, options }) => (
-              <Select
-                key={key}
-                className="filter"
-                name={name}
-                unset={unset}
-                options={options}
-                value={p.get(key) ?? ""}
-                onChange={(value) => go((next) => set(next, key, value))}
+            {SLIDERS.map((of) => (
+              <StepFilter
+                key={of.key}
+                of={of}
+                value={p.get(of.key) ?? ""}
+                onChange={(value) => go((next) => set(next, of.key, value))}
               />
             ))}
             {phone ? moreFilters : <Popover.Trigger asChild>{moreFilters}</Popover.Trigger>}

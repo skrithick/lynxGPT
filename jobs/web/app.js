@@ -1,6 +1,6 @@
 import { ago, count, el, icon, markdown, webUrl } from "/ui/dom.js";
 import { request, signedIn, startSession } from "/ui/session.js";
-import { day, experience, label, PAY_STEPS, payText, places, posted, salary, sayPay, setPay } from "./format.js";
+import { day, experience, follow, label, places, posted, put, salary, SLIDERS } from "./format.js";
 import { closeTrackers, openTrackers } from "./trackers.js";
 
 const $ = (selector) => document.querySelector(selector);
@@ -10,7 +10,6 @@ const LIST_KEYS = [
   "city", "company", "category", "skills_all", "job_type", "work_mode",
   "level", "industry", "degree", "branch", "grad_year", "shift", "benefits",
 ];
-const SELECTS = ["exp", "posted_days", "cgpa", "closing_days"];
 // Yes-or-no filters, with the one answer that is worth a box.
 const FLAGS = [
   ["salary_shown", "true", "Pay is shown"], ["relocation", "true", "Relocation help"],
@@ -19,7 +18,7 @@ const FLAGS = [
 ];
 // These have no control here; a shared link may carry them, so they show as chips.
 const LINK_KEYS = ["location", "remote", "experience_level", "country", "posted_after", "site"];
-const VALUE_KEYS = ["fresher", "min_salary", ...SELECTS, ...FLAGS.map(([key]) => key), ...LINK_KEYS];
+const VALUE_KEYS = ["fresher", ...SLIDERS.map(({ key }) => key), ...FLAGS.map(([key]) => key), ...LINK_KEYS];
 const FACETS = [
   ["city", "Location"], ["work_mode", "Work mode"], ["job_type", "Job type"],
   ["level", "Level"], ["category", "Category"], ["industry", "Industry"], ["company", "Company"],
@@ -125,20 +124,17 @@ function render({ fromInput = false } = {}) {
     closeSuggestions();
   }
   $("#fresher").setAttribute("aria-pressed", String(p.get("fresher") === "true"));
-  for (const id of [...SELECTS, "sort"]) {
-    const control = $(`#${id}`);
-    const value = p.get(id) ?? "";
-    // A value from a shared link that is not one of the options still has to show.
-    if (value && ![...control.options].some((o) => o.value === value)) {
-      control.append(el("option", { value }, value));
-    }
-    if (control.value !== value) control.value = value;
-    if (id !== "sort") control.classList.toggle("selected", Boolean(value));
+  const sort = $("#sort");
+  const order = p.get("sort") ?? "";
+  // A value from a shared link that is not one of the options still has to show.
+  if (order && ![...sort.options].some((o) => o.value === order)) sort.append(el("option", { value: order }, order));
+  if (sort.value !== order) sort.value = order;
+  for (const of of SLIDERS) {
+    const value = p.get(of.key) ?? "";
+    put(of, $(`#${of.key}`), value);
+    $(`#${of.key}-pill span`).textContent = value ? of.text(value) : of.unset;
+    $(`#${of.key}-pill`).classList.toggle("selected", Boolean(value));
   }
-  const pay = p.get("min_salary") ?? "";
-  setPay($("#min_salary"), pay);
-  $("#pay span").textContent = pay ? payText(pay) : "Minimum pay";
-  $("#pay").classList.toggle("selected", Boolean(pay));
   renderChips(p);
   renderFacets();
   search();
@@ -410,19 +406,30 @@ function renderFacets() {
 $("#fresher").addEventListener("click", () =>
   go((p) => set(p, "fresher", p.get("fresher") === "true" ? "" : "true")));
 $("#add-city").addEventListener("change", (e) => go((p) => toggle(p, "city", e.target.value, true)));
-for (const id of [...SELECTS, "sort"]) {
-  $(`#${id}`).addEventListener("change", (e) => go((p) => set(p, id, e.target.value)));
-}
+$("#sort").addEventListener("change", (e) => go((p) => set(p, "sort", e.target.value)));
 
-$("#min_salary").addEventListener("input", (e) => sayPay(e.target, PAY_STEPS[e.target.value]));
-$("#min_salary").addEventListener("change", (e) => go((p) => set(p, "min_salary", PAY_STEPS[e.target.value])));
-$("#pay-menu").addEventListener("toggle", (e) => {
-  if (e.newState !== "open") return;
-  const at = $("#pay").getBoundingClientRect();
-  e.target.style.top = `${at.bottom + 6}px`;
-  e.target.style.left = `${Math.max(16, Math.min(at.left, innerWidth - e.target.offsetWidth - 16))}px`;
-  $("#min_salary").focus();
-});
+/** The slider behind a pill. It says its value on the way, and searches when it is let go. */
+function sliderFilter(of) {
+  const slider = el("input", { type: "range", class: "step-range", id: of.key, "aria-label": of.name });
+  const pill = el("button", { type: "button", id: `${of.key}-pill`, class: "pill", popovertarget: `${of.key}-menu` },
+    el("span", null, of.unset), icon("chevron"));
+  const menu = el("div", { id: `${of.key}-menu`, class: "step-menu", popover: true, role: "dialog", "aria-label": of.name },
+    el("div", { class: "step-slider" },
+      el("p", { class: "step-now" }, el("strong"), of.aside && el("span", { class: "stats" })),
+      slider,
+      el("p", { class: "step-ends stats", "aria-hidden": "true" }, of.ends.map((end) => el("span", null, end)))),
+    el("p", { class: "stats" }, of.note));
+  follow(of, slider, (value) => go((p) => set(p, of.key, value)));
+  menu.addEventListener("toggle", (e) => {
+    if (e.newState !== "open") return;
+    const at = pill.getBoundingClientRect();
+    menu.style.top = `${at.bottom + 6}px`;
+    menu.style.left = `${Math.max(16, Math.min(at.left, innerWidth - menu.offsetWidth - 16))}px`;
+    slider.focus();
+  });
+  return [pill, menu];
+}
+addFilter.before(...SLIDERS.flatMap(sliderFilter));
 
 function showPopover(open, { focus = false } = {}) {
   popover.hidden = !open;

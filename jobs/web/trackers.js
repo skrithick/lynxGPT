@@ -2,7 +2,7 @@
 
 import { ago, count, day, el } from "/ui/dom.js";
 import { request } from "/ui/session.js";
-import { label, PAY_STEPS, sayPay, setPay } from "./format.js";
+import { follow, label, PAY, put } from "./format.js";
 
 const $ = (selector) => document.querySelector(selector);
 const panel = $("#trackers");
@@ -124,23 +124,24 @@ function fill(p) {
   set("location", p.get("city") ?? p.get("location"));
   set("skills", p.getAll("skills_all").join(", "));
   set("job_type", p.get("job_type"));
-  setPay(form.elements.min_salary, p.get("min_salary") ?? "");
+  put(PAY, form.elements.min_salary, p.get("min_salary") ?? "");
   form.elements.remote.checked = p.get("remote") === "true" || p.getAll("work_mode").includes("remote");
 }
 
-form.elements.min_salary.addEventListener("input", (e) => sayPay(e.target, PAY_STEPS[e.target.value]));
-form.addEventListener("reset", () => setPay(form.elements.min_salary, ""));
+follow(PAY, form.elements.min_salary, (value) => put(PAY, form.elements.min_salary, value));
+form.addEventListener("reset", () => put(PAY, form.elements.min_salary, ""));
 
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
   const { role_keywords, company, location, skills, job_type, min_salary, remote } = form.elements;
+  const pay = PAY.steps[Math.round(min_salary.value)];
   const body = {
     ...(words(role_keywords.value).length > 0 && { role_keywords: words(role_keywords.value) }),
     ...(company.value.trim() && { company: company.value.trim() }),
     ...(location.value.trim() && { location: location.value.trim() }),
     ...(words(skills.value).length > 0 && { skills: words(skills.value) }),
     ...(job_type.value && { job_type: job_type.value }),
-    ...(PAY_STEPS[min_salary.value] && { min_salary: Number(PAY_STEPS[min_salary.value]) }),
+    ...(pay && { min_salary: Number(pay) }),
     ...(remote.checked && { remote: true }),
   };
   if (!Object.keys(body).length) {

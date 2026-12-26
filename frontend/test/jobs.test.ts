@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { Tracker } from "../src/lib/types.ts";
 import { experience, places, posted, salary } from "../src/jobs/format.ts";
 import {
-  apiQuery, chips, clearFilters, facetQuery, facetRows, isFiltered, jobHref, PAY_STEPS, payStep, payText, toggle,
+  apiQuery, chips, clearFilters, facetQuery, facetRows, isFiltered, jobHref, nearest, PAY, SLIDERS, toggle,
 } from "../src/jobs/search.ts";
 import { blankForm, describe as inWords, formFrom, toFields, toSearch } from "../src/jobs/tracker.ts";
 
@@ -57,13 +57,37 @@ test("pay and experience in words", () => {
   expect(experience({ experience_min: 3, experience_max: null })).toBe("3+ yrs");
 });
 
-test("the pay slider stands at the nearest step, and says the amount it was given", () => {
-  expect(PAY_STEPS.map(payStep)).toEqual(PAY_STEPS.map((_, i) => i));
-  expect(PAY_STEPS[payStep("700000")]).toBe("600000");
-  expect(payStep("99999999999")).toBe(PAY_STEPS.length - 1);
-  expect(payStep("x")).toBe(0);
-  expect(["", "x", "700000", "10000000"].map(payText)).toEqual(
+test("a slider stands at the nearest step, and says the value it was given", () => {
+  for (const { steps } of SLIDERS) {
+    expect(steps.map((step) => nearest(steps, step))).toEqual(steps.map((_, i) => i));
+    expect(steps.filter((step) => !step)).toEqual([""]);
+    expect(steps[nearest(steps, "x")]).toBe("");
+  }
+  const at = (key: string, value: string) => {
+    const { steps } = SLIDERS.find((s) => s.key === key)!;
+    return steps[nearest(steps, value)];
+  };
+  expect(at("min_salary", "700000")).toBe("600000");
+  expect(at("min_salary", "99999999999")).toBe("10000000");
+  expect(at("exp", "0")).toBe("0"); // no experience is an answer, not "any"
+  expect(at("posted_days", "365")).toBe("90"); // never "any", which would hide that a filter is set
+});
+
+test("the value of each slider in words", () => {
+  const said = (key: string, ...values: string[]) => values.map(SLIDERS.find((s) => s.key === key)!.text);
+  expect(["", "x", "700000", "10000000"].map(PAY.text)).toEqual(
     ["Any pay", "Any pay", "₹7 LPA or more", "₹1 Cr or more"]);
+  expect(said("exp", "", "0", "1", "12")).toEqual(
+    ["Any experience", "No experience", "1 year of experience", "12 years of experience"]);
+  expect(said("posted_days", "", "1", "3", "7", "21", "30", "90")).toEqual(
+    ["Any date", "Last 24 hours", "Last 3 days", "Last week", "Last 3 weeks", "Last month", "Last 3 months"]);
+  expect(said("cgpa", "", "7", "7.8")).toEqual(["Any CGPA", "7 CGPA", "7.8 CGPA"]);
+  expect(said("closing_days", "", "1", "3", "7", "14", "30")).toEqual(
+    ["Any closing date", "Closes by tomorrow", "Closes in 3 days", "Closes in a week", "Closes in 2 weeks", "Closes in a month"]);
+  for (const { text, aside, unset } of SLIDERS) { // a link may carry anything
+    expect(text("abc"), unset).toMatch(/^Any/);
+    for (const value of ["abc", "0", "-1", "1e300"]) expect(aside?.(value) ?? "").not.toMatch(/NaN|Invalid/);
+  }
 });
 
 test("the day a job was posted, and where it is, as the server gives them", () => {

@@ -6,8 +6,8 @@ import type { NotificationStatus, Tracker, TrackerFields } from "../lib/types.ts
 import { Toggle } from "../ui/Check.tsx";
 import { Select } from "../ui/Select.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
-import { PaySlider } from "./PaySlider.tsx";
-import { TRACKER_TYPES } from "./search.ts";
+import { PAY, TRACKER_TYPES } from "./search.ts";
+import { StepSlider } from "./StepSlider.tsx";
 import { blankForm, describe, formFrom, toFields, toSearch } from "./tracker.ts";
 
 function explain(error: unknown): string {
@@ -161,7 +161,7 @@ function Panel({ p, onRun, top, save }: Pick<Props, "p" | "onRun"> & {
         </div>
         <div className="field">
           <span className="label">Minimum pay</span>
-          <PaySlider value={form.min_salary} onChange={(min_salary) => setForm({ ...form, min_salary })} />
+          <StepSlider of={PAY} value={form.min_salary} onChange={(min_salary) => setForm({ ...form, min_salary })} />
         </div>
         <div className="wide submit">
           <Toggle checked={form.remote} onChange={(remote) => setForm({ ...form, remote })}>
