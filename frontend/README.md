@@ -52,7 +52,7 @@ Do not buffer `/api/nitt/query/stream`, which streams. Behind such a proxy the b
 | What | Where |
 | --- | --- |
 | the session token of Lynx, the chosen theme, whether the sidebar is narrow | `localStorage` |
-| the admin token; the last 20 NITT chats of the tab (`src/nitt/history.ts`) | `sessionStorage` |
+| the admin token; the last 20 NITT chats of the tab, with the summary of a long one (`src/nitt/history.ts`) | `sessionStorage` |
 
 Questions to NITT are private and computers are shared: they are never put in `localStorage` or sent
 anywhere to be kept, and "Clear recent chats" in the sidebar removes them.

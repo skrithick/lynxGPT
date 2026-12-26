@@ -147,7 +147,9 @@ def test_the_wording_keeps_its_rules() -> None:
         assert rule in PROMPT.system
     assert PROMPT.rewrite == (
         "Rewrite the user's last question as one standalone search query about NIT Trichy, using "
-        "the conversation only to resolve what it refers to. Reply with the query only."
+        "the conversation only to resolve what it refers to, and to name the student's own "
+        "programme and year or trimester, if they said it and the question does not name another. "
+        "Reply with the query only."
     )
     assert PROMPT.no_answer == "I don't have enough information to answer that."
 
@@ -684,3 +686,61 @@ async def test_the_present_schedule_is_not_crowded_out(db: Database) -> None:
     await ask(nitt, question)
     [call] = generations(llm)
     assert "15.02.2027" in call.messages[1].content
+
+
+async def test_a_chat_is_summed_up_and_the_summary_goes_with_the_next_question(
+    db: Database,
+) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm)
+    await add_notice(nitt, 1, "Fees", FEES)
+    llm.push("An MBA student, asked about fees.", "MBA examination fees", "Friday [1].")
+    async with client_of(nitt) as client:
+        turns = [{"question": "I am in MBA. Fees?", "answer": "On Friday [1]"}]
+        body = {"history": turns, "summary": "Lives in Opal."}
+        reply = await client.post("/query/summary", json=body)
+        assert reply.json() == {"summary": "An MBA student, asked about fees."}
+        asked = {"question": "When are my examination fees due?", **reply.json()}
+        assert (await client.post("/query", json=asked)).json()["sources"]
+    summed, rewritten, answered = generations(llm)
+    assert summed.messages[0].content == PROMPT.summary
+    assert "Lives in Opal." in summed.messages[1].content
+    assert "Q: I am in MBA. Fees?\nA: On Friday" in summed.messages[1].content
+    assert queries(llm, "MBA examination fees")
+    for call in (rewritten, answered):
+        assert "An MBA student" in call.messages[1].content
+
+
+@pytest.mark.parametrize("body", [{}, {"history": []}, {"history": "all of it"}])
+async def test_there_must_be_something_to_sum_up(db: Database, body: Any) -> None:
+    llm = FakeLLM()
+    async with client_of(nitt_of(db, llm)) as client:
+        assert (await client.post("/query/summary", json=body)).status_code == 422
+    assert llm.calls == []
+
+
+@pytest.mark.parametrize("summary", [None, 7, "\x00", "s" * 100_000])
+async def test_an_odd_summary_does_not_fail_the_question(db: Database, summary: Any) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm)
+    await add_notice(nitt, 1, "Fees", FEES)
+    llm.push("Friday [1].", "Friday [1].")  # a rewrite may come first
+    async with client_of(nitt) as client:
+        reply = await client.post("/query", json={"question": QUESTION, "summary": summary})
+    assert reply.status_code == 200
+    assert len(generations(llm)[-1].messages[1].content) < 3_000
+
+
+async def test_summaries_are_limited_apart_from_questions_but_count_for_the_day(
+    db: Database,
+) -> None:
+    llm = FakeLLM()
+    limits = NittSettings(nitt_questions_per_minute=1, nitt_questions_per_day=2)
+    nitt = Nitt(nitt_of(db, llm, cache=Cache()).deps, limits)
+    await add_notice(nitt, 1, "Fees", FEES)
+    llm.push("Friday [1].", "A summary.")
+    async with client_of(nitt) as client:
+        body = {"history": [{"question": "Fees?", "answer": "Friday"}]}
+        assert (await client.post("/query", json={"question": QUESTION})).status_code == 200
+        assert (await client.post("/query/summary", json=body)).status_code == 200
+        assert (await client.post("/query/summary", json=body)).status_code == 429

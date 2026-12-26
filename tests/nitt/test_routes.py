@@ -177,8 +177,8 @@ async def test_a_long_chat_never_fails_and_only_the_last_turns_are_read(db: Data
     reply = await ask(nitt, QUESTION, history)
     assert reply.status_code == 200
     prompt = generations(llm)[0].messages[1].content
-    assert "question number 47" in prompt
-    assert "question number 46" not in prompt
+    assert "question number 44" in prompt
+    assert "question number 43" not in prompt
 
 
 @pytest.mark.parametrize(
@@ -589,6 +589,7 @@ async def test_the_server_imports_without_a_database_or_a_key() -> None:
             ("/api/health", "get"),
             ("/api/nitt/query", "post"),
             ("/api/nitt/query/stream", "post"),
+            ("/api/nitt/query/summary", "post"),
             ("/api/nitt/notices", "get"),
             ("/api/nitt/notices/{notice_id}", "get"),
             ("/api/nitt/pages", "get"),

@@ -27,11 +27,10 @@ from lynxlib.documents.text import storable
 from lynxlib.fetch import FetchError
 from lynxlib.retrieval import Answer
 from lynxlib.retrieval import Turn as EarlierTurn
-from lynxlib.retrieval.history import HISTORY_TURNS
 from lynxlib.web.events import Event, event_stream
 from lynxlib.web.guards import client_ip, enforce, limited_body, require_admin_token
 from nitt import models, operations
-from nitt.answers import NEWEST_NOTICES, build_answerer
+from nitt.answers import CHAT_TURNS, NEWEST_NOTICES, build_answerer
 from nitt.app import Nitt
 from nitt.ingest import IngestSummary, SiteIngestSummary
 
@@ -42,6 +41,8 @@ SITE_UNREADABLE = "The institute's site could not be read"
 CRAWL_FAILED = "The crawl failed; see the server's log"
 DAY_USED_UP = "Today's limit on questions is reached; try again tomorrow"
 QUESTION_CHARS = 1_000
+SUMMARY_CHARS = 1_500
+SUMMARY_TURNS = 8  # summed up at once
 BODY_BYTES = 1_048_576  # far more than a question with a long chat needs
 _SOURCE_TYPES = {"notices": "notice", "site_pages": "page"}
 
@@ -64,9 +65,23 @@ class Turn(BaseModel):
         return value[:QUESTION_CHARS]
 
 
+def _turns(value: object, most: int) -> object:
+    """The turns that are read, so that no earlier one can fail the request."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        return value
+    return [turn if isinstance(turn, dict) else {} for turn in value[-most:]]
+
+
+def _summary(value: object) -> str:
+    return storable(value)[:SUMMARY_CHARS] if isinstance(value, str) else ""
+
+
 class QueryRequest(BaseModel):
     question: str = Field(min_length=1, max_length=QUESTION_CHARS)
     history: list[Turn] = []  # earlier turns of this chat, oldest first; only the last few are used
+    summary: str = ""  # of the turns before those, as `/query/summary` gave it
 
     @field_validator("question", mode="before")
     @classmethod
@@ -77,12 +92,31 @@ class QueryRequest(BaseModel):
     @field_validator("history", mode="before")
     @classmethod
     def _last_turns(cls, value: object) -> object:
-        """The turns that are read, so that no earlier one can fail the request."""
-        if value is None:
-            return []
-        if not isinstance(value, list):
-            return value
-        return [turn if isinstance(turn, dict) else {} for turn in value[-HISTORY_TURNS:]]
+        return _turns(value, CHAT_TURNS)
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _short(cls, value: object) -> str:
+        return _summary(value)
+
+
+class SummaryRequest(BaseModel):
+    history: list[Turn] = Field(min_length=1)  # the turns to sum up, oldest first
+    summary: str = ""  # of the turns before them
+
+    @field_validator("history", mode="before")
+    @classmethod
+    def _last_turns(cls, value: object) -> object:
+        return _turns(value, SUMMARY_TURNS)
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _short(cls, value: object) -> str:
+        return _summary(value)
+
+
+class SummaryResponse(BaseModel):
+    summary: str
 
 
 class Source(BaseModel):
@@ -96,7 +130,7 @@ class QueryResponse(BaseModel):
     sources: list[Source]
 
 
-def _earlier(body: QueryRequest) -> list[EarlierTurn]:
+def _earlier(body: QueryRequest | SummaryRequest) -> list[EarlierTurn]:
     return [EarlierTurn(t.question, t.answer) for t in body.history if t.question or t.answer]
 
 
@@ -188,12 +222,13 @@ def router(nitt: Nitt) -> APIRouter:
     answerer = build_answerer(nitt)
     db = nitt.deps.db
 
-    async def allow_question(request: Request) -> None:
-        """Count a question against the caller's limit, then against everybody's."""
+    async def allow(request: Request, what: str) -> None:
+        """Count a model call against the caller's limit for `what`, then against everybody's
+        for the day."""
         limits, deps = nitt.settings, nitt.deps
         ip = client_ip(request, deps)
         # The caller's own first: one who is over it must not use up the others' day.
-        await enforce(deps, "nitt_question", ip, limits.nitt_questions_per_minute, 60)
+        await enforce(deps, what, ip, limits.nitt_questions_per_minute, 60)
         try:
             await enforce(deps, "nitt_day", "all", limits.nitt_questions_per_day, 86_400)
         except TooManyRequests as exc:
@@ -211,17 +246,18 @@ def router(nitt: Nitt) -> APIRouter:
 
     @anyone.post("/query", response_model=QueryResponse)
     async def query(body: QueryRequest, request: Request) -> QueryResponse:
-        await allow_question(request)
-        return _reply(await answerer.ask(body.question, _earlier(body)))
+        await allow(request, "nitt_question")
+        return _reply(await answerer.ask(body.question, _earlier(body), summary=body.summary))
 
     @anyone.post("/query/stream", response_class=StreamingResponse)
     async def query_stream(body: QueryRequest, request: Request) -> StreamingResponse:
         """Server-sent events: `text` for each piece as it is written, `{"text"}`, then `answer`,
         the body of `/query`, which replaces them. If it breaks off, `error` comes last."""
-        await allow_question(request)
+        await allow(request, "nitt_question")
+        written = answerer.stream(body.question, _earlier(body), summary=body.summary)
 
         async def events() -> AsyncGenerator[Event]:
-            async with aclosing(answerer.stream(body.question, _earlier(body))) as pieces:
+            async with aclosing(written) as pieces:
                 async for piece in pieces:
                     if isinstance(piece, str):
                         yield "text", {"text": piece}
@@ -229,6 +265,14 @@ def router(nitt: Nitt) -> APIRouter:
                         yield "answer", _reply(piece).model_dump()
 
         return await event_stream(events())
+
+    @anyone.post("/query/summary", response_model=SummaryResponse)
+    async def query_summary(body: SummaryRequest, request: Request) -> SummaryResponse:
+        """The older turns of a chat in a few lines, for the page to keep and send with its next
+        questions. Nothing of it is stored."""
+        await allow(request, "nitt_summary")
+        text = await answerer.summarize(_earlier(body), summary=body.summary)
+        return SummaryResponse(summary=text[:SUMMARY_CHARS])
 
     @anyone.get("/notices", response_model=list[Notice])
     async def notices() -> Any:

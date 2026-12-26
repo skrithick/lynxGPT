@@ -269,6 +269,15 @@ async def ask(deps: Deps, question: str) -> Answer:
   different prompts or names, or they share cached answers.
 - A follow-up costs one extra small call, to rewrite it. The caller passes the history; the server
   keeps none.
+- For longer conversations: `Answerer(history_turns=, history_answer_chars=)` reads more than the last
+  3 turns and 300 characters of an answer. What lies before them is given as
+  `ask(question, history, summary=...)`, which `await answerer.summarize(old_turns, summary=before)`
+  makes with one model call, by the wording in `AnswerPrompt.summary`. The caller keeps the text and
+  decides when to make it: best every few turns, while nobody waits, with the last turns left out, as
+  a follow-up is mostly about those. If it fails, go on with the turns.
+- `Answerer(personal=True)` also rewrites a question about the one who asks ("when are my exams?") if
+  something was said before, and every question once they spoke of themselves or there is a summary, so
+  that the search knows which programme or office is meant. Let `AnswerPrompt.rewrite` say to name it.
 - `stream(question, history)` is `ask` in pieces: it yields the model's text as it is written (`str`),
   then the `Answer`. The pieces are a preview, with the passage numbers the model was given; the
   `Answer` renumbers them, so show it in their place. A cached answer, or "nothing found", comes

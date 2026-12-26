@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "vitest";
-import { type Asked, loadChats, put, saveChats, STOPPED } from "../src/nitt/history.ts";
+import { type Asked, due, loadChats, put, saveChats, STOPPED, unsummed } from "../src/nitt/history.ts";
 
 const turn = (id: number, part: Partial<Asked> = {}): Asked => ({ id, question: `q${id}`, text: "", ...part });
 
@@ -38,4 +38,34 @@ test("what is not a chat is left out", () => {
     sessionStorage.setItem("lynx-nitt-chats", kept);
     expect(loadChats()).toEqual([]);
   }
+});
+
+const answered = (...ids: number[]) => ids.map((id) => turn(id, { reply: { answer: `a${id}`, sources: [] } }));
+const ids = (turns: Asked[]) => turns.map((t) => t.id);
+
+test("after six answers all but the last two are summed up, and then again four later", () => {
+  expect(due({ id: 1, turns: answered(1, 2, 3, 4, 5) })).toEqual([]);
+  expect(ids(due({ id: 1, turns: answered(1, 2, 3, 4, 5, 6) }))).toEqual([1, 2, 3, 4]);
+  const memory = { text: "of 2nd year", upTo: 4 };
+  const later = { id: 1, memory, turns: answered(1, 2, 3, 4, 5, 6, 7, 8, 9) };
+  expect(ids(unsummed(later))).toEqual([5, 6, 7, 8, 9]);
+  expect(due(later)).toEqual([]);
+  expect(ids(due({ ...later, turns: answered(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) }))).toEqual([5, 6, 7, 8]);
+});
+
+test("questions without an answer are not summed up, and no more at once than the server takes", () => {
+  const some = [...answered(1, 2, 3), turn(4, { problem: "no" }), ...answered(5, 6)];
+  expect(due({ id: 1, turns: some })).toEqual([]);
+  const many = answered(...Array.from({ length: 15 }, (_, i) => i + 1));
+  expect(ids(due({ id: 1, turns: many }))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+});
+
+test("a chat keeps its memory when it grows and when the page is loaded again", () => {
+  const memory = { text: "of 2nd year", upTo: 1 };
+  const chats = put([{ id: 7, turns: answered(1), memory }], 7, answered(1, 2));
+  expect(chats[0]!.memory).toEqual(memory);
+  saveChats(chats);
+  expect(loadChats()[0]!.memory).toEqual(memory);
+  saveChats([{ id: 7, turns: answered(1), memory: { text: 3 } as never }]);
+  expect(loadChats()[0]).not.toHaveProperty("memory");
 });

@@ -16,7 +16,8 @@ notice on the list, for model and OCR credits.
 
 | Route | Access | Body → answer |
 | --- | --- | --- |
-| `POST /query`, `POST /query/stream` | open | `{question, history: [{question, answer}]}` → `{answer, sources: [{type, title, url}]}` |
+| `POST /query`, `POST /query/stream` | open | `{question, history: [{question, answer}], summary}` → `{answer, sources: [{type, title, url}]}` |
+| `POST /query/summary` | open | `{history, summary}` → `{summary}`: the turns, and those before them, in a few lines |
 | `GET /notices` | open | all notices, newest first by publication date, undated last |
 | `GET /notices/{id}` | open | `{notice, versions}`, versions with their text, oldest first |
 | `GET /pages`, `GET /pages/{id}` | open | site pages, last checked first |
@@ -28,8 +29,9 @@ notice on the list, for model and OCR credits.
 - The admin token is the `X-Admin-Token` header, equal to `ADMIN_TOKEN`.
 - The routes take no options: `--max-pages` and `--redo-scans` exist only as commands.
 - `type` of a source is `notice` or `page`. Times are UTC, written without a time zone.
-- A question has 1 to 1,000 characters. The history may have any length: only the last 3 turns are
-  read, and a turn that is odd or incomplete is read as far as it goes.
+- A question has 1 to 1,000 characters. The history may have any length: only the last 6 turns are
+  read, and a turn that is odd or incomplete is read as far as it goes. `history` and `summary` may
+  be left out.
 - A `current_hash` or `content_hash` that starts with `incomplete:` marks a document that still
   needs converting.
 
@@ -221,8 +223,16 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
   and writes out its courses by day before the text is cut and embedded. Models got the lookup from
   slot letters to courses wrong. A day whose row is garbled in the PDF is marked not readable, and
   is only linked. The stored text of a notice stays as it was read.
-- A follow-up is rewritten into a search query with one small extra model call.
-- Answers are cached for `ANSWER_CACHE_TTL_S` (a day), by question, shortened history, day, the
+- A follow-up is rewritten into a search query with one small extra model call. So is a question
+  about oneself ("when are my exams?") once something was said before, and any question once the
+  student spoke of themselves: else an MBA student is given the dates of M.Tech.
+- A chat is remembered by the page, not by the server. The last turns are sent word for word (answers
+  up to 800 characters). When 6 are answered, the React app has all but the last 2 summed up in the
+  background (`/query/summary`), and so again every 4 turns, and sends the summary with each question.
+  It says who the student is and what they asked, without dates or rules: those come from the passages
+  alone. If it fails, the last 6 turns are sent. A summary has a limit a minute of its own, as large as
+  that of questions, and counts for the day like a question. The page of `nitt/web/` makes none.
+- Answers are cached for `ANSWER_CACHE_TTL_S` (a day), by question, shortened history and summary, day, the
   version of the stored content and the model. Differently worded questions never share an answer.
   An answer that cites nothing is not cached.
 

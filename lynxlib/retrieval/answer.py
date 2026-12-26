@@ -23,12 +23,20 @@ from lynxlib.retrieval.citations import (
     keep_cited,
 )
 from lynxlib.retrieval.corpus import Corpus, Hit, without_copies
-from lynxlib.retrieval.history import Turn, compact_history, needs_rewrite
+from lynxlib.retrieval.history import (
+    HISTORY_ANSWER_CHARS,
+    HISTORY_TURNS,
+    Turn,
+    compact_history,
+    needs_rewrite,
+    tells_of_self,
+)
 from lynxlib.retrieval.settings import RetrievalSettings
 
 log = get_logger("retrieval")
 
 _REWRITE_MAX_TOKENS = 60
+_SUMMARY_MAX_TOKENS = 250
 
 
 @dataclass(frozen=True)
@@ -44,6 +52,7 @@ class AnswerPrompt:
     system: str  # how to answer from the numbered passages
     rewrite: str  # how to turn a follow-up into a search query
     no_answer: str  # the reply when nothing is found
+    summary: str = ""  # how to sum up a conversation, for `Answerer.summarize`
 
 
 @dataclass(frozen=True)
@@ -81,6 +90,9 @@ class Answerer:
     `extra_hits_take_query` the query that is searched for, which for a follow-up is the
     rewritten one. Days are those of `tz`.
     With `retry_empty` a reply without text is asked for once more before it is an error.
+    The last `history_turns` of a conversation are read, their answers cut to
+    `history_answer_chars`. With `personal`, a question about the one who asks ("my fees") is
+    rewritten before the search too, and so is every one after they said something of themselves.
     Neither `extra_hits` nor `extra_hits_take_query` is in the cache key: answerers of one corpus
     that differ in either need different corpus names or prompts.
     """
@@ -99,6 +111,9 @@ class Answerer:
         extra_hits_at_once: bool = False,
         retry_empty: bool = False,
         tz: tzinfo = UTC,
+        history_turns: int = HISTORY_TURNS,
+        history_answer_chars: int = HISTORY_ANSWER_CHARS,
+        personal: bool = False,
     ) -> None:
         self._corpus = corpus
         self._llm = llm
@@ -111,9 +126,15 @@ class Answerer:
         self._extra_hits_at_once = extra_hits_at_once
         self._tries = 2 if retry_empty else 1
         self._tz = tz
+        self._history_turns = history_turns
+        self._history_answer_chars = history_answer_chars
+        self._personal = personal
 
-    async def ask(self, question: str, history: Sequence[Turn] = ()) -> Answer:
-        """Answer `question`, asked after the turns of `history`, oldest first.
+    async def ask(
+        self, question: str, history: Sequence[Turn] = (), *, summary: str = ""
+    ) -> Answer:
+        """Answer `question`, asked after the turns of `history`, oldest first, and those that
+        `summary` sums up.
 
         Logs how long each step took, as `retrieval.timing`, without the question.
         """
@@ -122,13 +143,13 @@ class Answerer:
         watch = Stopwatch()
         outcome = "failed"
         try:
-            answer, outcome = await self._ask(question, history, watch)
+            answer, outcome = await self._ask(question, history, summary, watch)
             return answer
         finally:
             self._log(watch, outcome)
 
     async def stream(
-        self, question: str, history: Sequence[Turn] = ()
+        self, question: str, history: Sequence[Turn] = (), *, summary: str = ""
     ) -> AsyncGenerator[str | Answer]:
         """`ask`, with the model's text in pieces as it is written, and the `Answer` last.
 
@@ -142,7 +163,7 @@ class Answerer:
         watch = Stopwatch()
         outcome = "failed"
         try:
-            asked = await self._prepare(question, history, watch)
+            asked = await self._prepare(question, history, summary, watch)
             if not isinstance(asked, _Asked):
                 answer, outcome = asked
                 yield answer
@@ -181,6 +202,30 @@ class Answerer:
         finally:
             self._log(watch, outcome)
 
+    async def summarize(self, history: Sequence[Turn], *, summary: str = "") -> str:
+        """The turns of `history`, and those `summary` already sums up, in a few lines, by the
+        prompt's `summary`. For the caller to keep, and to pass on in place of those turns."""
+        if not self._prompt.summary:
+            raise UsageError("the prompt does not say how to sum up")
+        if not history:
+            return summary
+        earlier = compact_history(
+            history,
+            turns=len(history),
+            answer_chars=self._history_answer_chars,
+            summary=summary,
+        )
+        reply = await self._llm.generate(
+            [Message("system", self._prompt.summary), Message("user", earlier)],
+            purpose=Purpose.CHAT,
+            temperature=0,
+            max_output_tokens=_SUMMARY_MAX_TOKENS,
+        )
+        text = " ".join(reply.text.split())
+        if not text or reply.finish_reason == "length":  # half of it may lack what matters
+            raise LLMCallError("the model returned no whole summary")
+        return text
+
     def _log(self, watch: Stopwatch, outcome: str) -> None:
         log.info(
             "retrieval.timing",
@@ -191,10 +236,10 @@ class Answerer:
         )
 
     async def _ask(
-        self, question: str, history: Sequence[Turn], watch: Stopwatch
+        self, question: str, history: Sequence[Turn], summary: str, watch: Stopwatch
     ) -> tuple[Answer, str]:
         """The answer, and what became of the question: a word for the log."""
-        asked = await self._prepare(question, history, watch)
+        asked = await self._prepare(question, history, summary, watch)
         if not isinstance(asked, _Asked):
             return asked
 
@@ -213,11 +258,16 @@ class Answerer:
         return await self._finish(asked, reply, groups), "answered"
 
     async def _prepare(
-        self, question: str, history: Sequence[Turn], watch: Stopwatch
+        self, question: str, history: Sequence[Turn], summary: str, watch: Stopwatch
     ) -> _Asked | tuple[Answer, str]:
         """All that comes before the model writes: what to ask it, or the answer without it and
         a word for the log."""
-        earlier = compact_history(history)
+        earlier = compact_history(
+            history,
+            turns=self._history_turns,
+            answer_chars=self._history_answer_chars,
+            summary=summary,
+        )
         # Both read once: an answer built while the content or the day changes is stored under
         # what it started from, and so is not served for the newer one.
         with watch.step("cache"):
@@ -229,7 +279,10 @@ class Answerer:
             return cached, "cached"
 
         query: str | None = question
-        if earlier and needs_rewrite(question):
+        if earlier and (
+            needs_rewrite(question, personal=self._personal)
+            or (self._personal and tells_of_self(history[-self._history_turns :], summary))
+        ):
             with watch.step("rewrite"):
                 query = await self._standalone(question, earlier)
         hits = await self._find(question, question if query is None else query, watch)

@@ -891,3 +891,97 @@ async def test_an_empty_reply_can_be_asked_for_once_more(db: Database, app_table
     bench.llm.push("", "")
     with pytest.raises(LLMCallError, match="empty"):
         await bench.answerer.ask(QUESTION)
+
+
+# --- longer conversations -------------------------------------------------------------------------
+
+
+def remembering(bench: Bench) -> Answerer:
+    """An answerer that reads more of a conversation, and can sum it up."""
+
+    async def extra_hits(_question: str) -> list[Hit]:
+        return [hit(1)]
+
+    return Answerer(
+        bench.corpus,
+        bench.llm,
+        bench.cache,
+        bench.clock,
+        prompt=replace(PROMPT, summary="Sum up."),
+        settings=bench.settings,
+        extra_hits=extra_hits,
+        history_turns=5,
+        history_answer_chars=20,
+        personal=True,
+    )
+
+
+def test_a_summary_comes_before_the_turns() -> None:
+    turns = [Turn("q1", "a1"), Turn("q2", "a2")]
+    text = compact_history(turns, turns=1, summary="Asks for\nthe north office.")
+    assert text == "Summary of what came before: Asks for the north office.\nQ: q2\nA: a2"
+    assert compact_history([], summary=" ") == ""
+
+
+def test_only_with_personal_is_a_question_about_oneself_a_follow_up() -> None:
+    question = "When exactly are my fees due?"
+    assert not needs_rewrite(question)
+    assert needs_rewrite(question, personal=True)
+    assert not needs_rewrite("When exactly are hostel fees due?", personal=True)
+
+
+async def test_the_summary_is_read_with_the_question(db: Database, app_tables: None) -> None:
+    bench = Bench(db)
+    answerer = remembering(bench)
+    bench.llm.push("fees of the north office", "a [1]", "fees of the south office", "b [1]")
+    question = "When exactly are my fees due?"
+    first = await answerer.ask(question, summary="Of the north office.")
+    assert "Of the north office." in bench.sent(0) and "Of the north office." in bench.sent(1)
+    second = await answerer.ask(question, summary="Of the south office.")
+    assert first != second  # not taken from the cache
+
+
+@pytest.mark.parametrize(
+    ("said", "summary", "rewritten"),
+    [
+        ("I am of the north office. Fees?", "", True),
+        ("What are the office hours?", "Of the north office.", True),
+        ("What are the office hours?", "", False),
+    ],
+)
+async def test_what_someone_said_of_themselves_counts_for_any_later_question(
+    db: Database, app_tables: None, said: str, summary: str, rewritten: bool
+) -> None:
+    bench = Bench(db)
+    bench.llm.push(*(["fees of the north office"] if rewritten else []), "a [1]")
+    question = "When exactly are hostel fees due?"
+    await remembering(bench).ask(question, [Turn(said, "Yes.")], summary=summary)
+    assert bench.searched() == ["fees of the north office" if rewritten else question]
+
+
+async def test_summing_up(db: Database, app_tables: None) -> None:
+    bench = Bench(db)
+    answerer = remembering(bench)
+    turns = [Turn(f"q{n}", "word " * 50) for n in range(7)]
+    bench.llm.push("Asked  seven\nthings.")
+    assert await answerer.summarize(turns, summary="Of the north office.") == "Asked seven things."
+    [call] = bench.calls()
+    assert call.messages[0].content == "Sum up."
+    assert call.messages[1].content.startswith(
+        "Summary of what came before: Of the north office.\nQ: q0\nA: word word word word…"
+    )
+    assert "Q: q6" in call.messages[1].content
+    assert await answerer.summarize([], summary="as it was") == "as it was"
+
+
+@pytest.mark.parametrize("reply", ["  ", LLMResponse(text="Asked", finish_reason="length")])
+async def test_half_a_summary_is_an_error(db: Database, app_tables: None, reply: Any) -> None:
+    bench = Bench(db)
+    bench.llm.push(reply)
+    with pytest.raises(LLMCallError):
+        await remembering(bench).summarize([Turn("q", "a")])
+
+
+async def test_a_prompt_must_say_how_to_sum_up(db: Database, app_tables: None) -> None:
+    with pytest.raises(UsageError):
+        await Bench(db).answerer.summarize([Turn("q", "a")])

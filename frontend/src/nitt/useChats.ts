@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ask } from "./ask.ts";
+import type { Answer } from "../lib/types.ts";
+import { ask, sumUp } from "./ask.ts";
 import { explain } from "./explain.ts";
-import { type Asked, type Chat, loadChats, put, saveChats, STOPPED } from "./history.ts";
+import {
+  type Asked, asTurn, type Chat, due, loadChats, put, saveChats, STOPPED, unsummed,
+} from "./history.ts";
 
 /** Larger than any id that was kept, so that a new one is never taken. */
 let last = 0;
@@ -13,10 +16,38 @@ export function useChats() {
   const [current, setCurrent] = useState(() => chats[0]?.id ?? nextId());
   const [asking, setAsking] = useState(false);
   const running = useRef<{ ctl: AbortController; chat: number; turn: number }>(null);
-  const turns = chats.find((chat) => chat.id === current)?.turns ?? [];
+  const summing = useRef<AbortController>(null);
+  const shown = chats.find((chat) => chat.id === current);
+  const turns = shown?.turns ?? [];
 
-  useEffect(() => saveChats(chats), [chats]);
-  useEffect(() => () => running.current?.ctl.abort(), []);
+  const latest = useRef(chats); // for what goes on after an answer, when `chats` may be an older one
+
+  useEffect(() => {
+    latest.current = chats;
+    saveChats(chats);
+  }, [chats]);
+  useEffect(() => () => {
+    running.current?.ctl.abort();
+    summing.current?.abort();
+  }, []);
+
+  /** Sums up the older turns of a chat that has grown long, while nobody waits for it. If it fails,
+   *  the last turns are sent as they are, and it is tried again after the next answer. */
+  async function remember(id: number, turn: number, reply: Answer) {
+    const chat = latest.current.find((c) => c.id === id);
+    if (!chat || summing.current) return;
+    const old = due({ ...chat, turns: chat.turns.map((t) => (t.id === turn ? { ...t, reply } : t)) });
+    if (!old.length) return;
+    const ctl = (summing.current = new AbortController());
+    try {
+      const text = await sumUp(old.map(asTurn), chat.memory?.text ?? "", ctl.signal);
+      const memory = { text, upTo: old.at(-1)!.id };
+      if (!ctl.signal.aborted) setChats((all) => all.map((c) => (c.id === chat.id ? { ...c, memory } : c)));
+    } catch {
+      // the chat goes on without it
+    }
+    if (summing.current === ctl) summing.current = null;
+  }
 
   function change(chat: number, turn: number, part: Partial<Asked>) {
     setChats((all) => {
@@ -42,23 +73,23 @@ export function useChats() {
     const id = nextId();
     const mine = (running.current = { ctl: new AbortController(), chat, turn: id });
     const { signal } = mine.ctl;
-    const earlier = turns.flatMap((t) => (t.reply ? [{ question: t.question, answer: t.reply.answer }] : []));
     const tell = (part: Partial<Asked>) => {
       if (!signal.aborted) change(chat, id, part);
     };
     setChats((all) => {
-      const before = all.find((c) => c.id === chat)?.turns ?? [];
-      return put(all, chat, [...before.filter((t) => t.id !== instead), { id, question, text: "" }]);
+      const asked = all.find((c) => c.id === chat)?.turns ?? [];
+      return put(all, chat, [...asked.filter((t) => t.id !== instead), { id, question, text: "" }]);
     });
     setAsking(true);
     let drawn = 0; // pieces may come faster than frames
     try {
-      const reply = await ask(question, earlier, signal, (text) => {
+      const reply = await ask(question, unsummed(shown).map(asTurn), signal, (text) => {
         cancelAnimationFrame(drawn);
         drawn = requestAnimationFrame(() => tell({ text }));
-      });
+      }, shown?.memory?.text);
       cancelAnimationFrame(drawn);
       tell({ reply });
+      if (!signal.aborted) void remember(chat, id, reply);
     } catch (error) {
       cancelAnimationFrame(drawn);
       tell({ problem: explain(error) });
@@ -78,6 +109,8 @@ export function useChats() {
   function clear() {
     running.current?.ctl.abort();
     running.current = null;
+    summing.current?.abort();
+    summing.current = null;
     setAsking(false);
     setChats([]);
     setCurrent(nextId());

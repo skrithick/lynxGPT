@@ -91,15 +91,16 @@ test("an error inside a stream is thrown", async () => {
   expect(seen).toEqual(["text"]);
 });
 
-test("asking tells the text so far, sends the last three turns, and gives the answer", async () => {
+test("asking tells the text so far, sends the last six turns, and gives the answer", async () => {
   const reply = { answer: "ab [1]", sources: [] };
   fetched.mockResolvedValue(stream(["text", { text: "a" }], ["text", { text: "b" }], ["answer", reply]));
-  const turns = ["1", "2", "3", "4"].map((question) => ({ question, answer: "" }));
+  const turns = ["1", "2", "3", "4", "5", "6", "7", "8"].map((question) => ({ question, answer: "" }));
   const seen: string[] = [];
-  expect(await ask("q", turns, new AbortController().signal, (t) => seen.push(t))).toEqual(reply);
+  expect(await ask("q", turns, new AbortController().signal, (t) => seen.push(t), "of 2nd year")).toEqual(reply);
   expect(seen).toEqual(["a", "ab"]);
   const body = JSON.parse(fetched.mock.calls[0]![1]!.body as string);
-  expect(body.history.map((t: { question: string }) => t.question)).toEqual(["2", "3", "4"]);
+  expect(body.history.map((t: { question: string }) => t.question)).toEqual(["3", "4", "5", "6", "7", "8"]);
+  expect(body.summary).toBe("of 2nd year");
 });
 
 test("a stream without its answer is a failure", async () => {

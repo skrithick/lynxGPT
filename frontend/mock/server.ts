@@ -180,6 +180,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<Reply |
   const token = (req.headers.authorization ?? "").replace("Bearer ", "");
 
   if (path === "/nitt/query/stream") return stream(String(body.question), res);
+  if (path === "/nitt/query/summary") return [200, { summary: "The student asked about several things." }];
   if (path === "/nitt/notices") return [200, NOTICES];
   const notice = NOTICES.find((n) => path === `/nitt/notices/${n.id}`);
   if (notice) {
