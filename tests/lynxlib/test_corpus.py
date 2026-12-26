@@ -714,3 +714,39 @@ async def test_migration_builds_the_vector_index(fresh_url: str, fresh: AsyncCon
         )
     )
     assert inserted == 1
+
+
+async def test_a_search_can_be_kept_to_some_items(db: Database, app_tables: None) -> None:
+    corpus = make(db)
+    old, new = date(2025, 1, 1), date(2026, 1, 1)
+    await add(
+        db,
+        Article(id=1, title="Old", url="https://x/1", published=old),
+        Article(id=2, title="New", url="https://x/2", published=new),
+        Page(id=2, title="Page", url="https://x/p"),
+    )
+    for source, item, words in (
+        ("articles", 1, "alpha beta"),
+        ("articles", 2, "alpha beta gamma delta"),
+        ("pages", 2, "alpha beta"),
+    ):
+        chunks = await corpus.embed("", words)
+        async with db.session() as s, s.begin():
+            await corpus.replace(s, source, item, chunks)
+    recent = ("articles", Article.published >= new)
+    [found] = await corpus.search("alpha beta", among=recent, max_distance=2)
+    assert (found.source, found.item_id, found.title, found.url) == (
+        "articles",
+        2,
+        "New",
+        "https://x/2",
+    )
+    assert found.distance > 0
+    assert await corpus.search("alpha beta", among=recent, max_distance=0.0001) == []
+    every = ("articles", Article.id > 0)
+    assert [h.item_id for h in await corpus.search("alpha beta", among=every, max_distance=2)] == [
+        1,
+        2,
+    ]
+    with pytest.raises(UsageError):
+        await corpus.search("alpha beta", among=("nope", Article.id > 0))

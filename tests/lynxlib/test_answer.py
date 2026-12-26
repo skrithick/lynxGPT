@@ -69,6 +69,7 @@ class Bench:
         llm: FakeLLM | None = None,
         prompt: AnswerPrompt = PROMPT,
         tz: timezone = UTC,
+        retry_empty: bool = False,
         **settings: Any,
     ) -> None:
         self.db = db
@@ -103,6 +104,7 @@ class Bench:
             prompt=prompt,
             settings=self.settings,
             extra_hits=None if extra is None else extra_hits,
+            retry_empty=retry_empty,
             tz=tz,
         )
 
@@ -856,3 +858,14 @@ async def test_an_empty_stream_is_an_error(db: Database, app_tables: None) -> No
     bench.llm.push(" ")
     with pytest.raises(LLMCallError):
         await streamed(bench)
+
+
+async def test_an_empty_reply_can_be_asked_for_once_more(db: Database, app_tables: None) -> None:
+    bench = Bench(db, extra=[hit(1)], retry_empty=True, answer_cache_ttl_s=0)
+    bench.llm.push(" ", "a [1]")
+    assert (await bench.answerer.ask(QUESTION)).text == "a [1]"
+    bench.llm.push("", "b [1]")
+    assert (await streamed(bench))[1].text == "b [1]"
+    bench.llm.push("", "")
+    with pytest.raises(LLMCallError, match="empty"):
+        await bench.answerer.ask(QUESTION)

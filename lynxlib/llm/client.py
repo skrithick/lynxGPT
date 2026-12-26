@@ -350,6 +350,8 @@ class OpenAIClient(GatedLLM):
             kw["timeout"] = s.llm_interactive_timeout_s
         if tools:
             kw["tools"] = tools_wire(tools)
+        if s.llm_extra_body:
+            kw["extra_body"] = s.llm_extra_body
         return kw
 
     async def _with_slots(

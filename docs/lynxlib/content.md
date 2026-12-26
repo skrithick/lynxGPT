@@ -256,6 +256,12 @@ async def ask(deps: Deps, question: str) -> Answer:
   by what a follow-up means instead ("any more of those?"), pass `extra_hits_take_query=True`: it
   is then given the query that is searched for (the rewritten follow-up; the question itself where
   nothing was rewritten or the rewrite failed).
+- Items that repeat each period crowd the current one out of a search. `extra_hits` can search the
+  recent ones alone: `corpus.search(query, among=("articles", Article.published_at >= since))`. It
+  takes any condition on the source's table and compares each of those chunks without the index, so
+  keep it to some thousand. Give it a `max_distance` of its own, or it always finds something.
+- A model sometimes replies with nothing, which is an `LLMCallError`. `Answerer(retry_empty=True)`
+  asks once more first.
 - Two answerers of one corpus that differ only in `extra_hits` or `extra_hits_take_query` need
   different prompts or names, or they share cached answers.
 - A follow-up costs one extra small call, to rewrite it. The caller passes the history; the server

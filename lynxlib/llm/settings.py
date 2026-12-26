@@ -18,6 +18,8 @@ class LLMSettings(BaseConfig):
     # Embeddings are Voyage AI's, over its own API. The chat keys are never sent there.
     llm_embed_api_keys: CsvList = Field(default_factory=list, repr=False)
     llm_embed_base_url: str = "https://api.voyageai.com/v1/"
+    # Sent with each call to `llm_base_url`, for options that only its provider knows.
+    llm_extra_body: dict[str, Any] = Field(default_factory=dict)
     llm_enabled: bool = True
     llm_model: str = "gemini-3.5-flash-lite"
     llm_embed_model: str = "voyage-4-large"  # stored text: embedded once, searched often

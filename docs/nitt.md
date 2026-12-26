@@ -201,6 +201,12 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
 - A PDF stored from several addresses gives each passage once, under one of them. Pages are not
   compared: some that are built by JavaScript look alike before they are rendered.
 - A question about the latest notices also gets the opening of the 8 newest, by publication date.
+  Any other also gets up to 3 passages on its matter from the notices of the last 90 days, ahead of
+  the search's own (`CURRENT_*` in `nitt/answers.py`): the old ones would crowd them out.
+- The prompt asks for short answers, from the newest passage that applies, with nothing worked out by
+  the model itself. An empty reply is asked for once more.
+- Class timetables are only linked. Their text loses the empty cells and runs one class into the next,
+  and models read out wrong subjects.
 - A follow-up is rewritten into a search query with one small extra model call.
 - Answers are cached for `ANSWER_CACHE_TTL_S` (a day), by question, shortened history, day, the
   version of the stored content and the model. Differently worded questions never share an answer.

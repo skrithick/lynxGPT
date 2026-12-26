@@ -124,20 +124,16 @@ def queries(llm: FakeLLM, question: str) -> list[Any]:
     return [c for c in llm.calls_for(Purpose.EMBEDDING) if c.messages[0].content == question]
 
 
-def test_the_wording_is_the_earlier_backend_s() -> None:
-    assert PROMPT.system == (
-        "You are LinksGPT, an assistant answering questions about NIT Trichy using only the "
-        "numbered context passages provided below. Format your answer in Markdown: use short "
-        "paragraphs, bullet points when listing multiple items (notices, dates, deadlines), "
-        "and bold key terms like dates and deadlines. Cite passages inline like [1], [2], "
-        "but only the passages a statement is actually taken from: you may read every passage "
-        "for context, but never cite one you didn't draw the answer from. "
-        "If the passages don't contain the answer, say so plainly in one sentence — never "
-        "answer from general knowledge, and never invent a citation number you weren't given. "
-        'Passages starting with "Notice, issued <date>" are official NIT Trichy notices or '
-        "circulars; refer to them by title, without that label. When asked for recent or latest "
-        "notices, list them strictly newest first by date, each with its date."
-    )
+def test_the_wording_keeps_its_rules() -> None:
+    for rule in (
+        "never answer from general knowledge",
+        "never cite one you didn't draw the answer from",
+        "answer from the newest one that applies",
+        "never add up or work out your own",
+        "Class timetables cannot be read reliably",
+        "strictly newest first by date",
+    ):
+        assert rule in PROMPT.system
     assert PROMPT.rewrite == (
         "Rewrite the user's last question as one standalone search query about NIT Trichy, using "
         "the conversation only to resolve what it refers to. Reply with the query only."
@@ -268,6 +264,26 @@ async def test_other_questions_get_no_newest_notices(db: Database) -> None:
     await add_ten_notices(nitt)
     reply = await ask(nitt, "What are the library timings?")
     assert reply.json()["answer"] == PROMPT.no_answer
+
+
+async def test_a_current_notice_on_the_matter_comes_before_older_ones(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm, rag_top_k=1)
+    await add_notice(nitt, 1, "Fees", FEES, published=stored(1, 5))
+    await add_notice(nitt, 2, "Fees now", FEES + " Pay on MIS.", published=stored(12, 5))
+    await add_notice(nitt, 3, "Sports", "Badminton courts reopen.", published=stored(12, 6))
+    llm.push("Friday [1].")
+    await ask(nitt, FEES)
+    [call] = generations(llm)
+    assert passages(call.messages[1].content) == ["Fees now", "Fees"]
+
+
+async def test_an_empty_reply_is_asked_for_again(db: Database) -> None:
+    llm = FakeLLM()
+    nitt = nitt_of(db, llm)
+    await add_notice(nitt, 1, "Fees", FEES)
+    llm.push("", "Friday [1].")
+    assert (await ask(nitt, QUESTION)).json()["answer"] == "Friday [1]."
 
 
 async def test_latest_notices_never_puts_a_chunk_in_twice(db: Database) -> None:

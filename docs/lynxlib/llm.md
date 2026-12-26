@@ -61,6 +61,13 @@ a rate limit, so a long run should also stop after several failed calls in a row
 - Vectors have 1024 numbers (`lynxlib.retrieval.models.EMBED_DIM`). `LLM_EMBED_DIM` must say the same;
   changing it takes a migration.
 
+## Options of one provider
+
+`LLM_EXTRA_BODY` is JSON added to each call to `LLM_BASE_URL`. A gateway that has several hosts for a
+model can be held to one with it, for example
+`LLM_EXTRA_BODY={"provider": {"only": ["some-host"], "allow_fallbacks": false}}`. It is not part of the
+key of cached answers, and embeddings and the second provider (`LLM_ALT_*`) do not get it.
+
 ## Slots: several keys and models at their own pace
 
 For long background work on quotas that are counted per key and model, such as free ones. Setting

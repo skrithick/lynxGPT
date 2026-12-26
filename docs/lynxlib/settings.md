@@ -44,6 +44,7 @@ comma-separated. Durations end in `_S` and are in seconds.
 | --- | --- | --- |
 | `LLM_API_KEYS` | empty | comma-separated; several are rotated. Secret |
 | `LLM_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai/` | any OpenAI-compatible endpoint |
+| `LLM_EXTRA_BODY` | `{}` | JSON sent with each call to `LLM_BASE_URL`, for options that only its provider knows |
 | `LLM_EMBED_API_KEYS` | empty | Voyage AI keys, comma-separated; needed for anything that embeds. Secret |
 | `LLM_EMBED_BASE_URL` | `https://api.voyageai.com/v1/` | Voyage's API, or a stand-in that speaks it |
 | `LLM_ENABLED` | `true` | false stops every model call |

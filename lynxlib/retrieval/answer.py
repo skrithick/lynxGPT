@@ -80,6 +80,7 @@ class Answerer:
     come before the search's own. It is given the question as asked, or with
     `extra_hits_take_query` the query that is searched for, which for a follow-up is the
     rewritten one. Days are those of `tz`.
+    With `retry_empty` a reply without text is asked for once more before it is an error.
     Neither `extra_hits` nor `extra_hits_take_query` is in the cache key: answerers of one corpus
     that differ in either need different corpus names or prompts.
     """
@@ -95,6 +96,7 @@ class Answerer:
         settings: RetrievalSettings,
         extra_hits: Callable[[str], Awaitable[list[Hit]]] | None = None,
         extra_hits_take_query: bool = False,
+        retry_empty: bool = False,
         tz: tzinfo = UTC,
     ) -> None:
         self._corpus = corpus
@@ -105,6 +107,7 @@ class Answerer:
         self._settings = settings
         self._extra_hits = extra_hits
         self._extra_hits_take_query = extra_hits_take_query
+        self._tries = 2 if retry_empty else 1
         self._tz = tz
 
     async def ask(self, question: str, history: Sequence[Turn] = ()) -> Answer:
@@ -142,7 +145,6 @@ class Answerer:
                 answer, outcome = asked
                 yield answer
                 return
-            reply: LLMResponse | None = None
             with watch.step("model"):
 
                 async def begin(
@@ -156,15 +158,21 @@ class Answerer:
                     )
                     return await anext(chunks), chunks
 
-                with watch.step("first"):
-                    (chunk, chunks), groups = await self._fitting(asked, begin)
-                async with aclosing(chunks):
-                    while reply is None:
-                        if chunk.delta:
-                            yield chunk.delta
-                        reply = chunk.response
-                        if reply is None:
-                            chunk = await anext(chunks)
+                tries = self._tries
+                while True:
+                    reply: LLMResponse | None = None
+                    with watch.step("first"):
+                        (chunk, chunks), groups = await self._fitting(asked, begin)
+                    async with aclosing(chunks):
+                        while reply is None:
+                            if chunk.delta:
+                                yield chunk.delta
+                            reply = chunk.response
+                            if reply is None:
+                                chunk = await anext(chunks)
+                    tries -= 1
+                    if reply.text.strip() or not tries:
+                        break
             answer = await self._finish(asked, reply, groups)
             outcome = "answered"
             yield answer
@@ -198,6 +206,8 @@ class Answerer:
 
         with watch.step("model"):
             reply, groups = await self._fitting(asked, generate)
+            if self._tries > 1 and not reply.text.strip():
+                reply, groups = await self._fitting(asked, generate)
         return await self._finish(asked, reply, groups), "answered"
 
     async def _prepare(

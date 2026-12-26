@@ -246,9 +246,12 @@ class Corpus:
         top_k: int | None = None,
         max_distance: float | None = None,
         watch: Stopwatch | None = None,
+        among: tuple[str, ColumnElement[bool]] | None = None,
     ) -> list[Hit]:
         """The chunks closest in meaning to `query`, nearest first.
 
+        `among` names a source and a condition on its table, and only those items are searched,
+        each compared without the index: nothing is missed, but keep it to some thousand chunks.
         `watch` times the steps `embed` (the query's vector) and `search` (the database).
         """
         watch = watch or Stopwatch()
@@ -262,7 +265,12 @@ class Corpus:
             async with self._db.read() as s:
                 limit = top_k
                 while True:
-                    rows = (await s.execute(self._nearest(distance, limit, max_distance))).all()
+                    statement = (
+                        self._nearest(distance, limit, max_distance)
+                        if among is None
+                        else self._nearest_among(*among, distance, limit, max_distance)
+                    )
+                    rows = (await s.execute(statement)).all()
                     hits = without_copies(
                         Hit(
                             r.source,
@@ -320,6 +328,41 @@ class Corpus:
             top.c.distance <= max_distance,
             func.coalesce(*(s.id for s in sources)).is_not(None),  # the item is still there
         ).order_by(top.c.distance)
+
+    def _nearest_among(
+        self,
+        source: str,
+        condition: ColumnElement[bool],
+        distance: Label[Any],
+        limit: int,
+        max_distance: float,
+    ) -> Select[tuple[Any, ...]]:
+        """`_nearest` of the items of `source` that meet `condition`."""
+        table = self._source(source)
+        # Materialized, or the database may walk the whole index to find these few.
+        near = (
+            select(
+                Chunk.source,
+                Chunk.item_id,
+                Chunk.chunk_index,
+                Chunk.content,
+                Chunk.headings,
+                distance,
+                table.title.label("title"),
+                table.url.label("url"),
+                (null() if table.same is None else table.same).label("same"),
+            )
+            .join(table.id.class_, and_(Chunk.source == source, Chunk.item_id == table.id))
+            .where(Chunk.embedded_with == self._llm.embed_id, condition)
+            .cte("near")
+            .prefix_with("MATERIALIZED")
+        )
+        return (
+            select(near)
+            .where(near.c.distance <= max_distance)
+            .order_by(near.c.distance)
+            .limit(limit)
+        )
 
     async def leading(
         self, source: str, *, order_by: Sequence[ColumnElement[Any]], limit: int
