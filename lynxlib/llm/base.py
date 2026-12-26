@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import hashlib
 import math
+import weakref
 from collections.abc import AsyncGenerator, Sequence
 from typing import Any
 
@@ -55,6 +56,9 @@ class GatedLLM:
         self.pacer = pacer or RateLimiter(settings.llm_rpm)
         self.clock = clock or SystemClock()
         self.cache = Cache() if cache is None else cache
+        self._embedding: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
         # Providers count every document against their quota, not every request.
         self.doc_pacer = RateLimiter(settings.llm_embed_docs_per_minute, burst=1)
 
@@ -193,12 +197,14 @@ class GatedLLM:
         s = self.settings
         digest = hashlib.sha256(" ".join(text.lower().split()).encode()).hexdigest()
         key = self.cache.key("emb", s.llm_embed_query_model, s.llm_embed_dim, digest)
-        cached: list[float] | None = await self.cache.get_json(key)
-        if cached is not None:
-            return cached
-        vec = (await self._embed([text], "query"))[0]
-        await self.cache.set_json(key, vec, s.llm_query_embed_ttl_s, local=True)
-        return vec
+        # Searches for one text at the same time wait for the first one's vector.
+        async with self._embedding.setdefault(key, asyncio.Lock()):
+            cached: list[float] | None = await self.cache.get_json(key)
+            if cached is not None:
+                return cached
+            vec = (await self._embed([text], "query"))[0]
+            await self.cache.set_json(key, vec, s.llm_query_embed_ttl_s, local=True)
+            return vec
 
     async def _embed(self, texts: Sequence[str], task: EmbedTask) -> list[list[float]]:
         s = self.settings

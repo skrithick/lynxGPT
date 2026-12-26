@@ -154,6 +154,29 @@ class Database:
         task.add_done_callback(self._pending.discard)
         return task
 
+    async def at_once[T](self, *work: Coroutine[Any, Any, T]) -> list[T]:
+        """The results of reads that do not depend on each other, run side by side, in their order.
+        If one fails, the others are stopped and its error is raised.
+
+        Each takes a connection of its own; on a test's single shared one they run in turn.
+        """
+        if self.engine is None:
+            results = []
+            try:
+                for one in work:
+                    results.append(await one)
+            finally:
+                for one in work:
+                    one.close()  # those never started
+            return results
+        tasks = [asyncio.ensure_future(one) for one in work]
+        try:
+            return list(await asyncio.gather(*tasks))
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def warm(self, n: int) -> None:
         """Touch n connections at once, so a request never waits behind a slow new one."""
         engine = self.engine

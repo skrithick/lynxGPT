@@ -96,6 +96,7 @@ class Answerer:
         settings: RetrievalSettings,
         extra_hits: Callable[[str], Awaitable[list[Hit]]] | None = None,
         extra_hits_take_query: bool = False,
+        extra_hits_at_once: bool = False,
         retry_empty: bool = False,
         tz: tzinfo = UTC,
     ) -> None:
@@ -107,6 +108,7 @@ class Answerer:
         self._settings = settings
         self._extra_hits = extra_hits
         self._extra_hits_take_query = extra_hits_take_query
+        self._extra_hits_at_once = extra_hits_at_once
         self._tries = 2 if retry_empty else 1
         self._tz = tz
 
@@ -312,18 +314,28 @@ class Answerer:
     async def _find(self, question: str, query: str, watch: Stopwatch) -> list[Hit]:
         """The extra hits, then what a search finds, each passage once."""
         asked = query if self._extra_hits_take_query else question
-        extra: list[Hit] = []
-        if self._extra_hits:
+
+        async def extra() -> list[Hit]:
+            if not self._extra_hits:
+                return []
             with watch.step("extra"):
-                extra = await self._extra_hits(asked)
-        # The limits in the cache key, so that the two cannot differ.
-        found = await self._corpus.search(
-            query,
-            top_k=self._settings.rag_top_k,
-            max_distance=self._settings.rag_max_distance,
-            watch=watch,
-        )
-        return without_copies([*extra, *found])
+                return await self._extra_hits(asked)
+
+        async def found() -> list[Hit]:
+            # The limits in the cache key, so that the two cannot differ.
+            return await self._corpus.search(
+                query,
+                top_k=self._settings.rag_top_k,
+                max_distance=self._settings.rag_max_distance,
+                watch=watch,
+            )
+
+        if self._extra_hits_at_once:
+            with watch.step("find"):
+                both = await self._corpus.db.at_once(extra(), found())
+        else:
+            both = [await extra(), await found()]
+        return without_copies([hit for hits in both for hit in hits])
 
     async def _standalone(self, question: str, earlier: str) -> str | None:
         """A follow-up rewritten so that search can find it on its own; None if that fails."""

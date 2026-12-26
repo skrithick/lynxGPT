@@ -84,6 +84,9 @@ async def names(db: Database) -> list[str]:
   pooled connection for the whole block, and a process that dies lets go. If that connection drops
   partway, the lock is gone: the block carries on and only logs `db.lock_lost` when it ends. With
   `Database.for_connection` (tests) the name is held within that object only.
+- `await db.at_once(a(), b())` runs independent reads side by side and gives their results in order.
+  With a hosted database that saves most of the waiting. Each takes a pooled connection. If one
+  fails, the others are stopped. With `Database.for_connection` (tests) they run in turn.
 - `await db.background(coro)` starts a write nobody waits for; closing the database waits for it.
 - `batch.BatchWriter(save, name=..., size=...)` is for many tasks that each end in a small write: they
   `add` their result, and one task (`run`) saves them in batches, tries a failed one again and halves

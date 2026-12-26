@@ -224,6 +224,53 @@ async def test_background_work_runs_inline_on_a_shared_connection(db: Database) 
     assert finished == [True]
 
 
+async def test_reads_at_once_run_side_by_side_in_order(pooled_five: Database) -> None:
+    other = asyncio.Event()
+
+    async def first() -> int:
+        await other.wait()  # only set by the second
+        async with pooled_five.read() as s:
+            return int(await s.scalar(text("SELECT 1")) or 0)
+
+    async def second() -> int:
+        other.set()
+        return 2
+
+    assert await asyncio.wait_for(pooled_five.at_once(first(), second()), 30) == [1, 2]
+
+
+async def test_one_failed_read_stops_the_others(pooled_five: Database) -> None:
+    stopped: list[bool] = []
+
+    async def slow() -> None:
+        try:
+            await asyncio.sleep(60)
+        finally:
+            stopped.append(True)
+
+    async def fail() -> None:
+        await asyncio.sleep(0)
+        raise Conflict("no")
+
+    with pytest.raises(Conflict):
+        await asyncio.wait_for(pooled_five.at_once(slow(), fail()), 30)
+    assert stopped == [True]
+
+
+async def test_reads_at_once_take_turns_on_a_shared_connection(db: Database) -> None:
+    order: list[str] = []
+
+    async def read(name: str) -> str:
+        order.append(f"{name} starts")
+        async with db.read() as s:
+            await s.execute(text("SELECT 1"))
+        order.append(f"{name} ends")
+        return name
+
+    assert await db.at_once(read("a"), read("b")) == ["a", "b"]
+    assert order == ["a starts", "a ends", "b starts", "b ends"]
+
+
 async def test_warm_touches_separate_connections(pooled_five: Database) -> None:
     await pooled_five.warm(4)
     assert pooled_five.engine is not None

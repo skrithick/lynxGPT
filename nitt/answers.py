@@ -27,7 +27,9 @@ PROMPT = AnswerPrompt(
         "Where passages of different dates or years cover the same thing, answer from the newest "
         "one that applies, and use older ones only if the question is about them. "
         "For rules, that is the newest regulations of the student's own programme, unless a batch "
-        "or year is named; say which year's regulations they are. "
+        "or year is named; say which year's regulations they are. The newest call a retest of a "
+        "missed test a compensation assessment, a reassessment a supplementary examination, an "
+        "arrear a backlog, condonation a relaxation, and a faculty adviser an academic mentor. "
         "A document for a whole programme or for all students also answers a question about one "
         "branch or student: give what it says, and whom it is for. If the answer differs between "
         "programmes and the question names none, give each one found, B.Tech. first. "
@@ -72,6 +74,21 @@ _PROGRAMMES = {
 }
 REGULATION_HITS = 3
 REGULATION_DISTANCE = 0.6  # measured on 52 questions; the rule asked for was within it
+# What the regulations in force have renamed. Asked in the old words, a search finds the old rules.
+_RENAMED = (
+    (
+        re.compile(r"\bre-?tests?\b|\bcycle tests?\b|\bmiss\w* .*\btests?\b", re.I),
+        "compensation assessment",
+    ),
+    (
+        re.compile(r"\bre-?assessments?\b|\bre-?exams?\b", re.I),
+        "supplementary examination",
+    ),
+    (re.compile(r"\bcondon\w+", re.I), "relaxation of attendance"),
+    (re.compile(r"\bfaculty advis[eo]rs?\b", re.I), "academic mentor"),
+    (re.compile(r"\b(gap|drop) (year|semester)s?\b", re.I), "temporary break of study"),
+    (re.compile(r"\barrears?\b", re.I), "backlog courses, supplementary examination"),
+)
 _RECENCY = re.compile(
     r"\b(latest|recent(ly)?|new(est)?|current|upcoming|this (week|month)|today)\b", re.I
 )
@@ -89,6 +106,12 @@ TIMEZONE = ZoneInfo("Asia/Kolkata")
 def wants_recent_notices(question: str) -> bool:
     """Whether to add the newest notices to what a search finds."""
     return bool(_RECENCY.search(question) and _NOTICE.search(question))
+
+
+def in_present_terms(question: str) -> str:
+    """The question, with what the regulations in force call the things it names."""
+    terms = [term for pattern, term in _RENAMED if pattern.search(question)]
+    return f"{question} ({', '.join(terms)})" if terms else question
 
 
 def regulations_for(question: str) -> ColumnElement[bool]:
@@ -110,17 +133,19 @@ def build_answerer(nitt: Nitt) -> Answerer:
                 "notices", order_by=NEWEST_NOTICES, limit=RECENT_NOTICES
             )
         since = deps.clock.now().replace(tzinfo=None) - timedelta(days=CURRENT_DAYS)
-        notices = await nitt.corpus.search(
-            query,
-            top_k=CURRENT_HITS,
-            max_distance=CURRENT_DISTANCE,
-            among=("notices", Notice.published_at >= since),
-        )
-        rules = await nitt.corpus.search(
-            query,
-            top_k=REGULATION_HITS,
-            max_distance=REGULATION_DISTANCE,
-            among=("site_pages", regulations_for(query)),
+        notices, rules = await deps.db.at_once(
+            nitt.corpus.search(
+                query,
+                top_k=CURRENT_HITS,
+                max_distance=CURRENT_DISTANCE,
+                among=("notices", Notice.published_at >= since),
+            ),
+            nitt.corpus.search(
+                in_present_terms(query),
+                top_k=REGULATION_HITS,
+                max_distance=REGULATION_DISTANCE,
+                among=("site_pages", regulations_for(query)),
+            ),
         )
         return [*notices, *rules]
 
@@ -133,6 +158,7 @@ def build_answerer(nitt: Nitt) -> Answerer:
         settings=deps.settings,
         extra_hits=current,
         extra_hits_take_query=True,  # "any more of those?" says what it wants only once rewritten
+        extra_hits_at_once=True,
         retry_empty=True,
         tz=TIMEZONE,
     )

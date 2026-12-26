@@ -206,6 +206,8 @@ refused Firecrawl key does not stop a run; documents stay incomplete.
   same reason it gets up to 3 from the regulations in force (`REGULATION*`), which are told from the
   older ones by their file name, and only from those of the programme that the question names. Should
   NITT name a new edition otherwise, change `_REGULATIONS` and `_PROGRAMMES`.
+  They are also searched for in their own words (`_RENAMED`): a retest is now a "compensation
+  assessment". The notices, the regulations and the whole corpus are searched side by side.
 - The prompt asks for short answers, from the newest passage that applies, with nothing worked out by
   the model itself. An empty reply is asked for once more.
 - In a file of class timetables, `spell_out` (`nitt/timetables.py`) puts each class under a heading

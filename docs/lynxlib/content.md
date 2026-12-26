@@ -260,6 +260,9 @@ async def ask(deps: Deps, question: str) -> Answer:
   recent ones alone: `corpus.search(query, among=("articles", Article.published_at >= since))`. It
   takes any condition on the source's table and compares each of those chunks without the index, so
   keep it to some thousand. Give it a `max_distance` of its own, or it always finds something.
+- `extra_hits` runs before the search. `Answerer(extra_hits_at_once=True)` runs both side by side,
+  which is quicker; several searches inside `extra_hits` can share `corpus.db.at_once(...)`. The
+  question is still embedded once. The timing log then has `find_ms` for the two together.
 - A model sometimes replies with nothing, which is an `LLMCallError`. `Answerer(retry_empty=True)`
   asks once more first.
 - Two answerers of one corpus that differ only in `extra_hits` or `extra_hits_take_query` need

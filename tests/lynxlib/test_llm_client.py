@@ -583,6 +583,14 @@ async def test_query_embeddings_fail_fast_and_repeats_skip_the_provider(
     assert len(harness.server.requests) == 3
 
 
+async def test_searches_for_one_text_at_once_share_its_vector(harness: Harness) -> None:
+    client = harness.client()
+    harness.server.push(embeddings(VEC))
+    vectors = await asyncio.gather(*(client.embed(["python"], task="query") for _ in range(3)))
+    assert vectors[0] == vectors[1] == vectors[2]
+    assert len(harness.server.requests) == 1
+
+
 async def test_other_errors_are_not_retried(harness: Harness) -> None:
     client = harness.client()
     harness.server.push(error(400, "bad request"))

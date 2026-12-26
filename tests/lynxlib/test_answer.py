@@ -435,6 +435,28 @@ async def test_extra_hits_are_not_repeated(db: Database, app_tables: None) -> No
     assert titles(list(result.sources)) == ["T1"]
 
 
+async def test_extra_hits_at_once_come_first_all_the_same(db: Database, app_tables: None) -> None:
+    bench = Bench(db)
+    await vectors.add(db, vectors.article(1), vectors.row(1, "what are fees"))
+
+    async def extra(question: str) -> list[Hit]:
+        return [hit(2, "newest")]
+
+    answerer = Answerer(
+        bench.corpus,
+        bench.llm,
+        bench.cache,
+        bench.clock,
+        prompt=PROMPT,
+        settings=bench.settings,
+        extra_hits=extra,
+        extra_hits_at_once=True,
+    )
+    bench.llm.push("a [2]")
+    await answerer.ask(QUESTION)
+    assert "[1] newest\n\n[2] what are fees" in bench.sent()
+
+
 async def test_a_citation_of_an_unknown_passage_lists_no_source(
     db: Database, app_tables: None
 ) -> None:

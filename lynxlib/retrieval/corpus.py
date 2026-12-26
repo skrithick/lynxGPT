@@ -134,7 +134,7 @@ class Corpus:
     ) -> None:
         if search_width is not None and not 1 <= search_width <= 1000:
             raise UsageError(f"search_width must be 1 to 1000, not {search_width}")
-        self._db = db
+        self.db = db
         self._llm = llm
         self._name = name
         self._sources = dict(sources)
@@ -186,7 +186,7 @@ class Corpus:
             stored = select(Chunk.content, Chunk.embedding).where(
                 Chunk.source == source, Chunk.item_id == item_id, Chunk.embedded_with == model
             )
-            async with self._db.read() as s:
+            async with self.db.read() as s:
                 vectors = {row.content: row.embedding for row in await s.execute(stored)}
         missing = [t for t in dict.fromkeys(texts) if t not in vectors]
         vectors.update(zip(missing, await self._vectors(missing), strict=True))
@@ -262,7 +262,7 @@ class Corpus:
             [vector] = await self._vectors([query], "query")
         distance = Chunk.embedding.cosine_distance(vector).label("distance")
         with watch.step("search"):
-            async with self._db.read() as s:
+            async with self.db.read() as s:
                 limit = top_k
                 while True:
                     statement = (
@@ -389,7 +389,7 @@ class Corpus:
             .order_by(*order_by)
             .limit(limit)
         )
-        async with self._db.read() as s:
+        async with self.db.read() as s:
             rows = (await s.execute(statement)).all()
         return [
             Hit(source, r.item_id, 0, r.content, r.headings, 0.0, r.title, r.url, r.same)
@@ -399,12 +399,12 @@ class Corpus:
     async def version(self) -> int:
         """How many times the corpus has been written; 0 if never."""
         query = select(CorpusVersion.version).where(CorpusVersion.name == self._name)
-        async with self._db.read() as s:
+        async with self.db.read() as s:
             return await s.scalar(query) or 0
 
     async def reindex(self) -> None:
         """Rebuild the vector index, which all corpora share. Searches wait while it runs."""
-        async with self._db.session() as s, s.begin():
+        async with self.db.session() as s, s.begin():
             # Building takes longer than a hosted database allows one statement.
             await s.execute(text("SET LOCAL statement_timeout = 0"))
             await s.execute(text("REINDEX INDEX chunk_embedding_idx"))
@@ -423,7 +423,7 @@ class Corpus:
         while True:
             # Onwards by id, so a row that keeps changing is passed over, not retried forever.
             query = stale.where(Chunk.id > last).order_by(Chunk.id).limit(batch)
-            async with self._db.read() as s:
+            async with self.db.read() as s:
                 rows = (await s.execute(query)).all()
             if not rows:
                 return done
@@ -435,7 +435,7 @@ class Corpus:
             last = rows[-1].id
             if not embedded:
                 continue
-            async with self._db.session() as s, s.begin():
+            async with self.db.session() as s, s.begin():
                 await self._raise_version(s)
                 for row, vector in embedded:
                     # Not if the row was replaced or edited while its old text was being embedded.

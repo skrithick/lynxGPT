@@ -24,7 +24,7 @@ from lynxlib.llm import LLMClient, Purpose
 from lynxlib.llm.client import OpenAIClient
 from lynxlib.llm.fake import FakeLLM, hashed_embedding
 from lynxlib.web.app import create_app
-from nitt.answers import PROMPT, regulations_for, wants_recent_notices
+from nitt.answers import PROMPT, in_present_terms, regulations_for, wants_recent_notices
 from nitt.app import Nitt
 from nitt.models import Notice, SitePage
 from nitt.parse import notice_heading
@@ -579,3 +579,25 @@ async def test_the_regulations_of_the_named_programme(
     async with db.read() as s:
         titles = await s.scalars(select(SitePage.title).where(regulations_for(question)))
         assert set(titles) == found
+
+
+@pytest.mark.parametrize(
+    ("question", "term"),
+    [
+        ("I missed a cycle test because of fever", "compensation assessment"),
+        ("Is there a retest?", "compensation assessment"),
+        ("can i write a re-test", "compensation assessment"),
+        ("When is the reassessment?", "supplementary examination"),
+        ("I have an arrear in maths", "backlog courses, supplementary examination"),
+        ("condonation of attendance", "relaxation of attendance"),
+        ("Who is my faculty adviser?", "academic mentor"),
+        ("Can I take a gap year?", "temporary break of study"),
+    ],
+)
+def test_old_words_are_searched_in_the_present_ones(question: str, term: str) -> None:
+    assert in_present_terms(question) == f"{question} ({term})"
+
+
+@pytest.mark.parametrize("question", ["library timings?", "Is there a written test for the PhD?"])
+def test_other_words_are_left_alone(question: str) -> None:
+    assert in_present_terms(question) == question

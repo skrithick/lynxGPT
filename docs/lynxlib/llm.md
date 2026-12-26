@@ -47,7 +47,8 @@ a rate limit, so a long run should also stop after several failed calls in a row
 - `stream(...)` yields `StreamChunk`s; the last carries the whole `response`. Close the generator if
   you stop early (`contextlib.aclosing`). It takes `temperature=`, as `generate` does.
 - `embed(texts, task="document" | "query")` returns normalized vectors, in batches. The task matters:
-  stored text is a document, a search is a query. One query's vector is cached for a day.
+  stored text is a document, a search is a query. One query's vector is cached for a day,
+  and searches for it at the same time share one call.
   Embeddings come from Voyage AI over its own API, with their own keys (`LLM_EMBED_API_KEYS`): the
   chat keys are never sent there, and chat works without them. Before work that embeds, call
   `ensure_ready(Purpose.EMBEDDING)`; plain `ensure_ready()` asks about chat only.
